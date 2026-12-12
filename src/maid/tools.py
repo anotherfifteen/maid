@@ -97,8 +97,10 @@ TOOL_SPECS: dict[str, dict] = {
     # offered only when the user turned emulation on for the run (maid run --emulate)
     "decode.emulate": {"type": "object", "properties": {"addr": HEX}, "required": ["addr"],
                        "additionalProperties": False},
+    "hash.identify": {"type": "object", "properties": {"addr": HEX}, "required": ["addr"],
+                      "additionalProperties": False},
 }
-USER_GATED = {"decode.emulate": "emulate"}  # tool -> the run setting the user must have turned on
+USER_GATED = {"decode.emulate": "emulate", "hash.identify": "emulate"}  # tool -> the run setting the user must have turned on
 
 
 class ToolError(Exception):
@@ -209,6 +211,8 @@ class Tools:
             return [self.config_extract()]
         if name == "decode.emulate":
             return [self.decode_emulate(_hex_arg(args, "addr"))]
+        if name == "hash.identify":
+            return [self.hash_identify(_hex_arg(args, "addr"))]
         raise ToolError(name)  # unreachable
 
     # ------------------------------------------------------------------ adapters
@@ -480,11 +484,14 @@ class Tools:
         label = label or self._label(start, end)
         pages = [insns[i : i + PAGE_INSNS] for i in range(0, len(insns), PAGE_INSNS)]
         built = stackstr.find(insns)  # text assembled by stores into the stack frame (Q3)
+        # hashes from the extended API list, only when the range holds two of the same algorithm
+        ext = apihash.corroborated(v for i in insns for v in i.imms if v not in i.refs and 0 <= v <= 0xFFFFFFFF)
         ids = []
 
         def extra(k: int) -> str | None:
             notes = [self._virtual_note(insns, k)] + [f'{{stack string "{escape(t)}"}}'
                                                        for t in built.get(insns[k].addr, [])]
+            notes += [f"{{api hash {ext[v][0]}: {ext[v][1]}}}" for v in dict.fromkeys(insns[k].imms) if v in ext]
             return " ".join(n for n in notes if n) or None
 
         def args(k: int) -> str | None:  # 32-bit code passes arguments on the stack
@@ -900,6 +907,41 @@ class Tools:
             rows.append({"family": f.family, "kind": f.kind, "value": f.value, "addr": f.addr, "how": f.how})
         lines.append(f"found={len(found)}")
         return self.store.put("config.extract", VERSION, {"emulate": self.emulate}, "\n".join(lines), rows)
+
+    def hash_identify(self, addr: int) -> str:
+        """Run the function holding addr on probe API names (hashfn.py) to name its hash algorithm, then
+        resolve the 32-bit constants of the functions that call it. Refused unless emulation is on."""
+        from . import hashfn
+        if not self.emulate:
+            raise ToolError("emulation is off for this run: only the user can turn it on (maid run --emulate)")
+        f = function_at(self.b, addr)
+        if f is None:
+            raise ToolError(f"{addr:#x} is not inside a known function")
+        alg, wide, got = hashfn.identify(self.b, f.lo)
+        lines = [f"; hash check of sub_{f.lo:x} [{f.lo:#x}, {f.hi:#x}): maid's confined interpreter ran it with "
+                 f"each probe name ({'UTF-16' if wide else 'ASCII'}, pointer in rcx/rdi and on the stack) and read "
+                 "eax at its return"]
+        rows: dict = {"alg": alg, "wide": wide, "probes": {k: f"{v:#x}" for k, v in got.items()}, "resolved": {}}
+        if not got:
+            lines.append("the function did not return distinct values for distinct names: not a name hash, "
+                         "or it needs arguments maid does not supply")
+            return self.store.put("hash.identify", VERSION, {"addr": f"{f.lo:#x}"}, "\n".join(lines), rows,
+                                  f.lo, f.hi)
+        lines += [f'"{k}" -> {v:#x}' for k, v in got.items()]
+        lines.append(f"every probe matches {alg} computed by maid" if alg else
+                     "no algorithm maid knows gives these values: a hash with its own seed or steps")
+        wanted: set[int] = set()
+        for ins in self.b.xref_index().get(f.lo, []):
+            c = function_at(self.b, ins.addr)
+            if c is not None and c.lo != f.lo:
+                wanted |= {v for i in self.b.decode(c.lo, c.hi) for v in i.imms
+                           if v not in i.refs and apihash.MIN_VALUE <= v <= 0xFFFFFFFF}
+        found = hashfn.resolve(self.b, f.lo, wanted, wide, budget=20.0) if wanted else {}
+        for v, name in sorted(found.items()):
+            lines.append(f"constant {v:#x} in a caller = sub_{f.lo:x}(\"{name}\") (computed)")
+        rows["resolved"] = {f"{v:#x}": n for v, n in found.items()}
+        lines.append(f"{len(found)} of {len(wanted)} large constants in its callers resolved to export names")
+        return self.store.put("hash.identify", VERSION, {"addr": f"{f.lo:#x}"}, "\n".join(lines), rows, f.lo, f.hi)
 
     def decode_emulate(self, addr: int) -> str:
         """Run the function holding addr in maid's confined interpreter (emulate.py): from each direct

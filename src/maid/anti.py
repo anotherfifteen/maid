@@ -8,7 +8,9 @@ Rules, not a model, spot the usual environment checks of loaders and stealers:
 - virtual machines and sandboxes: cpuid (hypervisor bit, vendor leaf 0x40000000), the VMware
   backdoor port, sidt/sgdt/sldt/str, and strings naming VM drivers, tools or sandboxes;
 - debuggers: IsDebuggerPresent, CheckRemoteDebuggerPresent, NtQueryInformationProcess,
-  OutputDebugString, int 0x2d, and reads of the PEB (fs:[0x30], gs:[0x60]).
+  OutputDebugString, int 0x2d, and the PEB's BeingDebugged and NtGlobalFlag fields;
+- other PEB reads by the field they touch: the loader's module list (hand-made import resolution),
+  the OS version, the process parameters, the heap pointer (fs:[0x30], gs:[0x60], or via the TEB).
 
 Decryption: a loop (a backward conditional jump) that XORs, adds or rotates memory or a register
 with a key while a pointer or counter advances. maid then suggests where to put a breakpoint
@@ -100,6 +102,79 @@ def _imm_before(insns, k, regs=("ecx", "edi", "rcx", "rdi")):
     return None, None
 
 
+# What a program reads from the PEB says why it reads it (VX-API and Hell's Gate read it for many reasons;
+# only two fields reveal a debugger). Offsets per bitness: gs:[0x60] is the 64-bit PEB, fs:[0x30] the 32-bit.
+PEB_FIELDS = {
+    64: {0x2: ("peb_debug", "its BeingDebugged flag"), 0xBC: ("peb_debug", "its NtGlobalFlag field"),
+         0x18: ("peb_ldr", "its Ldr field (PEB_LDR_DATA, the list of modules in memory)"),
+         0x10: ("peb_image", "its ImageBaseAddress"), 0x20: ("peb_params", "its ProcessParameters"),
+         0x30: ("peb_heap", "its ProcessHeap"), 0x118: ("peb_os", "its OSMajorVersion"),
+         0x11C: ("peb_os", "its OSMinorVersion"), 0x120: ("peb_os", "its OSBuildNumber")},
+    32: {0x2: ("peb_debug", "its BeingDebugged flag"), 0x68: ("peb_debug", "its NtGlobalFlag field"),
+         0xC: ("peb_ldr", "its Ldr field (PEB_LDR_DATA, the list of modules in memory)"),
+         0x8: ("peb_image", "its ImageBaseAddress"), 0x10: ("peb_params", "its ProcessParameters"),
+         0x18: ("peb_heap", "its ProcessHeap"), 0xA4: ("peb_os", "its OSMajorVersion"),
+         0xA8: ("peb_os", "its OSMinorVersion"), 0xAC: ("peb_os", "its OSBuildNumber")},
+}
+_PEB_LOAD = re.compile(r"mov (\w+), (?:(?:qword|dword) ptr )?(fs:\[0x30\]|gs:\[0x60\])$")
+_TEB_LOAD = re.compile(r"mov (\w+), (?:(?:qword|dword) ptr )?(fs:\[0x18\]|gs:\[0x30\])$")
+
+
+def _deref(text: str, reg: str):
+    """The offset of the first `[reg+off]` (or `[reg]`) operand in an instruction, else None."""
+    m = re.search(r"\[" + reg + r"(?:\+(0x[0-9a-f]+|\d+))?\]", text)
+    return None if m is None else int(m[1] or "0", 0)
+
+
+def _peb_read(insns, k):
+    """(category, sentence, cites) when insns[k] loads the PEB (directly or through the TEB's self pointer).
+
+    The field read next names the reason: BeingDebugged and NtGlobalFlag are debugger checks, Ldr is the
+    start of a hand-made GetProcAddress, the OS version fields fingerprint the system. When no field read
+    follows within a few instructions the category is the neutral "peb".
+    """
+    r, line, m = insns[k]
+    addr, insn = m[1], m[2]
+    hit = _PEB_LOAD.match(insn)
+    via = None
+    if hit:
+        reg, bits = hit[1], 32 if hit[2].startswith("fs") else 64
+    else:
+        t = _TEB_LOAD.match(insn)
+        if not t:
+            return None
+        treg, bits = t[1], 32 if t[2].startswith("fs") else 64
+        want = 0x30 if bits == 32 else 0x60
+        for j in range(k + 1, min(k + 4, len(insns))):
+            text = insns[j][2][2]
+            mv = re.match(r"mov (\w+), (?:(?:qword|dword) ptr )?\[" + treg + r"\+" + hex(want) + r"\]$", text)
+            if mv:
+                via, reg, k = (r["ev_id"], line, addr), mv[1], j
+                r, line, m = insns[j]
+                addr = m[1]
+                break
+            if text.startswith(("call", "ret", "jmp")) or re.match(r"\w+ " + treg + r"\b", text):
+                return None
+        else:
+            return None
+    cites = ([via] if via else []) + [(r["ev_id"], line, addr)]
+    where = f"at {via[2]} and {addr}" if via else f"at {addr}"
+    for j in range(k + 1, min(k + 7, len(insns))):
+        p = insns[j]
+        text = p[2][2]
+        off = _deref(text, reg)
+        if off is not None:
+            field = PEB_FIELDS[bits].get(off)
+            if field is None:
+                break
+            cat, what = field
+            return (cat, f"loads the process environment block {where} and reads {what} at {p[2][1]}",
+                    cites + [(p[0]["ev_id"], p[1], p[2][1])])
+        if text.startswith(("call", "ret", "jmp")) or re.match(r"\w+ " + reg + r"\b", text):
+            break  # the register is overwritten (or control leaves) before a field is read
+    return ("peb", f"loads the process environment block {where}; which field it reads is not shown", cites)
+
+
 def checks(recs: list[dict], windows: bool = True) -> list[tuple[str, str, list[tuple[str, str, str]]]]:
     """(category, sentence, [(ev, quote, addr)]) for each check found, one per category.
 
@@ -148,9 +223,10 @@ def checks(recs: list[dict], windows: bool = True) -> list[tuple[str, str, list[
             found["vm"] = (f"talks to the VMware backdoor port with in at {addr}", [cite])
         if re.search(r"\bint 0x2d\b", insn) and "debugger" not in found:
             found["debugger"] = (f"executes int 0x2d at {addr}, which a debugger swallows", [cite])
-        if windows and re.search(r"(fs:\[0x30\]|gs:\[0x60\])", insn) and "peb" not in found:
-            found["peb"] = (f"reads the process environment block at {addr} (its BeingDebugged flag and heap "
-                            "flags reveal a debugger)", [cite])
+        if windows:
+            peb = _peb_read(insns, k)
+            if peb and peb[0] not in found:
+                found[peb[0]] = peb[1:]
         if '"' in note and "vmstr" not in found:
             hit = next((s for s in VM_STRINGS if s in note.lower()), None)
             if hit:
@@ -166,7 +242,7 @@ def checks(recs: list[dict], windows: bool = True) -> list[tuple[str, str, list[
     return [(cat, text, cites) for cat, (text, cites) in found.items()]
 
 
-CONFIDENCE = {"timing_api": "low"}  # programs time themselves; rdtsc pairs and the rest are rarer in honest code
+CONFIDENCE = {"timing_api": "low", "peb": "low"}  # programs time themselves; rdtsc pairs and the rest are rarer in honest code
 
 
 HEADLINE = {
@@ -177,7 +253,14 @@ HEADLINE = {
     "vm": "a virtual-machine check",
     "vmstr": "a check for a VM, sandbox or analysis tool",
     "debugger": "a debugger check",
-    "peb": "a debugger check through the PEB",
+    "peb": "a read of the PEB, whose purpose the following instructions do not show",
+    "peb_debug": "a debugger check through the PEB",
+    "peb_ldr": "a walk of the module list, the usual first step of finding a DLL's exports without "
+               "the import table",
+    "peb_os": "a read of the Windows version from the PEB instead of an API (fingerprinting)",
+    "peb_params": "a read of the process parameters (command line, image path) straight from the PEB",
+    "peb_heap": "a read of the process heap pointer from the PEB",
+    "peb_image": "a read of the program's own base address from the PEB",
 }
 
 

@@ -207,7 +207,7 @@ _BACKJUMP = re.compile(r"^\s*(0x[0-9a-fA-F]+): (?:j[a-z]{1,4}|loop\w*) (?:short 
 _CFG_LOOP = re.compile(r"(?i)\bloop\b|\bback ?edge\b|goto B(\d+)")
 # records whose whole text is a verified conclusion: a ground anywhere in them counts
 CONCLUSIONS = ("sig.match", "kb.match", "crypto.keys", "crypto.try", "config.extract", "rules.proven", "note.write",
-               "payload.scan", "decode.emulate", "vm.handlers", "flow.trace")
+               "payload.scan", "decode.emulate", "hash.identify", "vm.handlers", "flow.trace")
 CODE = ("disasm.range", "cfg.view", "func.decompile")
 
 
