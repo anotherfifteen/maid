@@ -55,9 +55,11 @@ If any fails, maid says why on stderr and in the report, and the analysis goes o
   written, 256 open files, no core dumps; a wall-clock timeout (20 s default, `--trace-timeout`),
   after which the whole process group is killed.
 
-**What it does not stop.** The program runs as your user. It cannot reach the network, but it can
-read your files and write anywhere your user can (the namespace maps your own user, and there is no
-filesystem sandbox or seccomp filter). That is acceptable only for software you would run anyway,
+**What it does not stop.** The program runs as your user. It cannot reach the network. Since the
+analysis itself became confined ([CONFINE.md](CONFINE.md)), the program also sees only that
+fence's file view (system folders, the inputs, the output folder), but inside it ptrace and nested
+namespaces stay allowed (gdb and `unshare` need them), so the seccomp filter there is the relaxed
+one. That is acceptable only for software you would run anyway,
 which is what the trust step asks you. For anything else, keep the switch on.
 
 ## What is recorded

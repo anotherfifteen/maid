@@ -545,8 +545,10 @@ This lowers the risk of reading a hostile file; it does not remove it:
 - A crafted file can still be slow or memory-hungry to parse. The caps (`--max-memory`, 4 GiB by
   default; at most 16,384 sections and 2,000,000 symbols; `--timeout`; `maid serve`'s memory
   budget and hard cap) turn that into a failed run, not a frozen machine.
-- maid runs as the user who starts it, with no OS sandbox. For real malware, run it in a
-  disposable VM or on a separate machine (docs/SANDBOX.md designs the boundary that is missing).
+- maid runs as the user who starts it. The analysis itself runs OS-confined by default
+  (docs/CONFINE.md: bubblewrap or sandbox-exec, no network, a narrow file view, seccomp, a
+  supervisor holding keys, terminal and grants). For real malware, also run it in a disposable VM or
+  on a separate machine (docs/SANDBOX.md designs execution, which is a separate boundary).
 
 ## Source layout
 
@@ -573,7 +575,8 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | inventory.py | functions, regions and data objects that partition the binary |
 | authority.py | permission levels, user-only actions, grants, audit log, fences for sample text |
 | `__main__.py` | `python -m maid`, used to start worker processes (`maid run --procs`) |
-| procs.py | starts and stops maid's own worker processes (`python -m maid worker` only) |
+| procs.py | starts and stops maid's own worker processes (`python -m maid worker` only) and the confined analysis (bwrap / sandbox-exec) |
+| confine.py | OS confinement of the analysis: supervisor, file view, seccomp, model relay, permission broker ([CONFINE.md](CONFINE.md)) |
 | entry.py | the `maid` command: runs `maid doctor` before importing the dependencies it checks |
 | doctor.py | `maid doctor`: versions, helper programs, state-folder modes, audit chain |
 | heuristic.py | the rules |

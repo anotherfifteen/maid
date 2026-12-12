@@ -34,6 +34,11 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 - Strings naming system-DLL exports used for proxy execution (url.dll FileProtocolHandler, zipfldr
   RouteTheCall, advpack LaunchINFSection, comsvcs MiniDump and others) give a cited hypothesis.
 
+- OS confinement of the analysis, on by default (docs/CONFINE.md). Commands that read a sample or a
+  run's database run in a second maid process under bubblewrap (Linux: namespaces, no network but a
+  relay to the model server, a narrow file view, seccomp, cgroup memory cap) or sandbox-exec (macOS),
+  while a supervisor outside keeps the terminal, keys, grants and audit log. Fails closed;
+  `--no-confine` / `MAID_NO_CONFINE=1` opts out with a warning. `maid doctor` probes it.
 - Run-and-trace checks for trusted software (docs/TRACE.md). Every analysis has a risky-or-unknown
   switch, on by default (nothing runs). `--no-risky` (MCP `"risky": false`) runs a program the user
   marked with `maid trust add` (a terminal code, bound to the file's sha256), confined (no network;

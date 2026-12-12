@@ -28,6 +28,15 @@ prefer the walk-through in [TUTORIAL.md](TUTORIAL.md).
 server has its own cap. maid also refuses files with more than 16,384 sections or 2,000,000
 symbols, and sweeps executable sections that overlap earlier code only once.
 
+Every command that reads a sample or a run's database runs **confined** by default: in a second
+maid process that sees only the system and Python folders, its input files (read-only) and its
+output folder, with no network but the model server, no terminal and no keys
+([CONFINE.md](CONFINE.md)). If this machine cannot confine it (no bubblewrap, user namespaces
+off), nothing runs and maid says why. `maid --no-confine <command>` (or `MAID_NO_CONFINE=1`) runs
+it unconfined, with a warning: only for files you trust, or inside a disposable VM. `maid doctor`
+shows whether confinement works here. With `maid mcp`, binaries are readable only under the
+folders in `$MAID_MCP_ROOTS` (default: the folder the server starts in).
+
 `maid --memory-safe on|off|off-flagged <command>` is the memory-safe switch (default `on`, or
 `$MAID_MEMORY_SAFE`). maid is aimed to be memory safe; `off` lets the optional C/C++ backends you
 installed (`pip install 'maid[unsafe]'`: Capstone, LIEF, rizin, angr, Unicorn, z3) read the sample,

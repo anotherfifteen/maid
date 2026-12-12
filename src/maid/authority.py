@@ -124,7 +124,24 @@ def audit_head() -> dict:
         return {"count": 0, "hash": "0" * 64}
 
 
+def _confined() -> bool:
+    return bool(os.environ.get("MAID_CONFINED"))
+
+
+def _ask_supervisor(req: dict) -> dict:
+    """In a confined analysis (confine.py) the grant key, the audit log and the terminal stay with
+    the supervisor process: ask it."""
+    from .confine import broker_call
+    try:
+        return broker_call(req)
+    except (OSError, ValueError) as e:
+        return {"refused": f"the supervisor did not answer ({e})"}
+
+
 def audit(event: str, action: str, detail: str, by: str) -> dict:
+    if _confined():
+        _ask_supervisor({"op": "audit", "event": event, "action": action, "detail": detail})
+        return {}
     """Append one entry, chained to the previous one by its hash, under the state lock."""
     path = audit_path()
     with _locked():
@@ -236,6 +253,12 @@ def sign_record(body: dict) -> dict:
 
 
 def check_record(rec: object) -> dict | None:
+    if _confined():
+        return _ask_supervisor({"op": "check_record", "record": rec}).get("record")
+    return _check_record(rec)
+
+
+def _check_record(rec: object) -> dict | None:
     """The body of a record sign_record made, or None if it is missing, malformed or forged."""
     if not isinstance(rec, dict) or not isinstance(rec.get("body"), dict) or not isinstance(rec.get("mac"), str):
         return None
@@ -350,6 +373,8 @@ def _use_grant(action: str, scope: str = "") -> bool:
 
 def grants_left(action: str, for_: str | None = None) -> int:
     """How many valid grants for this action (and target) are waiting; nothing is spent."""
+    if _confined():
+        return int(_ask_supervisor({"op": "grants_left", "action": action, "for_": for_}).get("n") or 0)
     now, scope = time.time(), scope_of(for_)
     with _locked():
         return sum(1 for g in _load_grants()
@@ -362,6 +387,11 @@ def require_user(action: str, detail: str, terminal: Terminal | None = None, for
     when for_ is given); raise Refused otherwise."""
     if action not in USER_ONLY:
         raise ValueError(f"unknown user action {action!r}")
+    if _confined():
+        ans = _ask_supervisor({"op": "require_user", "action": action, "detail": detail, "for_": for_})
+        if ans.get("ok"):
+            return
+        raise Refused(f"{action}: {ans.get('refused') or 'refused'}")
     audit("requested", action, detail, CODE)
     if _use_grant(action, scope_of(for_)):
         audit("allowed", action, f"{detail} (grant used)", USER)

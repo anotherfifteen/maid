@@ -1761,3 +1761,17 @@ So: no change in claim accuracy (the remaining false claims are purpose and loos
 solver or emulator checks), z3 turns sampled agreement into proofs, and Unicorn adds coverage where
 code uses instructions maid's interpreter does not model. On the decode loops that matter most
 (packed and encrypted malware), `off` keeps the safe path, because those samples are flagged.
+## OS confinement of the normal analysis (2026-12-12)
+
+An outside critique: maid parses hostile input in Python and C extensions with no OS sandbox, and
+resource exhaustion is still possible. Decision: confine the whole analysis process by default,
+not a split-out parser. Splitting parsing from the agent loop would touch every tool; re-running
+`python -m maid ARGV` inside a fence gets the same boundary (the sample's bytes are only ever
+parsed inside it) with one entry point. The supervisor keeps what an exploited parser must not
+reach: terminal, keys, grant key, audit log, network. bubblewrap over hand-made namespaces because
+Python cannot mount without ctypes (memory-safety rule), which also rules out Landlock; seccomp is
+a classic-BPF program built as bytes in confine.py. Model traffic goes through a relay so the
+confined side holds no key and no route out. Fail closed, explicit opt-out. Checked: escape probe
+test (home secret invisible, no network, no tty, unshare refused, writes only to the output
+folder), relay test (supervisor's key replaces the child's), a confined `maid run` and `maid mcp`
+end to end, full suite. Not yet run on macOS: the sandbox-exec profile is untested there.
