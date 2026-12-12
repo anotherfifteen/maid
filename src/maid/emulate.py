@@ -17,7 +17,7 @@ copy-on-write view of the file's bytes. What it cannot do, by construction:
 Instructions it does not model (most of SSE, x87, AVX) stop the run with their name, so a
 result is either the exact effect of the instructions it ran or a stated stop. It is Python,
 never a C emulator such as Unicorn (QEMU's C code would parse the sample's bytes: see
-tests/test_memory_safety.py and docs/DECISIONS.md).
+tests/test_memory_safety.py and docs/DECISIONS.md), except with memory safety off (unsafe/unicornx.py).
 
 Registers the run did not set start at zero, so a result depends on where it starts: maid
 starts at a call site with its argument set-up (decode_call) or at a function's entry.

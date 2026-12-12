@@ -28,11 +28,19 @@ train a model; *test* is needed only to run the test suite.
 | openai SDK, PyJWT | optional, `maid[openai]` | `--provider openai` (`hosted.py`) | Apache-2.0; MIT | https://github.com/openai/openai-python, https://github.com/jpadilla/pyjwt |
 | MLX, mlx-lm (Apple) | optional, `maid[mlx]` | `maid serve --engine mlx` on Apple Silicon (`src/maidmlx/`) | MIT | https://github.com/ml-explore/mlx, https://github.com/ml-explore/mlx-lm |
 | llguidance (guidance-ai) | optional, `maid[mlx]` | JSON-schema-constrained decoding in the MLX server (`maidmlx/server.py`) | MIT | https://github.com/guidance-ai/llguidance |
+| Capstone (Nguyen Anh Quynh and contributors) | optional, unsafe, `maid[capstone]` | second disassembly of every function, compared with iced-x86 (`maid xcheck`, `unsafe/xcheck.py`); C, used only with `--memory-safe off` | BSD-3-Clause | https://github.com/capstone-engine/capstone |
+| LIEF (Quarkslab) | optional, unsafe, `maid[lief]` | second parse of sections, imports and entry point (`maid xcheck`); C++, only with `--memory-safe off` | Apache-2.0 | https://github.com/lief-project/LIEF |
+| rzpipe (rizin) | optional, unsafe, `maid[rizin]` | talks to the rizin program for a second function list (`maid xcheck`); only with `--memory-safe off` | MIT | https://github.com/rizinorg/rz-pipe |
+| angr (UC Santa Barbara SecLab, Arizona State SEFCOM) | optional, unsafe, `maid[angr]` | second function list from CFGFast (`maid xcheck`); its loader, VEX lifter and solver are C/C++; only with `--memory-safe off` | BSD-2-Clause | https://github.com/angr/angr |
+| Unicorn (Nguyen Anh Quynh, Dang Hoang Vu and contributors; based on QEMU) | optional, unsafe, `maid[unicorn]` | `--emulate`: runs a span again where maid's interpreter stopped on an instruction it does not model (`unsafe/unicornx.py`); only with `--memory-safe off` | GPL-2.0 (the Python binding is under the same terms) | https://github.com/unicorn-engine/unicorn |
+| z3 (Microsoft Research) | optional, unsafe, `maid[z3]` | proofs and counterexamples for the symbolic claim checks (`symex.same`/`always`, `unsafe/z3x.py`); C++, only with `--memory-safe off` | MIT | https://github.com/Z3Prover/z3 |
 | pytest | test | the test suite | MIT | https://github.com/pytest-dev/pytest |
 
-maid deliberately does **not** use Capstone, LIEF, radare2/rizin, angr, z3 or Unicorn: they are
-C or C++ code that would parse the untrusted sample's bytes (docs/DECISIONS.md). maid's emulator
-and symbolic checker are its own pure-Python code on top of iced-x86.
+By default maid does **not** use Capstone, LIEF, rizin, angr, z3 or Unicorn: they are C or C++
+code that would parse the untrusted sample's bytes (docs/DECISIONS.md). maid's emulator and
+symbolic checker are its own pure-Python code on top of iced-x86. Since 2026-12-12 all six are
+optional backends, listed above, used only when the user turns memory safety off for a run
+(`--memory-safe off`, `src/maid/unsafe/`).
 
 ## External programs maid runs
 

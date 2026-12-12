@@ -923,7 +923,13 @@ class Tools:
             if time.monotonic() > budget:
                 lines.append(f"run {k} and later: not started, the runs took longer than {EMULATE_BUDGET:g} s in all")
                 break
-            results.append((k, why, start, stop, emulate.run_from(self.b, start, stop), False))
+            r = emulate.run_from(self.b, start, stop)
+            r2 = _unicorn_retry(self.b, r, start, stop)  # memory safety off only: None by default
+            if r2 is not None:
+                lines.append(f"run {k}: maid's interpreter stopped ({r.reason}) after {r.executed} instructions; "
+                             "run again in Unicorn (C, memory safety off)")
+                r = r2
+            results.append((k, why, start, stop, r, False))
         # one run whose set-up filled a large buffer and that stopped on the ordinary caps: a whole
         # embedded file being decoded. It runs again, once, with the long caps
         big = [x for x in results if not x[4].reached and x[4].written >= emulate.BIG_SETUP
@@ -1218,3 +1224,21 @@ def _u32(v: int) -> str:
     if v >> 32 in (0, 0xFFFFFFFF) and (lo < 0x10000 or lo >= 0xFFFF0000):
         return str(lo - (1 << 32) if lo >> 31 else lo)
     return f"{v:#x}"
+
+
+def _unicorn_retry(binary, r, start: int, stop: int):
+    """With memory safety off and Unicorn installed: the same span in Unicorn, when maid's interpreter
+    stopped on an instruction it does not model and Unicorn got further. Otherwise None."""
+    if r.reached:
+        return None
+    from . import unsafe
+    if not unsafe.enabled():
+        return None
+    from .unsafe import unicornx
+    if not unicornx.wanted(r.reason) or unsafe.load("unicorn", binary) is None:
+        return None
+    try:
+        r2 = unicornx.run_from(binary, start, stop)
+    except Exception:  # noqa: BLE001  a second engine that fails leaves the first engine's answer
+        return None
+    return r2 if (r2.reached or r2.written > r.written) else None

@@ -313,6 +313,17 @@ maid is built to lower the risk of opening a hostile file, not to remove it. Wha
   Python (pyelftools, pefile, maid's own Mach-O, COFF, demangler and pclntab parsers) or Rust
   (the iced-x86 decoder). There is no ctypes, cffi, mmap, pickle or eval, and
   `tests/test_memory_safety.py` enforces that.
+- **Memory-safe switch, on by default.** maid is aimed to be memory safe. If you want them, six
+  well-known C/C++ tools can be added as optional backends (`pip install 'maid[unsafe]'`):
+  Capstone and LIEF (a second disassembly and parse, `maid xcheck`), rizin and angr (second
+  function lists, `maid xcheck`), Unicorn (emulation past instructions maid's own interpreter does
+  not model, with `--emulate`) and z3 (proofs and counterexamples for the symbolic claim checks).
+  They are used only with `maid --memory-safe off ...` (or `MAID_MEMORY_SAFE=off`, MCP
+  `"memory_safe": "off"`), which needs your code on the terminal or a `maid grant
+  memory-safe-off`, prints a warning on every run and is stated in the report. **This mode can
+  render maid unsafe for analysis purposes:** C/C++ code parses the sample, and a file crafted to
+  exploit it could run code as you. For a sample maid flags as malware, `off` keeps the safe
+  paths anyway; only `--memory-safe off-flagged` lets the backends read it. Do that in a VM.
 - **Static by default.** Every analysis has a "risky or unknown software" switch, on by
   default: the program is never executed. For software you trust (your own builds, open-source
   tools you compiled), `maid run FILE --no-risky` can run it, confined, and check claims against

@@ -10,8 +10,10 @@ those expressions: is the value passed to sleep a constant, does opcode 3's hand
 Expressions are compared by evaluating them on many assignments of their inputs (zero, one,
 minus one, sign bits, random words). A difference is a proof that two expressions differ, with
 the assignment as the witness. Agreement on every sample is strong evidence, not a proof; the
-report says "held on N inputs", never "proved equal". No SMT solver: z3 and angr are C++ and
-maid's dependencies must be memory safe (docs/DECISIONS.md, tests/test_memory_safety.py).
+report says "held on N inputs", never "proved equal". No SMT solver by default: z3 is C++ and maid
+aims to be memory safe (docs/DECISIONS.md). With memory safety off (`--memory-safe off`, unsafe/)
+and z3 installed, same() and always() also ask z3 after sampling agrees: unsat is a proof, and a
+model is a counterexample that counts only once ev() confirms it (unsafe/z3x.py).
 
 What the model is, and is not:
 - one function at a time; a call returns a fresh value `ret@site` and clobbers the caller-saved
@@ -1456,6 +1458,13 @@ def same(a: X, b: X, cond: list[X] | None = None, n: int = 96) -> tuple[bool | N
         k += 1
         if ev(a, e) != ev(b, e):
             return False, e, k
+    smt = _smt()
+    if smt is not None:  # memory safety off and z3 installed: a proof, or the counterexample sampling missed
+        got, e = smt.same(a, b, cond, _this)
+        if got == "refuted":
+            return False, e, k + 1
+        if got == "proved":
+            return True, None, max(k, 1)
     return (True, None, k) if k else (None, None, 0)
 
 
@@ -1468,7 +1477,30 @@ def always(p: X, cond: list[X] | None = None, n: int = 96) -> bool | None:
         k += 1
         if not ev(p, e):
             return False
+    smt = _smt()
+    if smt is not None:
+        got, _ = smt.always(p, cond, _this)
+        if got == "refuted":
+            return False
+        if got == "proved":
+            return True
     return True if k else None
+
+
+def _smt():
+    """unsafe.z3x when the user turned memory safety off and z3 is installed, else None (the default:
+    sampling only). The memory-safe paths never import z3 (tests/test_memory_safety.py)."""
+    from . import unsafe
+    m = unsafe.mode()
+    if m not in _SMT:
+        _SMT[m] = None
+        if m != "on" and unsafe.load("z3") is not None:
+            from .unsafe import z3x
+            _SMT[m] = z3x
+    return _SMT[m]
+
+
+_SMT: dict = {}
 
 
 def witness(e: Env, xs: list[X]) -> str:
@@ -1480,3 +1512,8 @@ def witness(e: Env, xs: list[X]) -> str:
         sv = signed(v, 64)
         parts.append(f"{nm} = {sv if abs(sv) < 1 << 31 else hex(v)}")
     return ", ".join(parts)
+
+
+import sys as _sys  # noqa: E402
+
+_this = _sys.modules[__name__]

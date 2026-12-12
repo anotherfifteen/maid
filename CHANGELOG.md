@@ -9,6 +9,14 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- Memory-safe switch, on by default (`maid --memory-safe on|off|off-flagged`, `$MAID_MEMORY_SAFE`, MCP
+  `"memory_safe"`). Off, with the user's terminal code or `maid grant memory-safe-off`, lets six
+  optional C/C++ backends (`pip install 'maid[unsafe]'`) read the sample: z3 for proofs and
+  counterexamples in the symbolic checks, Unicorn where `--emulate`'s interpreter stops on an
+  instruction it does not model, and Capstone, LIEF, rizin and angr in the new `maid xcheck`. Every
+  run with it off prints a warning and the report says so; flagged samples stay memory safe unless
+  `off-flagged`. `maid doctor` lists the backends. No default path changed (docs/DECISIONS.md).
+
 - Run-and-trace checks for trusted software (docs/TRACE.md). Every analysis has a risky-or-unknown
   switch, on by default (nothing runs). `--no-risky` (MCP `"risky": false`) runs a program the user
   marked with `maid trust add` (a terminal code, bound to the file's sha256), confined (no network;

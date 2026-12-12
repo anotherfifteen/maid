@@ -130,6 +130,13 @@ class Server:
                                    "description": "with risky false: runs as {args: [...], stdin: str, files: {name: text}}"},
                     "trace_evidence": {"type": "boolean",
                                        "description": "with a trace: show the writer what each function did in the runs"},
+                    "memory_safe": {"enum": ["on", "off", "off-flagged"],
+                                    "description": "default on: only memory-safe code reads the binary. off lets "
+                                                   "installed C/C++ backends (Capstone, LIEF, rizin, angr, Unicorn, "
+                                                   "z3) parse it; maid is aimed to be memory safe but this can "
+                                                   "render it unsafe for analysis. Needs the user's `maid grant "
+                                                   "memory-safe-off`; stays on for samples flagged as malware "
+                                                   "unless off-flagged. Applies to this server process"},
                     "resume": {"type": "boolean", "description": "continue the existing board"},
                     "retry_blocked": {"type": "boolean"},
                     "wait": {"type": "boolean", "description": "block until the run ends (default: return at "
@@ -271,6 +278,14 @@ class Server:
         s = self._session(args)
         if s.run and s.run["thread"].is_alive():
             raise ToolError("a dissection is already running on this binary; see maid_board")
+        from . import unsafe
+        ms = args.get("memory_safe") or os.environ.get(unsafe.USER_ENV, "on")
+        if ms not in unsafe.MODES:
+            raise ToolError(f"memory_safe must be one of {', '.join(unsafe.MODES)}")
+        if ms != "on" and unsafe.apply(ms, s.binary, terminal=NoTerminal()):  # a grant, never this client
+            raise ToolError("memory_safe off needs the user: run `maid grant memory-safe-off` in a terminal first")
+        if ms == "on":
+            unsafe.turn_on()
         workers = _workers(args.get("workers"))
         timeout = _bounded(args.get("timeout"), "timeout", MAX_TIMEOUT)
         model_wait = _bounded(args.get("model_wait"), "model_wait", MAX_MODEL_WAIT) or 600.0
