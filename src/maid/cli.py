@@ -1877,6 +1877,12 @@ def main(argv: list[str] | None = None) -> int:
     m = sub.add_parser("mcp", help="serve maid's tools over MCP (stdio)")
     m.set_defaults(fn=lambda a: (__import__("maid.mcp_server").mcp_server.serve(), 0)[1])
 
+    g = sub.add_parser("gui", help="serve the local web interface over your runs (read-only, this machine only)")
+    g.add_argument("--db", action="append", default=[], metavar="PATH",
+                   help="a run to list: its folder or its maid.db (repeatable); runs under maid's home are listed anyway")
+    g.add_argument("--port", type=int, default=0, help="port on 127.0.0.1 (default: any free port)")
+    g.set_defaults(fn=lambda a: __import__("maid.gui").gui.serve(a.db, a.port))
+
     args = p.parse_args(argv)
     resolve_providers(args)
     # a command with model options: the size limits must fit together (a resumed run checks them

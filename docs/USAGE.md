@@ -16,6 +16,7 @@ maid payload   write the payloads a run decoded to files (for a separate maid ru
 maid report    regenerate report.md and report.json
 maid serve     start a local model server (llama-server, or MLX on a Mac) if it fits in memory, under a cap
 maid mcp       serve maid's tools over MCP (stdio)
+maid gui       serve the local web interface over your runs (read-only, this machine only)
 maid xcheck    compare maid's reading with Capstone, LIEF, rizin and angr (memory safety off only)
 ```
 
@@ -589,6 +590,16 @@ log); a missing helper program is only a warning. It also lists the optional C/C
 ## maid mcp
 
 Serves maid over MCP on stdio. See [MCP.md](MCP.md).
+
+## maid gui
+
+```
+maid gui [--db PATH]... [--port N]
+```
+
+Serves a web page on 127.0.0.1 over the runs on this machine and prints its address: the list of
+runs, each report with its claims and cited evidence, and a live task board. It reads run databases
+read-only and starts no analysis. See [GUI.md](GUI.md).
 
 ## maid sandbox
 

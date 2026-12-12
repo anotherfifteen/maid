@@ -17,6 +17,12 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- `maid gui`: a local web interface over your runs, in the browser. It lists runs, shows a report
+  with the four-way status, every claim with its citations, and the cited lines highlighted in the
+  evidence record, and follows a running board live. Read-only for now: it opens each run's database
+  read-only and starts no analysis. Loopback only, with a per-launch token and a strict
+  Content-Security-Policy; sample text is only ever inserted as text. Light, dark and AMOLED themes.
+  Standard library only, no new dependency (docs/GUI.md).
 - Anti-analysis rules, scored on VX-API (bench/vxapi, 621 functions of VX-API compiled with MinGW,
   static): NtQueryInformationProcess and NtSetInformationThread are called debugger checks only with a
   debugger information class (7, 0x1E, 0x1F; 0x11), also when the API is resolved by name; heap

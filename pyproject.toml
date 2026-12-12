@@ -77,7 +77,7 @@ maid = "maid.entry:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-maid = ["data/*.json", "data/*.py", "packs/*"]  # bench family traits ship with the package (docs/REVIEW.md B1.6)
+maid = ["data/*.json", "data/*.py", "packs/*", "gui_static/*"]  # bench family traits ship with the package (docs/REVIEW.md B1.6)
 maidhost = ["drills/*.c"]  # benign sandbox drill programs (docs/SANDBOX.md)
 
 [tool.pytest.ini_options]

@@ -42,7 +42,8 @@ ENV_INSIDE = "MAID_CONFINED"  # set in the confined process: {"relays": [...], "
 ENV_OFF = "MAID_NO_CONFINE"
 
 # commands that never read sample bytes, or have their own confinement (sandbox ingest, serve's caps)
-UNCONFINED = frozenset({"serve", "trust", "grant", "audit", "doctor", "sandbox", "login", "logout", "frontier"})
+# gui: reads finished run databases read-only and listens on loopback; it opens no sample (src/maid/gui.py)
+UNCONFINED = frozenset({"serve", "trust", "grant", "audit", "doctor", "sandbox", "login", "logout", "frontier", "gui"})
 # argparse destinations the confined process may write (a folder, or the folder of a file)
 WRITE_DESTS = frozenset({"out", "db", "record_dir", "json", "kb"})
 # commands that run a trusted program under gdb + unshare: nested namespaces and ptrace stay allowed
