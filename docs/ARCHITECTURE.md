@@ -646,6 +646,7 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | schemacheck.py | checks each model reply against the JSON schema it was asked for |
 | gguf.py | reads a GGUF header: attention layout and tensor sizes, to size a model for `maid serve` |
 | mcp_server.py | MCP server |
+| gui.py | `maid gui`: read-only local web interface over runs (loopback, token, strict CSP); page in gui_static/ (docs/GUI.md) |
 | paging.py | the report and story in sections and pages for MCP clients, never cut silently |
 | cli.py | command line |
 
