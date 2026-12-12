@@ -17,6 +17,15 @@ import pytest
 
 from maid import confine
 
+_real_wanted = confine.wanted  # saved at import, before conftest's session fixture replaces it
+
+
+@pytest.fixture(autouse=True)
+def _real_confine(monkeypatch):
+    """conftest turns confinement off for in-process calls; these tests check the real thing."""
+    monkeypatch.setattr(confine, "wanted", _real_wanted)
+    monkeypatch.delenv(confine.ENV_OFF, raising=False)
+
 LINUX_BWRAP = sys.platform.startswith("linux") and shutil.which("bwrap")
 
 
