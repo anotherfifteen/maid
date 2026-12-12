@@ -386,7 +386,39 @@ What remains:
 | [docs/DECISIONS.md](docs/DECISIONS.md) | every design decision, its reason and the measurements behind it |
 | [docs/SYMBOLIC.md](docs/SYMBOLIC.md) | symbolic checks of claims about constants, arithmetic, branches and pointers, before the judge; what they caught |
 | [integrations/ghidra](integrations/ghidra) | import a report into Ghidra, mark claims right or wrong, export Ghidra's C as evidence |
+| [CREDITS.md](CREDITS.md) | every outside program, library, model and dataset maid uses, its license and what depends on it |
 | [CHANGELOG.md](CHANGELOG.md) | what each release added |
+
+## Credits
+
+maid stands on other people's work. The main pieces, and the part of maid that depends on each:
+
+- **[Ghidra](https://github.com/NationalSecurityAgency/ghidra)** (U.S. National Security Agency,
+  Apache-2.0): the `integrations/ghidra` scripts import maid's report into Ghidra, mark claims right
+  or wrong, and export Ghidra's decompiled C as citable evidence; Ghidra's C is also the baseline
+  maid is measured against.
+- **[iced-x86](https://github.com/icedland/iced)** (MIT): the x86 decoder under all disassembly,
+  emulation and symbolic checks. **[pyelftools](https://github.com/eliben/pyelftools)** (public
+  domain) and **[pefile](https://github.com/erocarrera/pefile)** (MIT): ELF and PE parsing.
+- **[llama.cpp](https://github.com/ggml-org/llama.cpp)** (MIT): serves the local models
+  (`maid serve`) and exports fine-tuned ones to GGUF.
+- **[Qwen3.5](https://huggingface.co/Qwen/Qwen3.5-9B)** 9B and 4B (Qwen team, Alibaba Cloud,
+  Apache-2.0): the default local author and judge models, and the base of our fine-tunes.
+- **[GDB](https://www.sourceware.org/gdb/)** (GPL-3.0+) and util-linux
+  **[unshare](https://github.com/util-linux/util-linux)** (GPL-2.0+): run-and-trace checks of
+  trusted programs, confined.
+- **[MLX](https://github.com/ml-explore/mlx)** (Apple, MIT): `maid serve --engine mlx` on Apple
+  Silicon. **PyTorch, Transformers, PEFT, bitsandbytes** and **flash-linear-attention**: training
+  your own model.
+- **Gemma 4** (Google) and **Granite 4.0** (IBM), both Apache-2.0: the cross-family judge test.
+  **Claude** (Anthropic) and OpenAI models: optional hosted providers; Claude also graded our
+  benchmarks and wrote much of maid's code under the maintainer's direction.
+- Benchmark programs: cmark, xxHash, jo, Artistic Style, pugixml, KiCad, Eigen, ERFA and the
+  open-source projects of the fine-tune corpus. Held-out malware samples come from
+  [MalwareBazaar](https://bazaar.abuse.ch/) (abuse.ch).
+
+[CREDITS.md](CREDITS.md) lists every dependency with its license, link and the files that use it.
+None of their code is vendored in this repository.
 
 ## License
 
