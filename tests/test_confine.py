@@ -97,7 +97,10 @@ t("write_out", lambda: open(os.path.join(sys.argv[3], "x"), "w").write("x"))
 t("write_beside_sample", lambda: open(sys.argv[2] + ".evil", "w").write("x"))
 t("net", lambda: socket.create_connection(("1.1.1.1", 53), timeout=2))
 t("tty", lambda: os.open("/dev/tty", os.O_RDWR))
-t("unshare", lambda: os.unshare(os.CLONE_NEWUSER))
+if hasattr(os, "unshare"):  # Python 3.12+
+    t("unshare", lambda: os.unshare(os.CLONE_NEWUSER))
+else:
+    r["unshare"] = "n/a"
 r["ifaces"] = sorted(n for _, n in socket.if_nameindex())
 r["home_listing"] = os.listdir(os.path.expanduser("~"))
 print(json.dumps(r))
@@ -142,7 +145,7 @@ def test_escape_probe_linux(tmp_path, monkeypatch):
     assert r["ifaces"] == ["lo"]
     assert r["home_listing"] == ["runs"]
     if prog:
-        assert r["unshare"] == "EPERM"
+        assert r["unshare"] in ("EPERM", "n/a")
 
 
 class _Echo(BaseHTTPRequestHandler):
