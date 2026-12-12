@@ -96,6 +96,17 @@ a.tr:hover{background:var(--p2);color:var(--tx)}
 .card[aria-pressed=true]{border-color:var(--ac)}
 .msg{border-top:1px solid var(--ln);padding-top:8px;display:flex;flex-direction:column;gap:2px}
 .msg pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto}
+.field{display:flex;flex-direction:column;gap:3px;color:var(--mu);font-size:13px}
+.field select,.field input{color:var(--tx);font-size:14px;width:100%}
+.form{flex:1 1 300px;max-width:420px;gap:8px}
+input:disabled{opacity:.5}
+[hidden]{display:none!important}
+.prose div,.prose{white-space:pre-wrap;overflow-wrap:anywhere}
+pre.prose{padding:10px;max-height:70vh}
+.vrow{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;justify-content:space-between;padding:6px 8px}
+.vrow>span:first-child{flex:1 1 380px}
+.vnote{padding:0 8px 6px}
 .err{color:var(--bad)}
 .empty{color:var(--mu);padding:8px 0}
 @media (max-width:700px){.top,#view{padding-left:12px;padding-right:12px}.side{max-width:none}}
+.tile:empty { display: none; }

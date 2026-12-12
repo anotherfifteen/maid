@@ -1,6 +1,7 @@
 """maid's own worker processes (`maid run --procs`, R5): the one place besides serve.py that starts
 a process. It starts only `python -m maid ... worker ...` with this interpreter, as an argv list
-(never a shell); the sample is never executed, only read by the worker like any other.
+(never a shell); the sample is never executed, only read by the worker like any other. `maid gui`
+starts whole runs here too (start_gui_run), under the same rule.
 """
 
 from __future__ import annotations
@@ -14,6 +15,51 @@ def start(argv: list[str]) -> subprocess.Popen:
     if argv[:3] != [sys.executable, "-m", "maid"] or "worker" not in argv[3:]:
         raise ValueError(f"not a maid worker command: {argv[:5]}")
     return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+
+
+GUI_RUN_FLAGS = frozenset({"--out", "--db", "--resume", "--model", "--endpoint", "--model-name", "--agents", "--judge",
+                           "--symbolic", "--limits", "--max-memory"})
+
+
+def start_gui_run(argv: list[str], log_path: str) -> subprocess.Popen:
+    """A run started from `maid gui`: only `python -m maid [--max-memory N] run FILE ...` with the
+    flags the page may set, as an argv list. It goes through maid's normal entry point, so it is
+    confined like a run typed in a terminal (docs/CONFINE.md), and it has no terminal, so anything
+    that needs the user's confirmation (hosted providers, --no-risky, memory safety off) is refused
+    there. Its own session: closing the interface does not stop the run."""
+    if argv[:3] != [sys.executable, "-m", "maid"] or "run" not in argv[3:6]:
+        raise ValueError(f"not a maid run command: {argv[:6]}")
+    at = argv.index("run", 3)
+    head, tail = argv[3:at], argv[at + 2:]
+    if head and (len(head) != 2 or head[0] != "--max-memory" or not head[1].replace(".", "", 1).isdigit()):
+        raise ValueError(f"not a maid run command: {argv[:6]}")
+    if len(argv) < at + 2 or argv[at + 1].startswith("-"):
+        raise ValueError("a run needs the file to read")
+    flags = {a for a in tail if a.startswith("-")}
+    if not flags <= GUI_RUN_FLAGS:
+        raise ValueError(f"a flag the interface may not set: {sorted(flags - GUI_RUN_FLAGS)}")
+    log = open(log_path, "ab")
+    try:
+        return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                start_new_session=True)
+    finally:
+        log.close()
+
+
+def stop_gui_run(p: subprocess.Popen, wait: float = 15.0) -> None:
+    """SIGINT to the run's whole session (it stops and keeps its board), then SIGKILL."""
+    import os
+    for sig in (signal.SIGINT, signal.SIGKILL):
+        if p.poll() is not None:
+            return
+        try:
+            os.killpg(p.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        try:
+            p.wait(timeout=wait)
+        except subprocess.TimeoutExpired:
+            continue
 
 
 def stop(procs: list[subprocess.Popen], wait: float = 10.0) -> None:

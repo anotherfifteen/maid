@@ -19,10 +19,17 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 - `maid gui`: a local web interface over your runs, in the browser. It lists runs, shows a report
   with the four-way status, every claim with its citations, and the cited lines highlighted in the
-  evidence record, and follows a running board live. Read-only for now: it opens each run's database
-  read-only and starts no analysis. Loopback only, with a per-launch token and a strict
+  evidence record, and follows a running board live. It starts, stops and resumes runs (a confined
+  `maid run` with a fixed list of options: local model or none, agents, judge, symbolic checks, size
+  limits, memory cap), shows the story and diff views, and queues verdicts on claims as pending;
+  applying them still takes `maid feedback accept` in a terminal, and the page cannot choose a hosted
+  provider, `--no-risky`, `--memory-safe off` or `--no-confine`. Loopback only, with a per-launch token and a strict
   Content-Security-Policy; sample text is only ever inserted as text. Light, dark and AMOLED themes.
   Standard library only, no new dependency (docs/GUI.md).
+- `desktop/`: a desktop window for `maid gui` (Rust, Tauri 2, the system web view) with native
+  open dialogs, plus package builds: an Arch PKGBUILD, and a script for a macOS `.dmg` and a Linux
+  AppImage that carry their own Python. The page gets no channel into the app. Built and run on
+  Linux only so far; the macOS build and the packages are untested (docs/GUI.md).
 - Anti-analysis rules, scored on VX-API (bench/vxapi, 621 functions of VX-API compiled with MinGW,
   static): NtQueryInformationProcess and NtSetInformationThread are called debugger checks only with a
   debugger information class (7, 0x1E, 0x1F; 0x11), also when the API is resolved by name; heap

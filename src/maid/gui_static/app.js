@@ -101,14 +101,32 @@ async function showRuns(my) {
     } catch (e) { msg.className = 'small err'; msg.textContent = e.message; }
   };
   input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') add(); });
+  const cfg = el('div', { class: 'stack' });
+  const fmsg = el('div', { class: 'small', role: 'status' });
+  const finput = el('input', { type: 'text', id: 'filepath', placeholder: '/path/to/program', autocomplete: 'off', spellcheck: 'false' });
+  const check = async () => {
+    fmsg.className = 'small'; fmsg.textContent = 'Reading…';
+    try {
+      const info = await api('inspect', { method: 'POST', body: JSON.stringify({ path: finput.value }) });
+      if (my !== drawn) return;
+      fmsg.textContent = '';
+      cfg.replaceChildren(configure(info));
+    } catch (e) { fmsg.className = 'small err'; fmsg.textContent = e.message; }
+  };
+  finput.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') check(); });
+  // The desktop shell's File menu picks a path in a native dialog and passes it here.
+  const query = new URLSearchParams((location.hash.split('?')[1] || ''));
+  const preset = query.get('file');
+  if (preset) { finput.value = preset; check(); }
+  if (query.get('run')) { input.value = query.get('run'); add(); }
   const side = el('aside', { class: 'tile side' },
+    el('h2', { text: 'Analyse a file' }),
+    el('label', { for: 'filepath', class: 'small muted', text: 'Path of a PE, ELF or Mach-O program (x86 or x86-64)' }),
+    finput, el('button', { class: 'btn pri', text: 'Check file', on: { click: check } }), fmsg,
+    el('div', { class: 'small muted', text: 'maid only reads the file. It never runs a program unless you have trusted that exact file and turned the risky switch off, and that is done in a terminal.' }),
     el('h2', { text: 'Open a run' }),
     el('label', { for: 'runpath', class: 'small muted', text: 'Folder of a run, or its maid.db' }),
-    input, el('button', { class: 'btn pri', text: 'Open', on: { click: add } }), msg,
-    el('h2', { text: 'Start a run' }),
-    el('div', { class: 'small muted', text: 'For now a run is started in a terminal, then watched and read here:' }),
-    el('div', { class: 'mono wrap', text: 'maid run FILE --out DIR' }),
-    el('div', { class: 'small muted', text: 'maid only reads the file. It never runs a program unless you have trusted that exact file and turned the risky switch off.' }));
+    input, el('button', { class: 'btn', text: 'Open', on: { click: add } }), msg);
   const table = el('div', { class: 'table' },
     el('div', { class: 'tr head' }, ...['File', 'Last change', 'Model', 'Status', 'SHA256'].map((t) => el('span', { text: t }))));
   for (const r of data.runs) {
@@ -119,19 +137,77 @@ async function showRuns(my) {
     }
     const f = r.functions || {};
     const txt = r.status === 'complete' ? readCount(f) + '/' + totalCount(f) + ' read' : (r.status || 'unknown');
+    if (r.status === 'starting') r.status = 'running';
     table.append(el('a', { class: 'tr', href: '#/run/' + r.id + (r.status === 'complete' ? '' : '/board') },
       el('span', {}, el('div', { class: 'wrap', text: baseName(r.target) }), statusBar(f, true)),
       el('span', { text: when(r.mtime) }), el('span', { class: 'wrap', text: r.model || '' }), sev(r.status, txt),
       el('span', { class: 'mono muted', text: (r.sha256 || '').slice(0, 10) + '…' })));
   }
   if (!data.runs.length) table.append(el('div', { class: 'empty', text: 'No runs yet. Runs under ' + data.home + ' appear here, and any run you open by path.' }));
-  view.replaceChildren(side, el('section', { class: 'col' }, el('div', { class: 'tile scrollx' }, table)));
+  view.replaceChildren(side, el('section', { class: 'col' }, cfg, el('div', { class: 'tile scrollx' }, table)));
+}
+
+// The configure form. Only what a run may be given without the user's terminal: no hosted provider,
+// no running of the program, no C/C++ backends. The server checks every value again.
+function configure(info) {
+  const field = (label, control) => el('label', { class: 'field' }, el('span', { text: label }), control);
+  const pick = (opts) => el('select', {}, ...opts.map(([v, t]) => el('option', { value: v, text: t })));
+  const model = pick([['local', 'Local model server (Qwen3.5-9B by default)'], ['heuristic', 'No model: rules only']]);
+  const endpoint = el('input', { type: 'text', placeholder: 'http://127.0.0.1:8080/v1', spellcheck: 'false' });
+  const name = el('input', { type: 'text', placeholder: 'default model', spellcheck: 'false' });
+  const agents = pick([['multi', 'Multi (coordinator and workers)'], ['single', 'Single']]);
+  const judge = pick([['interpretive', 'Interpretive claims'], ['all', 'Every claim (strict)'], ['off', 'Off']]);
+  const symbolic = pick([['on', 'On'], ['off', 'Off']]);
+  const limits = pick([['', 'Default'], ['small', 'Small (8 GB machines)'], ['large', 'Large']]);
+  const mem = el('input', { type: 'number', min: '1', max: '512', step: '1', value: '4' });
+  const cmd = el('div', { class: 'mono wrap small' });
+  const msg = el('div', { class: 'small', role: 'status' });
+  const options = () => {
+    const o = { model: model.value, agents: agents.value, judge: judge.value, symbolic: symbolic.value, max_memory: Number(mem.value) };
+    if (limits.value) o.limits = limits.value;
+    if (model.value === 'local' && endpoint.value.trim()) o.endpoint = endpoint.value.trim();
+    if (model.value === 'local' && name.value.trim()) o.model_name = name.value.trim();
+    return o;
+  };
+  const redraw = () => {
+    const o = options();
+    endpoint.disabled = name.disabled = model.value !== 'local';
+    cmd.textContent = 'maid --max-memory ' + o.max_memory + ' run ' + info.path + (o.model === 'heuristic' ? ' --model heuristic' : ' --model openai') +
+      (o.endpoint ? ' --endpoint ' + o.endpoint : '') + (o.model_name ? ' --model-name ' + o.model_name : '') +
+      ' --agents ' + o.agents + ' --judge ' + o.judge + ' --symbolic ' + o.symbolic + (o.limits ? ' --limits ' + o.limits : '');
+  };
+  for (const c of [model, endpoint, name, agents, judge, symbolic, limits, mem]) c.addEventListener('input', redraw);
+  redraw();
+  const start = async (ev) => {
+    ev.target.disabled = true; msg.className = 'small'; msg.textContent = 'Starting…';
+    try {
+      const r = await api('jobs', { method: 'POST', body: JSON.stringify({ path: info.path, options: options() }) });
+      location.hash = '#/run/' + r.run + '/board';
+    } catch (e) { ev.target.disabled = false; msg.className = 'small err'; msg.textContent = e.message; }
+  };
+  return el('div', { class: 'tile general' },
+    el('div', { class: 'stack' }, el('h2', { text: 'General' }),
+      kv('Target', info.name), kv('Format', info.format || 'not a PE, ELF or Mach-O file by its first bytes'),
+      kv('Size', info.size.toLocaleString() + ' bytes'), kv('SHA256', info.sha256, true), kv('Path', info.path, true),
+      el('div', { class: 'kv' }, el('b', { text: 'Seen before' }), info.runs.length
+        ? el('span', {}, ...info.runs.map((r, i) => el('a', { href: '#/run/' + r, text: (i ? ', ' : '') + 'earlier run ' + (i + 1) })))
+        : el('span', { text: 'No earlier run of this file' })),
+      el('h2', { text: 'Safety' }),
+      kv('Risky', 'On. The program is read, never run.'), kv('Memory', 'Memory-safe analysis only.'), kv('Model', 'On this machine only. Nothing is sent anywhere.'),
+      el('div', { class: 'small muted', text: 'Turning any of these off needs your confirmation in a terminal (maid run --no-risky, --memory-safe off, --provider), so this page cannot do it.' })),
+    el('div', { class: 'stack form' }, el('h2', { text: 'Configure the run' }),
+      field('Model', model), field('Model server', endpoint), field('Model name', name), field('Agents', agents), field('Judge', judge),
+      field('Symbolic checks', symbolic), field('Size limits', limits), field('Memory cap (GiB)', mem),
+      el('div', { class: 'small muted', text: 'Same run from a terminal:' }), cmd,
+      el('button', { class: 'btn pri', text: 'Start run', disabled: !info.format, on: { click: start } }), msg));
 }
 
 // ---- report ------------------------------------------------------------------------------------
 function runTabs(id, current) {
   return el('div', { class: 'tabs' },
-    ...[['Overview', 'claims and evidence', '#/run/' + id], ['Board', 'tasks and agents', '#/run/' + id + '/board']].map(([n, s, h]) =>
+    ...[['Overview', 'claims and evidence', '#/run/' + id], ['Story', 'timeline from entry', '#/run/' + id + '/story'],
+      ['Diff', 'against another run', '#/run/' + id + '/diff'], ['Feedback', 'your verdicts', '#/run/' + id + '/feedback'],
+      ['Board', 'tasks and agents', '#/run/' + id + '/board']].map(([n, s, h]) =>
       el('a', { href: h, 'aria-current': n === current ? 'page' : null }, el('b', { text: n }), el('span', { text: s }))));
 }
 function claimGrade(c, struck) {
@@ -261,7 +337,86 @@ function claimDetail(my, id, c, struck) {
     struck && c.judge_reason ? el('div', { class: 'why', text: 'Judge: ' + c.judge_reason }) : null,
     c.check && c.check.result ? el('div', { class: 'small', text: 'Check (' + (c.check.by || 'computed') + '): ' + c.check.result }) : null,
     ...citeRows, code, note,
-    c.id ? el('div', { class: 'small muted', text: 'To record your verdict today: maid feedback mark ' + c.id + ' right|wrong --db <run>. Buttons for this come next.' }) : null);
+    c.id ? verdictRow(id, c) : null);
+}
+// Right / Wrong / Correct. A verdict is only queued here; applying it is the user's act in a
+// terminal (maid feedback accept), the same path a verdict proposed over MCP takes.
+function verdictRow(id, c) {
+  const msg = el('span', { class: 'small muted', role: 'status' });
+  const why = el('input', { type: 'text', placeholder: 'Why (optional)', maxlength: '500', 'aria-label': 'Why' });
+  const fix = el('input', { type: 'text', placeholder: 'What is true instead', maxlength: '500', 'aria-label': 'Correction' });
+  const fixRow = el('div', { class: 'row', hidden: true }, fix, el('button', { class: 'btn', text: 'Queue correction', on: { click: () => send('wrong', fix.value) } }));
+  const send = async (verdict, correction) => {
+    const item = { claim: c.id, verdict };
+    if (why.value.trim()) item.why = why.value.trim();
+    if (correction && correction.trim()) item.correction = correction.trim();
+    try {
+      const r = await api('runs/' + encodeURIComponent(id) + '/verdicts', { method: 'POST', body: JSON.stringify(item) });
+      msg.className = 'small muted';
+      msg.textContent = r.queued.length ? 'Queued as ' + verdict + '. It takes effect when you apply it on the Feedback tab\'s command.' : 'That verdict is already queued or applied.';
+    } catch (e) { msg.className = 'small err'; msg.textContent = e.message; }
+  };
+  return el('div', { class: 'stack' },
+    el('div', { class: 'row' }, el('b', { text: 'Your verdict' }),
+      el('button', { class: 'btn', text: 'Right', on: { click: () => send('right') } }),
+      el('button', { class: 'btn', text: 'Wrong', on: { click: () => send('wrong') } }),
+      el('button', { class: 'btn', text: 'Correct it…', on: { click: () => { fixRow.hidden = !fixRow.hidden; if (!fixRow.hidden) fix.focus(); } } }), why),
+    fixRow, msg);
+}
+
+// ---- story, diff, feedback ------------------------------------------------------------------------
+function textTile(title, md, note) {
+  return el('div', { class: 'tile stack' }, el('h2', { text: title }), note ? el('div', { class: 'small muted', text: note }) : null,
+    el('pre', { class: 'code mono prose', tabindex: '0', text: md }));
+}
+async function showStory(my, id) {
+  setNav([['Runs', '#/'], ['Report', '#/run/' + id]], 'Report');
+  view.replaceChildren(el('section', { class: 'col' }, runTabs(id, 'Story'), el('div', { class: 'tile', text: 'Building the story…' })));
+  const r = await api('runs/' + encodeURIComponent(id) + '/story');
+  if (my !== drawn) return;
+  view.replaceChildren(el('section', { class: 'col' }, runTabs(id, 'Story'),
+    textTile('Story', r.markdown, 'The run told from its entry point, each step cited. Shown as plain text' + (r.truncated ? ', cut for length.' : '.'))));
+}
+async function showDiff(my, id, other) {
+  setNav([['Runs', '#/'], ['Report', '#/run/' + id]], 'Report');
+  const data = await api('runs');
+  if (my !== drawn) return;
+  const others = data.runs.filter((r) => r.id !== id && !r.error && r.status !== 'starting');
+  const sel = el('select', { 'aria-label': 'Older run to compare with', on: { change: (ev) => { if (ev.target.value) location.hash = '#/run/' + id + '/diff/' + ev.target.value; } } },
+    el('option', { value: '', text: others.length ? 'Choose the older run…' : 'No other run to compare with' }),
+    ...others.map((r) => el('option', { value: r.id, text: baseName(r.target) + ' · ' + when(r.mtime) + ' · ' + (r.sha256 || '').slice(0, 10), selected: r.id === other })));
+  const out = el('div', { class: 'stack' });
+  view.replaceChildren(el('section', { class: 'col' }, runTabs(id, 'Diff'),
+    el('div', { class: 'tile row between' }, el('h2', { text: 'Compare with an older run' }), sel), out));
+  if (!other) return;
+  out.replaceChildren(el('div', { class: 'tile', text: 'Matching functions…' }));
+  try {
+    const r = await api('runs/' + encodeURIComponent(id) + '/diff/' + encodeURIComponent(other));
+    if (my !== drawn) return;
+    out.replaceChildren(textTile('What changed', r.markdown, 'Old run on the left of each arrow, this run on the right. Shown as plain text' + (r.truncated ? ', cut for length.' : '.')));
+  } catch (e) { out.replaceChildren(el('div', { class: 'tile err', text: e.message })); }
+}
+async function showFeedback(my, id) {
+  setNav([['Runs', '#/'], ['Report', '#/run/' + id]], 'Report');
+  const r = await api('runs/' + encodeURIComponent(id) + '/verdicts');
+  if (my !== drawn) return;
+  const pending = r.verdicts.filter((v) => v.status === 'pending');
+  const done = r.verdicts.filter((v) => v.status === 'applied');
+  const row = (v, canDrop) => el('div', { class: 'claim ' + (v.verdict === 'right' ? 'g-ver' : 'g-bad') },
+    el('div', { class: 'vrow' }, el('span', { class: 'wrap', text: v.claim }),
+      el('span', { class: 'pill', text: v.verdict + (v.correction ? ', corrected' : '') }),
+      canDrop ? el('button', { class: 'btn', text: 'Drop', on: { click: async () => {
+        try { await api('runs/' + encodeURIComponent(id) + '/verdicts/drop', { method: 'POST', body: JSON.stringify({ ids: [v.id] }) }); } catch (e) { /* redraw shows the state */ }
+        showFeedback(my, id);
+      } } }) : null),
+    (v.why || v.correction) ? el('div', { class: 'small muted vnote', text: [v.why && 'Why: ' + v.why, v.correction && 'Instead: ' + v.correction].filter(Boolean).join(' · ') }) : null);
+  view.replaceChildren(el('section', { class: 'col' }, runTabs(id, 'Feedback'),
+    el('div', { class: 'tile stack' }, el('h2', { text: 'Waiting for you (' + pending.length + ')' }),
+      pending.length ? el('div', { class: 'small muted', text: 'Queued verdicts change nothing yet. To apply them, run this in a terminal and confirm there:' }) : null,
+      pending.length ? el('div', { class: 'mono wrap', text: 'maid feedback accept --db ' + r.db }) : el('div', { class: 'empty', text: 'No verdicts waiting. Mark a claim right or wrong on the Overview tab.' }),
+      ...pending.map((v) => row(v, true))),
+    el('div', { class: 'tile stack' }, el('h2', { text: 'Applied (' + done.length + ')' }),
+      ...(done.length ? done.map((v) => row(v, false)) : [el('div', { class: 'empty', text: 'Nothing applied yet.' })]))));
 }
 
 // ---- board -------------------------------------------------------------------------------------
@@ -274,7 +429,22 @@ async function showBoard(my, id) {
   const agents = el('div', { class: 'tile stack' });
   const thread = el('div', { class: 'tile stack' }, el('h2', { text: 'Thread' }), el('div', { class: 'empty', text: 'Pick a task to read its thread.' }));
   const log = el('div', { class: 'tile stack' });
-  view.replaceChildren(el('section', { class: 'col' }, runTabs(id, 'Board'), head, el('div', { class: 'scrollx' }, lanes), log),
+  const jobTile = el('div', { class: 'tile stack', hidden: true });
+  const act = async (jid, what) => {
+    try { await api('jobs/' + jid + '/' + what, { method: 'POST', body: '{}' }); } catch (e) { jobTile.append(el('div', { class: 'err small', text: e.message })); }
+    refresh();
+  };
+  const drawJob = (j) => {
+    jobTile.hidden = !j;
+    if (!j) return;
+    jobTile.replaceChildren(el('div', { class: 'row between' }, el('h2', { text: 'This run was started here' }),
+      el('div', { class: 'row' }, el('span', { class: 'chip', text: j.state === 'running' ? 'running' : j.state === 'exited' ? 'exited with ' + j.exit : 'not started by this session' }),
+        j.state === 'running' ? el('button', { class: 'btn', text: 'Stop and keep', on: { click: () => act(j.id, 'stop') } })
+          : el('button', { class: 'btn', text: 'Resume', on: { click: () => act(j.id, 'resume') } }))),
+      el('div', { class: 'mono small wrap muted', text: j.command }),
+      el('pre', { class: 'code mono prose', tabindex: '0', 'aria-label': 'Run log', text: j.log || 'No output yet.' }));
+  };
+  view.replaceChildren(el('section', { class: 'col' }, runTabs(id, 'Board'), head, el('div', { class: 'scrollx' }, lanes), jobTile, log),
     el('aside', { class: 'side' }, agents, thread));
   const pick = async (taskId) => {
     sel = taskId;
@@ -292,6 +462,16 @@ async function showBoard(my, id) {
     let b;
     try { b = await api('runs/' + encodeURIComponent(id) + '/board'); } catch (e) { if (my === drawn) head.replaceChildren(el('span', { class: 'err', text: e.message })); return; }
     if (my !== drawn) return;
+    let job = null;
+    try { job = (await api('runs/' + encodeURIComponent(id) + '/job')).job; } catch (e) { /* no job */ }
+    if (my !== drawn) return;
+    drawJob(job);
+    clearTimeout(timer);
+    if (b.starting) {
+      head.replaceChildren(el('h1', { text: job && job.state === 'exited' ? 'The run stopped before it wrote a board' : 'Starting…' }));
+      if (!job || job.state === 'running') timer = setTimeout(refresh, 1500);
+      return;
+    }
     const total = b.states.reduce((a, s) => a + b.counts[s], 0);
     head.replaceChildren(el('div', {}, el('h1', { text: (b.status === 'complete' ? 'Dissected ' : 'Dissecting ') + baseName(b.target) }),
       el('div', { class: 'small muted', text: (b.model || 'unknown model') + (b.stall_reason ? ' · ' + b.stall_reason : '') })),
@@ -306,8 +486,7 @@ async function showBoard(my, id) {
       el('span', { class: 'mono wrap', text: (w.state === 'review' ? 'reviewing ' : '') + w.kind + ' ' + w.key }))) : [el('div', { class: 'empty', text: 'No agent holds a task right now.' })]));
     log.replaceChildren(el('h2', { text: 'Log' }), ...b.log.slice(0, 15).map((r) => el('div', { class: 'mono small wrap' + (r.dst === 'blocked' ? ' err' : ' muted'),
       text: new Date(r.ts * 1000).toLocaleTimeString() + ' ' + r.actor + ': task ' + r.task_id + ' ' + r.frm + ' to ' + r.dst + (r.note ? ' (' + String(r.note).slice(0, 160) + ')' : '') })));
-    clearTimeout(timer);
-    if (b.status !== 'complete') timer = setTimeout(refresh, 2500);
+    if (b.status !== 'complete' || (job && job.state === 'running')) timer = setTimeout(refresh, 2500);
   };
   await refresh();
 }
@@ -316,9 +495,12 @@ async function showBoard(my, id) {
 async function route() {
   const my = ++drawn;
   clearTimeout(timer);
-  const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  const parts = location.hash.replace(/^#\/?/, '').split('?')[0].split('/').filter(Boolean);
   try {
     if (parts[0] === 'run' && parts[1] && parts[2] === 'board') await showBoard(my, parts[1]);
+    else if (parts[0] === 'run' && parts[1] && parts[2] === 'story') await showStory(my, parts[1]);
+    else if (parts[0] === 'run' && parts[1] && parts[2] === 'diff') await showDiff(my, parts[1], parts[3] || null);
+    else if (parts[0] === 'run' && parts[1] && parts[2] === 'feedback') await showFeedback(my, parts[1]);
     else if (parts[0] === 'run' && parts[1] && parts[2] === 'task' && /^\d+$/.test(parts[3] || '')) await showReport(my, parts[1], Number(parts[3]));
     else if (parts[0] === 'run' && parts[1]) await showReport(my, parts[1], null);
     else await showRuns(my);

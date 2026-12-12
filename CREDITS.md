@@ -58,6 +58,16 @@ optional backends, listed above, used only when the user turns memory safety off
 | nftables | design only | per-run network rules for the future sandbox (`maidhost/netrules.py`) | GPL-2.0 | https://netfilter.org/projects/nftables/ |
 | `ant` CLI (Anthropic) | optional | only checked for, to tell the user how to sign in for `--provider anthropic` | see project | https://docs.anthropic.com/ |
 
+## Desktop app (`desktop/`, only if you build it)
+
+| Component | Used by maid for | License | Link |
+|---|---|---|---|
+| Tauri 2 (and its crates wry, tao, muda), tauri-plugin-dialog (with rfd) | the desktop window around `maid gui`, its menu and native open dialogs (`desktop/src/main.rs`); Rust | MIT or Apache-2.0 | https://github.com/tauri-apps/tauri |
+| url (Servo project) | checking the server address and keeping the window on it | MIT or Apache-2.0 | https://github.com/servo/rust-url |
+| The system web view: WebKitGTK on Linux, WKWebView on macOS | drawing the page. It is the operating system's C++ browser engine, not shipped by maid; it shows the same page a browser would | LGPL-2.1-or-later and BSD-2-Clause (WebKitGTK); part of macOS (WKWebView) | https://webkitgtk.org/ |
+| python-build-standalone (Astral; started by Gregory Szorc) | the Python packed into the `.dmg` and the AppImage, chosen and checksummed by whoever builds the package (`desktop/packaging/build.sh`) | MPL-2.0 for the build project; CPython itself is under the PSF license | https://github.com/astral-sh/python-build-standalone |
+| Recorded Future Triage (tria.ge) | visual inspiration for the interface's layout and colours. No code, logo, text or asset of theirs is used | n/a | https://tria.ge/ |
+
 ## Models
 
 | Model | Kind | Used by maid for | License | Link |

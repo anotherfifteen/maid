@@ -16,7 +16,7 @@ maid payload   write the payloads a run decoded to files (for a separate maid ru
 maid report    regenerate report.md and report.json
 maid serve     start a local model server (llama-server, or MLX on a Mac) if it fits in memory, under a cap
 maid mcp       serve maid's tools over MCP (stdio)
-maid gui       serve the local web interface over your runs (read-only, this machine only)
+maid gui       serve the local web interface: reports, board, start and stop runs (this machine only)
 maid xcheck    compare maid's reading with Capstone, LIEF, rizin and angr (memory safety off only)
 ```
 
@@ -598,8 +598,11 @@ maid gui [--db PATH]... [--port N]
 ```
 
 Serves a web page on 127.0.0.1 over the runs on this machine and prints its address: the list of
-runs, each report with its claims and cited evidence, and a live task board. It reads run databases
-read-only and starts no analysis. See [GUI.md](GUI.md).
+runs, each report with its claims and cited evidence, story and diff views, and a live task board.
+From the page you can start, stop and resume a run (a confined `maid run` with a fixed set of
+options) and queue verdicts on claims; applying verdicts, hosted providers, running the program and
+turning memory safety off stay in the terminal. The desktop app in `desktop/` shows the same page in
+its own window. See [GUI.md](GUI.md).
 
 ## maid sandbox
 

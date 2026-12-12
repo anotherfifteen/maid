@@ -1,0 +1,47 @@
+# Maintainer: anotherfifteen
+# maid's desktop window for Arch Linux. It uses the system Python and the system web view, so the
+# package is small; maid itself is installed from the same checkout.
+#
+#   cd desktop/packaging/arch && makepkg -si
+pkgname=maid-desktop
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Reverse engineering with cited claims: desktop window and the maid command"
+arch=('x86_64')
+url="https://github.com/anotherfifteen/maid"
+license=('Apache-2.0')
+depends=('python>=3.11' 'python-pyelftools' 'python-pefile' 'python-requests' 'webkit2gtk-4.1' 'gtk3')
+optdepends=('bubblewrap: OS confinement of the analysis (docs/CONFINE.md)'
+            'ghidra: decompiler evidence'
+            'llama.cpp: the local model server')
+makedepends=('cargo' 'python-build' 'python-installer' 'python-setuptools' 'python-wheel' 'python-pip')
+options=('!lto')
+source=()
+_repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+
+build() {
+  cd "$_repo"
+  python -m build --wheel --no-isolation --outdir "$srcdir/dist"
+  # iced-x86 (the Rust disassembler binding) is not in the Arch repositories: its wheel is installed with
+  # the package, at the version and hash requirements.lock pins.
+  awk '/^iced-x86==/{p=1} p{print} p&&!/\\$/{exit}' requirements.lock > "$srcdir/iced.txt"
+  python -m pip download --no-deps --only-binary :all: --require-hashes --dest "$srcdir/dist" -r "$srcdir/iced.txt"
+  cd "$_repo/desktop"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --release --locked
+}
+
+check() {
+  cd "$_repo/desktop"
+  CARGO_TARGET_DIR="$srcdir/target" cargo test --release --locked
+}
+
+package() {
+  python -m installer --destdir="$pkgdir" "$srcdir"/dist/maid-*.whl
+  python -m installer --destdir="$pkgdir" "$srcdir"/dist/iced_x86-*.whl
+  install -Dm755 "$srcdir/target/release/maid-desktop" "$pkgdir/usr/bin/maid-desktop"
+  install -Dm644 "$_repo/desktop/packaging/maid.desktop" "$pkgdir/usr/share/applications/maid.desktop"
+  install -Dm644 "$_repo/desktop/icons/128x128.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/maid.png"
+  install -Dm644 "$_repo/desktop/icons/icon.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/maid.png"
+  install -Dm644 "$_repo/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=maid
+Comment=Reverse engineering with cited claims
+Exec=maid-desktop
+Icon=maid
+Categories=Development;Security;
+Terminal=false
