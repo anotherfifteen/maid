@@ -394,4 +394,4 @@ Apache-2.0; see [LICENSE](LICENSE).
 
 ---
 
-*Live free or die.* With admiration for open-source software.
+*Live free or die.*
