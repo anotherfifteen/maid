@@ -611,6 +611,7 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | critic.py | the adversarial critic: alternative readings, a check, a verdict |
 | specialists.py | domain reviews (crypto, network, vulnerabilities, anti-analysis) |
 | bottomup.py | call-graph heights, modules, note ranking for bottom-up summaries |
+| ablate.py | MAID_ABLATE switches for the subsystem ablation study (docs/ABLATION.md); measurement only |
 | roles.py | roles, task kinds, evidence per kind |
 | worker.py | workers, outage handling |
 | verify.py | review and judging |

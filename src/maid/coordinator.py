@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import bottomup, callgraph, chunks, flow, pin, procs, specialists, vm
+from . import ablate, bottomup, callgraph, chunks, flow, pin, procs, specialists, vm
 from .binary import Binary
 from .board import Board
 from .coverage import Coverage, compute
@@ -240,7 +240,7 @@ class Coordinator:
                 # Bottom-up: leaves first, so a caller is explained with its callees' verified notes
                 # in hand; among equals, the most-called first.
                 pri = 0
-                if it["kind"] == "func":
+                if it["kind"] == "func" and not ablate.off("bottomup"):
                     pri = 10 + 2 * max(0, 15 - height.get(it["lo"], 0)) + (1 if calls_to.get(it["lo"], 0) > 1 else 0)
                 payload = {"name": it["name"], "section": it["section"], "source": it["source"]}
                 deps: list[int] = []
@@ -317,7 +317,7 @@ class Coordinator:
     def _modules(self, funcs: list[tuple[int, int]], edges: dict, func_ids: dict[int, int]) -> None:
         """Module tasks over the functions, then modules of modules, so the rollup reads a few
         cited summaries. Each waits for its members (deps); small binaries need none."""
-        if len(funcs) < bottomup.MIN_FUNCS:
+        if len(funcs) < bottomup.MIN_FUNCS or ablate.off("bottomup"):
             return
         hi_of = dict(funcs)
         level = []  # (task id, lo, hi)
@@ -342,6 +342,10 @@ class Coordinator:
 
     def _specialists(self) -> None:
         """Once every function is explained: one task per domain over the functions it touches."""
+        if ablate.off("specialists"):
+            with tx(self.con):
+                set_meta(self.con, "specialists", "ablated")
+            return
         picked = specialists.select(self.con, self.binary.sha256)
         for domain, ids in picked.items():
             for i in range(0, len(ids), specialists.MAX_MEMBERS):
