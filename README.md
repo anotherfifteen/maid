@@ -333,6 +333,14 @@ maid is built to lower the risk of opening a hostile file, not to remove it. Wha
   (Linux x86-64 ELF only). Anything flagged is never executed, whatever the switch says. Separately,
   `--emulate` interprets decode loops in maid's own Python model of x86, after you confirm it on
   the terminal. See [docs/TRACE.md](docs/TRACE.md).
+- **OS confinement, on by default.** Every command that reads a sample runs in a second maid
+  process that the operating system fences in: on Linux (bubblewrap) no network but the model
+  server, a filesystem view of only the system and Python folders, the input files (read-only) and
+  the output folder, no terminal, no saved keys, all capabilities dropped, a seccomp filter against
+  kernel attack surface and a cgroup memory cap; on macOS a deny-by-default sandbox-exec profile. A
+  small supervisor outside holds the terminal, the keys, grants and the audit log, and relays model
+  requests. If the fence cannot be built, nothing runs; `--no-confine` runs unconfined, with a
+  warning. See [docs/CONFINE.md](docs/CONFINE.md).
 - **Caps.** maid's own process is capped at 4 GiB by default (`--max-memory`), files with more
   than 16,384 sections or 2,000,000 symbols are refused, padding past the size limit is cut,
   `--timeout` bounds a run, and `maid serve` starts a model server only inside a memory budget,
@@ -353,12 +361,15 @@ What remains:
   and phrase checks are a signal, not a control; what limits the damage is that every claim must
   be cited and validated, and that the model has no power to act.
 - **A trusted program run is only partly confined.** With the switch off, the program has no
-  network, a fresh process space, a temporary folder and memory, CPU and time limits, but it runs
-  as your user and can read and write your files. Turn the switch off only for software you would
-  run anyway.
-- **Same user, same machine.** maid runs as you, with no OS sandbox yet
-  ([docs/SANDBOX.md](docs/SANDBOX.md) is a design). For real malware, use a disposable VM or a
-  separate machine with no access to anything you care about.
+  network, a fresh process space, a temporary folder and memory, CPU and time limits, and it runs
+  inside the analysis confinement below, so it sees only the system folders, its inputs and the
+  output folder. It still runs as your user. Turn the switch off only for software you would run
+  anyway.
+- **Confinement is a layer, not a VM.** A kernel bug reachable from the syscalls the analysis may
+  still make would get past it, a compromised analysis can write false results into its own
+  output folder and knowledge base, and on macOS there is no memory cgroup and no namespaces. For
+  real malware, also use a disposable VM with no shared folders, or a separate machine with nothing
+  you care about ([docs/CONFINE.md](docs/CONFINE.md#real-malware-use-a-disposable-vm-as-well)).
 
 ## Limits
 

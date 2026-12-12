@@ -130,3 +130,92 @@ def run_trace(unshare: str, gdb: str, script: str, program: str, args: list[str]
     with open(log, "rb") as f:
         f.seek(max(0, os.path.getsize(log) - 4096))
         return code, f.read().decode("utf-8", "replace")
+
+
+# ---------------------------------------------------------------------------------------------------
+# The confined analysis (confine.py, docs/CONFINE.md): `python -s -m maid ...` inside bubblewrap
+# (Linux) or sandbox-exec (macOS), optionally inside a systemd user scope with a hard memory cap.
+
+CONFINE_SETUP_FAILED = -1000
+CONFINERS = frozenset({"bwrap", "sandbox-exec"})
+
+
+def cgroup_wrapper(gib: float) -> list[str]:
+    """`systemd-run --user --scope` with a memory and task cap, if the user's systemd answers; else []."""
+    import os
+    import shutil
+    if os.environ.get("MAID_CONFINE_CGROUP") == "0" or gib <= 0:
+        return []
+    sr = shutil.which("systemd-run")
+    if not sr:
+        return []
+    base = [sr, "--user", "--scope", "--quiet", "--collect"]
+    try:
+        ok = subprocess.run([*base, "/bin/true"], stdin=subprocess.DEVNULL, capture_output=True,
+                            timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    if not ok:
+        return []
+    mb = int((gib + 1) * 1024)
+    return [*base, "-p", f"MemoryMax={mb}M", "-p", "MemorySwapMax=0", "-p", "TasksMax=512"]
+
+
+def _confined_limits() -> None:  # between fork and exec: no core dumps, bounded open files
+    import os
+    import resource
+    try:
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        n = 4096 if hard == resource.RLIM_INFINITY else min(4096, hard)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (n, n))
+    except BaseException:  # noqa: BLE001  no limits, no run
+        os._exit(125)
+
+
+def run_confined(argv: list[str], env: dict[str, str], cwd: str, pass_fd: int | None, stdin_ok: bool,
+                 wrapper: list[str] | None, quiet: bool = False) -> int:
+    """Start a confiner (bwrap or sandbox-exec, absolute path) running this interpreter with maid, wait
+    for it, pass Ctrl-C on. Returns the exit code, or CONFINE_SETUP_FAILED if bwrap never started the
+    child (its JSON status pipe stayed empty)."""
+    import json
+    import os
+    tool = argv[0]
+    if not os.path.isabs(tool) or os.path.basename(tool) not in CONFINERS:
+        raise ValueError(f"not a confiner: {tool}")
+    if sys.executable not in argv:
+        raise ValueError("the confined program is not this interpreter")
+    i = argv.index(sys.executable)
+    if not (argv[i + 1:i + 4] == ["-s", "-m", "maid"] or (argv[i + 1:i + 3] == ["-s", "-c"] and argv[i + 3] == "pass")):
+        raise ValueError("the confined program is not maid")
+    if wrapper and os.path.basename(wrapper[0]) != "systemd-run":
+        raise ValueError("not systemd-run")
+    fds: list[int] = [pass_fd] if pass_fd is not None else []
+    r = w = None
+    if os.path.basename(tool) == "bwrap":
+        r, w = os.pipe()
+        fds.append(w)
+        argv = [tool, "--json-status-fd", str(w), *argv[1:]]
+    out = subprocess.DEVNULL if quiet else None
+    p = subprocess.Popen([*(wrapper or []), *argv], env=env, cwd=cwd, pass_fds=fds, close_fds=True,
+                         stdin=None if stdin_ok else subprocess.DEVNULL, stdout=out, stderr=out,
+                         preexec_fn=_confined_limits)
+    if w is not None:
+        os.close(w)
+    started = r is None
+    try:
+        while True:
+            try:
+                code = p.wait()
+                break
+            except KeyboardInterrupt:  # the child has its own session: pass Ctrl-C on, then wait
+                p.send_signal(signal.SIGINT)
+    finally:
+        if r is not None:
+            with os.fdopen(r, "rb") as f:
+                for line in f.read(1 << 16).splitlines():
+                    try:
+                        started = started or "child-pid" in json.loads(line)
+                    except ValueError:
+                        pass
+    return code if started else CONFINE_SETUP_FAILED

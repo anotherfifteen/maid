@@ -1,0 +1,107 @@
+# Confinement of the analysis
+
+maid parses hostile files. It is written in memory-safe Python, but CPython's own C code (zlib, `re`,
+`hashlib`, SQLite) and the pinned dependencies still run on sample bytes, and a bug in any of them
+could give a crafted sample code execution inside maid. Confinement limits what that code could
+then do. It is **on by default** for every command that reads a sample or a run's database.
+
+This is not the detonation sandbox ([SANDBOX.md](SANDBOX.md)): maid still never executes the sample
+here. Confinement fences in maid itself while it reads the sample.
+
+## How it works
+
+`maid run FILE` (and `eval`, `bench`, `diff`, `worker`, `kb`, `report`, `mcp`, ...) starts as a
+small **supervisor** that never parses the sample. It starts a second maid process, confined, that
+does the whole analysis, and waits for it. Exit codes pass through; 4 means confinement could not
+be set up and nothing ran.
+
+| | Confined analysis | Supervisor (outside) |
+|---|---|---|
+| Files | system and Python folders (read-only), the input files named on the command line (read-only), the output folder (read-write), the knowledge base folder (read-write); an empty HOME and /tmp | everything you can reach |
+| Network | none: its own loopback only | the model server and hosted APIs |
+| Model server | a relay on the endpoint's own port, carried over a Unix socket to the supervisor | HTTP proxy to the real endpoint; adds `MAID_API_KEY` / the hosted API key |
+| Keys | none (`*KEY*`/`*TOKEN*` variables dropped, `~/.config/maid` not visible) | saved keys, ChatGPT sign-in |
+| Terminal | none (new session: no TIOCSTI, no `/dev/tty`) | asks your confirmation for user-only actions |
+| Grants, audit log | asks the supervisor over a socket, from a fixed list (`emulate-code`, `big-model-pass`, already-approved endpoints); details shown are cleaned and marked "asked by the confined analysis" | the grant key, `grants.json`, the audit chain |
+
+Linux layers (bubblewrap): user, PID, IPC, UTS, cgroup and network namespaces; all capabilities
+dropped; `--die-with-parent`; no new user namespaces (`--disable-userns` and seccomp); a seccomp
+filter (x86-64) that returns EPERM for ptrace, process_vm_*, mount and the new mount API, bpf,
+io_uring, userfaultfd, keyctl/add_key, perf_event_open, kexec, module loading, unshare/setns,
+namespace flags on clone (clone3 gets ENOSYS so libc falls back to clone), personality, and other
+calls an analysis never makes, and kills any other syscall ABI (x32, i386); no core dumps; at most
+4,096 open files; maid's own `--max-memory` data limit in each process; and where `systemd-run
+--user` works, a cgroup scope with a hard memory cap (`(procs+1) x --max-memory + 1 GiB`), no swap
+and at most 512 tasks, so a memory bomb cannot freeze the desktop.
+
+macOS layers (sandbox-exec): a deny-by-default profile: reads only from system, Python and the
+named folders; writes only to the output folders; no network but the supervisor's relay ports on
+localhost; no exec but Python itself. macOS has no namespaces: the supervisor's relay ports are TCP
+on localhost, reachable by other local processes of the same user (who can already read your keys).
+
+`maid trace` and `--no-risky` runs keep ptrace and nested namespaces allowed inside the fence,
+because gdb and `unshare` need them to run the trusted program ([TRACE.md](TRACE.md)).
+
+`--memory-safe off` and confinement work together: the supervisor asks for your code (or spends
+the `memory-safe-off` grant) before the fence is built, without parsing the sample, and passes the
+answer in the settings it gives the confined process; a `MAID_MEMORY_SAFE_STATE` in the
+environment is never forwarded. The flagged-sample rule (`risk.deny_reasons`), which does parse the
+sample, runs inside the fence, with the malware hash lists and pool folders visible read-only. The
+C/C++ backends then run inside the fence too, and any helper program they start (the `rizin`
+program behind rzpipe) starts there as well: it must live under `/usr` or a Python folder to be
+visible, and it inherits the same file view, seccomp filter and limits.
+
+`maid mcp` runs confined too. Binaries are readable only under the folders in `$MAID_MCP_ROOTS`
+(`:`-separated; default the folder the server starts in); outputs go to `$MAID_HOME`
+(`~/.cache/maid`). It relays `$MAID_ENDPOINT` and the local servers in `$MAID_MCP_ENDPOINTS`
+(comma-separated); remote endpoints and hosted providers are refused while confined. A confined
+MCP server never prompts on the terminal: user-only actions need a grant.
+
+Not confined: `serve` (it never reads a sample; it has its own memory cap), `trust` (hashes the
+file only), `grant`, `audit`, `doctor`, `login`, `logout`, `sandbox` (its results parser has its
+own confinement) and `frontier` (an orchestrator: its runs are confined).
+
+## Fail closed, and the opt-out
+
+If bubblewrap is missing, the kernel or AppArmor refuses unprivileged user namespaces, or the
+output folder would be your home folder, maid prints why and runs nothing. `maid doctor` runs a
+probe and shows the result. To install bubblewrap: Arch `pacman -S bubblewrap`, Debian/Ubuntu
+`apt install bubblewrap`, Fedora `dnf install bubblewrap`. Ubuntu 24.04+ restricts user namespaces
+through AppArmor and needs a profile that allows `bwrap`.
+
+`maid --no-confine COMMAND` or `MAID_NO_CONFINE=1` runs unconfined, with a warning. Use it only
+for files you trust, or inside a disposable VM.
+
+## What it does not stop
+
+- A kernel bug reachable from the allowed syscalls. Seccomp shrinks that surface, it does not
+  remove it. For real malware, add the VM below.
+- Lying output. The confined process writes the database and reports; a compromised one can write
+  anything there. Commands that read a run's database (`report`, `story`, `board`, ...) are confined
+  for that reason.
+- Knowledge-base poisoning. The knowledge base folder is writable, so a compromised run could add
+  wrong entries that later runs trust.
+- Exfiltration through the model. A compromised analysis can send what it can read (the sample, the
+  output folder) to the model server, and with a hosted provider that leaves the machine. It cannot
+  read your other files.
+- Resource use on macOS beyond maid's own memory limit (no cgroups).
+- Landlock is not used (it needs ctypes, which the memory-safety rule forbids); the mount
+  namespace is the file fence.
+
+## Real malware: use a disposable VM as well
+
+Confinement is one layer. For samples you believe are malicious:
+
+1. Analyse in a throwaway VM with no shared folders, no clipboard sharing and no access to your
+   network (host-only, or none). On Linux: a QEMU/KVM or virt-manager guest; on macOS: UTM. Keep
+   a clean snapshot and revert to it after each batch.
+2. Run the model server on the host (`maid serve`), and point the guest at it over a host-only
+   network (`--endpoint http://HOST:8080/v1`; maid asks for the `remote-endpoint` grant once). Or
+   run the model inside the VM if it has the memory.
+3. Copy samples in as password-protected ZIPs (maid reads them directly) and bring out only the
+   report files (`report.md`, `report.json`, `story.md`); do not open the run's `maid.db` on the
+   host outside maid.
+4. Keep confinement on inside the VM too.
+5. Never run samples on a machine holding valuable data, whatever maid does.
+
+Executing samples is a separate design with stronger isolation: [SANDBOX.md](SANDBOX.md).

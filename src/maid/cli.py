@@ -1435,6 +1435,9 @@ def main(argv: list[str] | None = None) -> int:
                         "rizin, angr, Unicorn, z3); asks for your code on this terminal or a `maid grant "
                         "memory-safe-off`, warns on every run, and stays on for samples maid flags as malware. "
                         "off-flagged: also for flagged samples (use a VM). $MAID_MEMORY_SAFE sets the default")
+    p.add_argument("--no-confine", action="store_true",
+                   help="run the analysis without OS confinement (default: confined, docs/CONFINE.md; also "
+                        "$MAID_NO_CONFINE=1). Only for files you trust, or inside a disposable VM")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def agents_opt(sp):
@@ -1887,10 +1890,33 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(args, "record_dir", None):  # read by llm.record; --procs workers inherit it
         from .llm import RECORD_ENV
         os.environ[RECORD_ENV] = os.path.abspath(args.record_dir)
+    from . import confine
     if args.memory_safe not in ("on", "off", "off-flagged"):
         print(f"maid: --memory-safe {args.memory_safe}: use on, off or off-flagged", file=sys.stderr)
         return 2
-    if args.memory_safe != "on":
+    if confine.inside():
+        try:
+            confine.setup_inside()
+        except confine.ConfineError as e:
+            print(f"maid: {e}", file=sys.stderr)
+            return 4
+        if args.memory_safe != "on":  # the supervisor asked the user; check the sample here, in the fence
+            rc = confine.memory_safe_inside(args, open_binary)
+            if rc:
+                return rc
+    elif confine.wanted(args):
+        if args.memory_safe != "on":  # ask before the fence is built, without parsing the sample out here
+            from . import unsafe
+            from .authority import Refused
+            try:
+                unsafe.turn_off(args.memory_safe, "let C/C++ backends (" + (", ".join(unsafe.available())
+                                or "none installed") + ") parse " + (getattr(args, "binary", None) or "this run's input")
+                                + " inside the confined analysis")
+            except Refused as e:
+                print(f"maid: {e}", file=sys.stderr)
+                return 3
+        return confine.launch(args, list(sys.argv[1:] if argv is None else argv))
+    elif args.memory_safe != "on":
         rc = _memory_safe_off(args)
         if rc:
             return rc

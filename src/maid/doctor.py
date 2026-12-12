@@ -61,6 +61,10 @@ def checks() -> list[tuple[str, str, str]]:
                     f"off: {why}"))
     out.append(("ok" if shutil.which("rizin") else "warn", "rizin program",
                 shutil.which("rizin") or "not found; needed only by maid xcheck's rizin backend"))
+    from .confine import status as confine_status
+    ok, why = confine_status()  # a failure here is a run that will refuse to start (fail closed)
+    out.append(("ok" if ok else "fail", "confinement", why if ok else
+                f"{why}; analyses will refuse to run until it works (or pass --no-confine, unsafe)"))
 
     state = authority._state_dir()
     st = os.stat(state)

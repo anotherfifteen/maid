@@ -1,5 +1,8 @@
 # Dynamic analysis sandbox: design
 
+This is about *executing* samples. maid's normal static analysis has its own OS confinement, on by
+default: [CONFINE.md](CONFINE.md), which also gives the disposable-VM workflow for real malware.
+
 Status: **software built and tested, no hardware yet, no sample ever run.** maid's side and the
 detonation host's side of the sandbox exist as code with tests (see
 [Build status](#build-status-2026-12-09)), and the whole job-and-results round trip works with

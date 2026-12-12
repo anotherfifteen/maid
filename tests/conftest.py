@@ -39,3 +39,13 @@ def _state_dir(tmp_path, monkeypatch):
     """Grants and the audit log go to a per-test folder, never the user's own."""
     monkeypatch.setenv("MAID_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("MAID_KB", str(tmp_path / "kb.sqlite"))  # never the user's knowledge base
+
+
+@pytest.fixture(autouse=True)
+def _unconfined_in_process(request, monkeypatch):
+    """Tests call maid's main() in this process with monkeypatched internals: a confined child would not
+    see them. Confinement has its own tests (test_confine.py)."""
+    if request.module.__name__.endswith("test_confine"):
+        return
+    import maid.confine
+    monkeypatch.setattr(maid.confine, "wanted", lambda args: False)

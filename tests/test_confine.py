@@ -1,0 +1,249 @@
+"""OS confinement of the analysis (confine.py, docs/CONFINE.md). The escape probes run real Python inside
+the same bubblewrap command line maid uses, standing in for a parser bug that gave a sample code
+execution, and check what that code can and cannot reach."""
+
+import argparse
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import pytest
+
+from maid import confine
+
+LINUX_BWRAP = sys.platform.startswith("linux") and shutil.which("bwrap")
+
+
+def _ns(**kw):
+    d = {"cmd": "run", "no_confine": False}
+    d.update(kw)
+    return argparse.Namespace(**d)
+
+
+def test_wanted_and_opt_out(monkeypatch, capsys):
+    monkeypatch.delenv(confine.ENV_INSIDE, raising=False)
+    monkeypatch.delenv(confine.ENV_OFF, raising=False)
+    assert confine.wanted(_ns())
+    for cmd in ("serve", "grant", "audit", "login", "doctor", "trust"):
+        assert not confine.wanted(_ns(cmd=cmd))
+    assert not confine.wanted(_ns(no_confine=True))
+    assert "WARNING" in capsys.readouterr().err
+    monkeypatch.setenv(confine.ENV_OFF, "1")
+    assert not confine.wanted(_ns())
+    monkeypatch.delenv(confine.ENV_OFF)
+    monkeypatch.setenv(confine.ENV_INSIDE, "{}")
+    assert not confine.wanted(_ns())  # already inside: never nests
+
+
+def test_paths_split_inputs_and_outputs(tmp_path):
+    sample = tmp_path / "s.bin"
+    sample.write_bytes(b"\x7fELF")
+    ro, rw = confine._paths(_ns(cmd="report", binary=str(sample), out=str(tmp_path / "out"),
+                                db=str(tmp_path / "out" / "maid.db"), endpoint="http://127.0.0.1:8080/v1"))
+    assert str(sample) in ro and str(tmp_path / "out") in rw
+    assert not any("8080" in p for p in ro + rw)
+
+
+def test_never_writable_home(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    with pytest.raises(confine.ConfineError):
+        confine._check_writable([str(tmp_path)])
+    with pytest.raises(confine.ConfineError):
+        confine._check_writable(["/"])
+
+
+def test_seccomp_program_shape():
+    import platform
+    prog = confine.seccomp_program()
+    if platform.machine() != "x86_64":
+        assert prog is None
+        return
+    assert len(prog) % 8 == 0
+    assert len(confine.seccomp_program(trace=True)) < len(prog)  # tracing keeps ptrace/unshare
+
+
+def test_broker_refuses_what_a_confined_run_never_asks(monkeypatch, tmp_path):
+    monkeypatch.setenv("MAID_STATE_DIR", str(tmp_path))
+    assert "refused" in confine.broker_answer({"op": "require_user", "action": "trust-target"}, set())
+    assert "refused" in confine.broker_answer({"op": "require_user", "action": "execute-sample"}, set())
+    assert "refused" in confine.broker_answer({"op": "require_user", "action": "remote-endpoint",
+                                               "for_": "http://evil:1/v1"}, {"http://ok:1/v1"})
+    assert confine.broker_answer({"op": "require_user", "action": "remote-endpoint",
+                                  "for_": "http://ok:1/v1"}, {"http://ok:1/v1"}) == {"ok": True}
+    assert confine.broker_answer({"op": "nope"}, set()).get("refused")
+
+
+def test_clean_strips_control_characters():
+    assert confine._clean("a\x1b[2Jb\nc") == "a?[2Jb?c"
+
+
+PROBE = r'''
+import json, os, socket, sys, errno
+r = {}
+def t(name, f):
+    try:
+        f(); r[name] = "ok"
+    except OSError as e:
+        r[name] = errno.errorcode.get(e.errno, str(e.errno))
+t("read_home_secret", lambda: open(sys.argv[1]).read())
+t("read_sample", lambda: open(sys.argv[2]).read())
+t("write_out", lambda: open(os.path.join(sys.argv[3], "x"), "w").write("x"))
+t("write_beside_sample", lambda: open(sys.argv[2] + ".evil", "w").write("x"))
+t("net", lambda: socket.create_connection(("1.1.1.1", 53), timeout=2))
+t("tty", lambda: os.open("/dev/tty", os.O_RDWR))
+t("unshare", lambda: os.unshare(os.CLONE_NEWUSER))
+r["ifaces"] = sorted(n for _, n in socket.if_nameindex())
+r["home_listing"] = os.listdir(os.path.expanduser("~"))
+print(json.dumps(r))
+'''
+
+
+@pytest.mark.skipif(not LINUX_BWRAP, reason="needs Linux and bubblewrap")
+def test_escape_probe_linux(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    secret = home / ".ssh" / "id_ed25519"
+    secret.write_text("SECRET")
+    monkeypatch.setenv("HOME", str(home))
+    work = tmp_path / "work"
+    work.mkdir()
+    sample = work / "sample"
+    sample.write_bytes(b"MZ")
+    out = home / "runs" / "out"
+    out.mkdir(parents=True)
+    run_dir = tempfile.mkdtemp()
+    prog = confine.seccomp_program()
+    sf = tempfile.TemporaryFile()
+    sfd = None
+    if prog:
+        sf.write(prog)
+        sf.flush()
+        sf.seek(0)
+        sfd = sf.fileno()
+    argv = confine.bwrap_argv(shutil.which("bwrap"), confine._python_paths() + [str(sample)], [str(out)], [],
+                              run_dir, str(work), sfd, trace=False)
+    p = subprocess.run([*argv, sys.executable, "-s", "-c", PROBE, str(secret), str(sample), str(out)],
+                       capture_output=True, text=True, pass_fds=[sfd] if sfd else [], env={"HOME": str(home)})
+    if p.returncode and "namespace" in p.stderr.lower():
+        pytest.skip(f"this host refuses user namespaces: {p.stderr.strip()}")
+    r = json.loads(p.stdout)
+    assert r["read_home_secret"] == "ENOENT"
+    assert r["read_sample"] == "ok"
+    assert r["write_out"] == "ok" and (out / "x").exists()
+    assert not (work / "sample.evil").exists()  # it may land in the sandbox's own tmpfs, never on disk
+    assert r["net"] in ("ENETUNREACH", "EHOSTUNREACH")
+    assert r["tty"] != "ok"
+    assert r["ifaces"] == ["lo"]
+    assert r["home_listing"] == ["runs"]
+    if prog:
+        assert r["unshare"] == "EPERM"
+
+
+class _Echo(BaseHTTPRequestHandler):
+    def do_POST(self):
+        n = int(self.headers["Content-Length"])
+        body = json.dumps({"auth": self.headers.get("Authorization"), "path": self.path,
+                           "got": self.rfile.read(n).decode()}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+def test_relay_adds_the_key_the_child_never_sees(tmp_path):
+    import requests
+    up = HTTPServer(("127.0.0.1", 0), _Echo)
+    threading.Thread(target=up.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{up.server_address[1]}"
+    sock = str(tmp_path / "m.sock")
+    srv = confine._serve_unix(sock, confine._proxy_handler(confine._Upstream(base, {"Authorization": "Bearer K"})))
+    lsock = socket.socket()
+    lsock.bind(("127.0.0.1", 0))
+    port = lsock.getsockname()[1]
+    lsock.close()
+    confine._relay(("127.0.0.1", port), sock)
+    r = requests.post(f"http://127.0.0.1:{port}/v1/chat/completions", json={"x": 1},
+                      headers={"Authorization": "Bearer from-child"}, timeout=10).json()
+    assert r == {"auth": "Bearer K", "path": "/v1/chat/completions", "got": '{"x": 1}'}
+    srv.shutdown()
+    up.shutdown()
+
+
+def test_memory_safe_state_is_not_forwarded(monkeypatch):
+    """A MAID_MEMORY_SAFE_STATE in the user's environment must not turn safety off inside the fence:
+    only the supervisor's confirmed answer (in the confinement settings) does."""
+    monkeypatch.setenv("MAID_MEMORY_SAFE_STATE", "off-flagged")
+    env = confine._child_env({"memory_safe": "on"})
+    assert "MAID_MEMORY_SAFE_STATE" not in env
+    assert json.loads(env[confine.ENV_INSIDE])["memory_safe"] == "on"
+
+
+def test_memory_safe_inside_needs_the_supervisors_answer(monkeypatch, capsys):
+    from maid import unsafe
+    monkeypatch.delenv(unsafe.ENV, raising=False)
+    monkeypatch.setenv(confine.ENV_INSIDE, json.dumps({"memory_safe": "on"}))
+    assert confine.memory_safe_inside(_ns(memory_safe="off"), None) == 3
+    assert not unsafe.enabled()
+    monkeypatch.setenv(confine.ENV_INSIDE, json.dumps({"memory_safe": "off"}))
+    assert confine.memory_safe_inside(_ns(memory_safe="off"), None) == 0
+    assert unsafe.mode() == "off"
+    monkeypatch.delenv(unsafe.ENV)
+
+
+def test_memory_safe_inside_keeps_flagged_samples_safe(monkeypatch, tmp_path, elf_pair):
+    """The flagged-sample rule parses the sample, so it runs in the fence: a sample on the malware
+    list keeps memory safety on with mode off."""
+    from maid import unsafe
+    from maid.binary import open_binary
+    from maid.risk import _hash_lists
+    full, _ = elf_pair
+    sha = open_binary(full).sha256
+    lst = tmp_path / "bad.txt"
+    lst.write_text(sha + "\n")
+    monkeypatch.setenv("MAID_MALWARE_HASHES", str(lst))
+    monkeypatch.setenv("MAID_STATE_DIR", str(tmp_path / "state"))
+    unsafe._flag_cache.clear()
+    monkeypatch.setenv(confine.ENV_INSIDE, json.dumps({"memory_safe": "off"}))
+    assert confine.memory_safe_inside(_ns(memory_safe="off", binary=full), open_binary) == 0
+    assert not unsafe.enabled()  # turned back on for the flagged sample
+    assert str(lst) in _hash_lists()
+    ro, _ = confine._paths(_ns(binary=full))
+    assert str(lst) in ro  # the list is visible inside the fence
+
+
+@pytest.mark.skipif(not LINUX_BWRAP, reason="needs Linux and bubblewrap")
+def test_memory_safe_off_with_confinement_end_to_end(tmp_path, monkeypatch, elf_pair):
+    """--memory-safe off asks the user once, in the supervisor (a grant here), and the confined run
+    reports the mode it was given."""
+    from maid import authority
+    state = tmp_path / "state"
+    monkeypatch.setenv("MAID_STATE_DIR", str(state))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("MAID_KB", str(tmp_path / "kb" / "kb.sqlite"))  # its folder becomes writable
+    monkeypatch.delenv("MAID_MEMORY_SAFE_STATE", raising=False)
+    monkeypatch.setattr(authority, "confirm_on_terminal", lambda *a, **k: True)
+    authority.grant("memory-safe-off")
+    full, _ = elf_pair
+    out = tmp_path / "work" / "out"
+    env = {k: v for k, v in os.environ.items() if k != "MAID_MEMORY_SAFE_STATE"}
+    p = subprocess.run([sys.executable, "-m", "maid", "--memory-safe", "off", "run", full, "--out", str(out)],
+                       capture_output=True, text=True, env=env, timeout=600, stdin=subprocess.DEVNULL)
+    if p.returncode == 4:
+        pytest.skip(p.stderr[-600:])
+    assert p.returncode == 0, p.stderr[-2000:]
+    assert p.stderr.count("memory safety is OFF") == 1  # asked and warned once, by the supervisor
+    assert authority.grants_left("memory-safe-off") == 0  # the grant was spent by the supervisor
+    import sqlite3
+    con = sqlite3.connect(out / "maid.db")
+    meta = dict(con.execute("select k, v from meta"))
+    assert json.loads(meta["memory_safe"])["memory_safe"] == "off"

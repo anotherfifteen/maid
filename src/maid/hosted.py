@@ -256,6 +256,9 @@ class HostedModel(OpenAICompatModel):
         self.key_env = api_key_env or spec["key_env"]
         self._client = client
         self._custom_base = base_url not in (None, spec["base_url"])
+        relay = os.environ.get(f"MAID_RELAY_{self.provider.upper()}")
+        if relay:  # a confined run (confine.py): the supervisor holds the key and adds it
+            self.base_url, self._custom_base, self._relay = relay, True, True
 
     # --- the server-side helpers llama-server has and a hosted API does not
     def props(self) -> dict | None:
@@ -384,7 +387,7 @@ class AnthropicModel(HostedModel):
 
     def _make_client(self):
         sdk = self._sdk()
-        key = os.environ.get(self.key_env) or saved_key(self.provider)
+        key = "confined" if getattr(self, "_relay", False) else os.environ.get(self.key_env) or saved_key(self.provider)
         kw: dict = {"max_retries": SDK_RETRIES, "timeout": self.timeout}
         if key:
             kw["api_key"] = key
@@ -450,7 +453,7 @@ class OpenAIModel(HostedModel):
         """An API key ($OPENAI_API_KEY, then one saved by `maid login openai`) wins; without one, a
         saved Sign in with ChatGPT is used."""
         sdk = self._sdk()
-        key = os.environ.get(self.key_env) or saved_key(self.provider)
+        key = "confined" if getattr(self, "_relay", False) else os.environ.get(self.key_env) or saved_key(self.provider)
         if not key and not self._custom_base:
             from . import chatgpt_login
             try:
