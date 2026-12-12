@@ -201,7 +201,7 @@ not on PyPI, and `pip install maid` installs an unrelated package of the same na
 it from a checkout:
 
 ```bash
-git clone https://github.com/liveleaksuperstar/maid && cd maid
+git clone https://github.com/anotherfifteen/maid && cd maid
 python -m venv .venv && . .venv/bin/activate
 pip install --require-hashes -r requirements.lock   # the exact, hash-checked dependencies
 pip install --no-deps .                              # or -e . to work on maid itself

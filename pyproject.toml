@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-authors = [{ name = "liveleaksuperstar" }]
+authors = [{ name = "anotherfifteen" }]
 keywords = ["reverse-engineering", "binary-analysis", "disassembly", "malware-analysis", "llm", "mcp"]
 classifiers = [
   "Development Status :: 3 - Alpha",
@@ -54,9 +54,9 @@ mlx = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/liveleaksuperstar/maid"
-Documentation = "https://github.com/liveleaksuperstar/maid/tree/main/docs"
-Changelog = "https://github.com/liveleaksuperstar/maid/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/anotherfifteen/maid"
+Documentation = "https://github.com/anotherfifteen/maid/tree/main/docs"
+Changelog = "https://github.com/anotherfifteen/maid/blob/main/CHANGELOG.md"
 
 [project.scripts]
 maid = "maid.entry:main"

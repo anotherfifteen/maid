@@ -212,5 +212,5 @@ The first release. Static analysis only: maid never runs the file it analyses.
   every dependency by hash.
 - Apache-2.0 license text in `LICENSE`.
 
-[Unreleased]: https://github.com/liveleaksuperstar/maid/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/liveleaksuperstar/maid/releases/tag/v0.1.0
+[Unreleased]: https://github.com/anotherfifteen/maid/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/anotherfifteen/maid/releases/tag/v0.1.0
