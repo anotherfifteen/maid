@@ -41,11 +41,18 @@ def _state_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("MAID_KB", str(tmp_path / "kb.sqlite"))  # never the user's knowledge base
 
 
-@pytest.fixture(autouse=True)
-def _unconfined_in_process(request, monkeypatch):
+@pytest.fixture(autouse=True, scope="session")
+def _unconfined_in_process():
     """Tests call maid's main() in this process with monkeypatched internals: a confined child would not
-    see them. Confinement has its own tests (test_confine.py)."""
-    if request.module.__name__.endswith("test_confine"):
-        return
+    see them, so in-process calls run unconfined (module-scoped fixtures too, hence session scope).
+    Tests that start `python -m maid` as a subprocess run it confined, as a user would; on a host that
+    cannot confine (no bubblewrap, user namespaces off) they run it unconfined instead of failing.
+    test_confine.py puts the real behaviour back for its own tests (its `_real_confine` fixture)."""
     import maid.confine
-    monkeypatch.setattr(maid.confine, "wanted", lambda args: False)
+    from maid.confine import status
+    mp = pytest.MonkeyPatch()
+    mp.setattr(maid.confine, "wanted", lambda args: False)
+    if not status()[0]:
+        mp.setenv("MAID_NO_CONFINE", "1")
+    yield
+    mp.undo()
