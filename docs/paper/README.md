@@ -3,7 +3,7 @@
 **Receipts Aren't Proof: Small local models, cited reverse-engineering claims, and how often
 they turn out to be true** (December 2026, revised)
 
-- [maid-paper.pdf](maid-paper.pdf): the report (10 pages).
+- [maid-paper.pdf](maid-paper.pdf): the report (11 pages).
 - [maid-paper.tex](maid-paper.tex): its LaTeX source. Build with `pdflatex maid-paper.tex`, twice.
 - [figures.py](figures.py): draws the figures in [fig/](fig/) from the numbers in the report's tables
   (`python docs/paper/figures.py`; needs matplotlib).

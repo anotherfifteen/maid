@@ -139,7 +139,8 @@ these techniques fare there.
 
 \maid{} dissects one PE, ELF or Mach-O x86 binary at a time, statically. It is about 30
 thousand lines of Python\src{R}. Dependencies that read the untrusted file are pure Python
-or Rust (the iced-x86 decoder); there is no ctypes, mmap, pickle or C disassembler, and
+or Rust: the iced-x86 decoder~\cite{iced}, pyelftools~\cite{pyelftools} and
+pefile~\cite{pefile}; there is no ctypes, mmap, pickle or C disassembler, and
 the target is never executed in the default configuration\src{ARCH}. A test enforces this.
 
 \textbf{Evidence.} Every tool call (disassembly of a range, cross-references, strings,
@@ -194,8 +195,8 @@ changed in the gate.
 \textbf{Other components}, not evaluated here: jump-table recovery by path evaluation
 (528 of 528 indirect jumps resolved on a 40-build fixture matrix, against 208 for the earlier
 pattern matcher\src{JT}); confined emulation of decode loops and configuration extractors;
-analyst verdicts fed back from Ghidra; a self-play generator of programs with answer keys;
-a QLoRA fine-tuning pipeline; and an MCP server interface.
+analyst verdicts fed back from Ghidra~\cite{ghidra}; a self-play generator of programs with answer keys;
+a QLoRA~\cite{qlora,lora} fine-tuning pipeline; and an MCP server interface~\cite{mcp}.
 
 \section{Measurement Method}
 \label{sec:method}
@@ -235,7 +236,7 @@ comparison.
 graded. This is a paired comparison and needs far fewer claims, but it cannot measure changes
 to what the author writes, and replays on banks that informed the change are in-sample.
 
-\textbf{Setup.} Qwen3.5-4B (Q4\_K\_M GGUF) and Qwen3.5-9B served by llama.cpp on a Radeon RX
+\textbf{Setup.} Qwen3.5-4B (Q4\_K\_M GGUF) and Qwen3.5-9B~\cite{qwen35} served by llama.cpp~\cite{llamacpp} on a Radeon RX
 7600 with 8\,GB; each model judges its own claims; default settings at commit
 \texttt{2fccb41}\src{ACC}. A full run on \texttt{combo} took 14\,m\,44\,s (4B) and
 24\,m\,46\,s (9B)\src{LOG}.
@@ -745,6 +746,22 @@ small programs with mostly machine graders, and should be read as hypotheses wit
 for testing them. The clearest of them is methodological: measure on code the system has not
 seen, and count what the gate throws away.
 
+\section*{Software and Models Used}
+\maid{} depends on the work of others. Its static core reads binaries with
+iced-x86~\cite{iced}, pyelftools~\cite{pyelftools} and pefile~\cite{pefile}. The local
+models are Qwen3.5 4B and 9B~\cite{qwen35} (Apache-2.0), served by llama.cpp~\cite{llamacpp}
+or, on Apple Silicon, MLX~\cite{mlx}. Ghidra~\cite{ghidra} (U.S.\ National Security Agency)
+exchanges reports, analyst verdicts and decompiled C with \maid{} through its integration
+scripts, and its decompiler output is the baseline of the rebuild benchmark. Run-and-trace
+checks of trusted programs use GDB~\cite{gdb} inside util-linux \texttt{unshare}
+namespaces. Fine-tuning uses QLoRA~\cite{qlora,lora} with PyTorch~\cite{pytorch},
+Transformers~\cite{transformers}, PEFT~\cite{peft} and bitsandbytes~\cite{bnb}. The cross-family
+judge test uses Gemma~4~\cite{gemma4} and Granite~4.0~\cite{granite4}; the frontier
+comparison and all grading used Claude models (Anthropic). Held-out malware samples come from
+MalwareBazaar~\cite{bazaar}. The planned sandbox design builds on Firecracker~\cite{firecracker},
+and the obfuscation bench reproduces OLLVM-style flattening~\cite{ollvm}. The repository's
+\texttt{CREDITS.md} lists every dependency with its license and the files that use it.
+
 \section*{Disclosure of AI Assistance}
 \maid{} and this draft were written largely by Claude models (Anthropic) working under the
 direction of the project's maintainer, who set the goals and constraints and approved each
@@ -779,6 +796,26 @@ Appendix~A maps each number to the file it comes from.
 \bibitem{sep} J.~Kossen, J.~Han, M.~Razzak, L.~Schut, S.~Malik, Y.~Gal. Semantic Entropy Probes: Robust and Cheap Hallucination Detection in LLMs. arXiv:2406.15927, 2024.
 \bibitem{entropy} E.~Phillips, F.~K. Gustafsson, S.~Wu, A.~Thakur, D.~A. Clifton. Entropy Alone is Insufficient for Safe Selective Prediction in LLMs. arXiv:2603.21172, 2026.
 \bibitem{tam} Z.~R. Tam, C.-K. Wu, Y.-L. Tsai, C.-Y. Lin, H.~Lee, Y.-N. Chen. Let Me Speak Freely? A Study on the Impact of Format Restrictions on Performance of Large Language Models. arXiv:2408.02442, 2024.
+\bibitem{ghidra} National Security Agency. Ghidra: a software reverse engineering framework. \url{https://github.com/NationalSecurityAgency/ghidra}. Apache-2.0.
+\bibitem{iced} icedland. iced: x86/x64 instruction decoder, disassembler and assembler (iced-x86 for Python). \url{https://github.com/icedland/iced}. MIT.
+\bibitem{pyelftools} E.~Bendersky et al. pyelftools: a pure-Python library for parsing ELF and DWARF. \url{https://github.com/eliben/pyelftools}. Public domain.
+\bibitem{pefile} E.~Carrera. pefile: a Python module to read and work with PE files. \url{https://github.com/erocarrera/pefile}. MIT.
+\bibitem{llamacpp} G.~Gerganov and contributors. llama.cpp: LLM inference in C/C++. \url{https://github.com/ggml-org/llama.cpp}. MIT.
+\bibitem{qwen35} Qwen Team, Alibaba Cloud. Qwen3.5-4B and Qwen3.5-9B model cards. \url{https://huggingface.co/Qwen}, 2026. Apache-2.0.
+\bibitem{mlx} A.~Hannun, J.~Digani, A.~Katharopoulos, R.~Collobert. MLX: efficient and flexible machine learning on Apple silicon. \url{https://github.com/ml-explore/mlx}, 2023. MIT.
+\bibitem{gdb} GNU Project. GDB: the GNU Project debugger. \url{https://www.sourceware.org/gdb/}. GPL-3.0-or-later.
+\bibitem{lora} E.~J. Hu, Y.~Shen, P.~Wallis, Z.~Allen-Zhu, Y.~Li, S.~Wang, L.~Wang, W.~Chen. LoRA: Low-Rank Adaptation of Large Language Models. ICLR, 2022. arXiv:2106.09685.
+\bibitem{qlora} T.~Dettmers, A.~Pagnoni, A.~Holtzman, L.~Zettlemoyer. QLoRA: Efficient Finetuning of Quantized LLMs. NeurIPS, 2023. arXiv:2305.14314.
+\bibitem{pytorch} A.~Paszke et al. PyTorch: An Imperative Style, High-Performance Deep Learning Library. NeurIPS, 2019.
+\bibitem{transformers} T.~Wolf et al. Transformers: State-of-the-Art Natural Language Processing. EMNLP System Demonstrations, 2020.
+\bibitem{peft} S.~Mangrulkar, S.~Gugger, L.~Debut, Y.~Belkada, S.~Paul, B.~Bossan. PEFT: state-of-the-art parameter-efficient fine-tuning methods. \url{https://github.com/huggingface/peft}, 2022. Apache-2.0.
+\bibitem{bnb} T.~Dettmers et al. bitsandbytes: k-bit quantization for PyTorch. \url{https://github.com/bitsandbytes-foundation/bitsandbytes}. MIT.
+\bibitem{gemma4} Google DeepMind. Gemma 4 model card (E4B instruct). \url{https://huggingface.co/google/gemma-4-E4B-it}, 2026. Apache-2.0.
+\bibitem{granite4} IBM. Granite 4.0 language models (H-Tiny). \url{https://huggingface.co/ibm-granite}, 2025. Apache-2.0.
+\bibitem{mcp} Model Context Protocol specification. \url{https://modelcontextprotocol.io/}.
+\bibitem{bazaar} abuse.ch. MalwareBazaar. \url{https://bazaar.abuse.ch/}.
+\bibitem{firecracker} A.~Agache, M.~Brooker, A.~Florescu, A.~Iordache, A.~Liguori, R.~Neugebauer, P.~Piwonka, D.-M.~Popa. Firecracker: Lightweight Virtualization for Serverless Applications. NSDI, 2020.
+\bibitem{ollvm} P.~Junod, J.~Rinaldini, J.~Wehrli, J.~Michielin. Obfuscator-LLVM: Software Protection for the Masses. SPRO workshop, 2015.
 \end{thebibliography}
 
 \appendix
