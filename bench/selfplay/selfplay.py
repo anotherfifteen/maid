@@ -46,7 +46,7 @@ def cmd_gen(a) -> int:
     for seed in range(a.start, a.start + a.n):
         d = os.path.join(a.out, f"sp{seed}")
         os.makedirs(d, exist_ok=True)
-        src, spec = program(seed)
+        src, spec = program(seed, a.templates)
         with open(os.path.join(d, "prog.c"), "w") as f:
             f.write(src)
         with open(os.path.join(d, "spec.json"), "w") as f:
@@ -202,6 +202,7 @@ def main(argv=None) -> int:
     g.add_argument("--start", type=int, default=1)
     g.add_argument("--builds", type=int, default=2, help="build configurations per program")
     g.add_argument("--cc", default="gcc,clang")
+    g.add_argument("--templates", type=int, help="function templates per program (default: 4 to 9, drawn by seed)")
     g.add_argument("--sym-share", type=float, default=0.25, help="share of builds maid reads with symbols")
     g.set_defaults(fn=cmd_gen)
     r = sub.add_parser("run")

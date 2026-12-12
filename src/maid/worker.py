@@ -13,7 +13,7 @@ import time
 import traceback
 from typing import Any
 
-from . import bottomup, critic, ledger
+from . import ablate, bottomup, critic, ledger
 from .agent import AgentResult, run_agent
 from .binary import Binary
 from .board import Board, Conflict
@@ -246,10 +246,11 @@ class Worker(threading.Thread):
             and not m["body"].get("approved")
         )
         ctx = make_context(tools, task, feedback)
-        if task["kind"] in ("func", "chunk"):  # the callees' verified notes, so the model builds on proven facts
+        if task["kind"] in ("func", "chunk") and not ablate.off("bottomup"):  # the callees' verified notes, so the model builds on proven facts
             ctx.evidence = self._callee_notes(board, tools, task) + ctx.evidence
-        ctx.refuted, ctx.hypotheses = ledger.for_task(board.con, task, _names(task, tools, ctx),
-                                                      everything=task["kind"] == "rollup")
+        if not ablate.off("ledger"):
+            ctx.refuted, ctx.hypotheses = ledger.for_task(board.con, task, _names(task, tools, ctx),
+                                                          everything=task["kind"] == "rollup")
         ctx.refuted_cites = ledger.refuted_cites(board.con, ctx.refuted)
         model = RULES if task["kind"] in RULES_ONLY or trivial_region(self.binary, task) else self.model
         if task["kind"] == "rollup" and self.synth_model is not None:  # the big-model pass, if the user allowed it
