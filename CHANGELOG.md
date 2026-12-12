@@ -58,6 +58,8 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Documentation
 
+- A use-it-for-good statement: maid is an educational and research tool (README, TUTORIAL, and an
+  Intended Use section in the technical report, PDF rebuilt).
 - README Security and risk: the risky-or-unknown switch (on by default, never executes), run-and-trace
   for files you mark trusted with `--no-risky`, and what that confinement does not stop.
 - README positions maid as an evidence-backed binary analysis automation framework, and says

@@ -18,6 +18,10 @@ has not been shown to beat that workflow.
 
 (The name: **M**ulti-**a**gent **i**nstrumented **d**issection.)
 
+**Use it for good.** maid is an educational and research tool. It is meant for learning how
+software works, analysing programs you own or are allowed to examine, and defending systems,
+for instance by understanding malware. Please don't use it to harm people or systems.
+
 ## What it does
 
 Give maid a binary and it hands back a report in which every statement points at the tool

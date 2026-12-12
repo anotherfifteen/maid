@@ -6,6 +6,9 @@ verdicts, the MCP server, and finally a run with a local model. The offline step
 seconds each and need no GPU. Outputs below are from Linux with gcc 13 at `-O2`; your
 addresses, hashes and IDs will differ, so copy them from your own output.
 
+maid is an educational and research tool: use it to learn and to defend, on programs you own or
+are allowed to examine, and never to harm people or systems.
+
 ## 1. Install
 
 Python 3.11 or newer, and a C compiler for the test program.
