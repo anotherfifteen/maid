@@ -853,8 +853,8 @@ class Tools:
         Only outputs that are a file (a PE whose header checks out, ELF, ZIP, ...) are reported as decoded."""
         lay = self.store.get(self.file_layout())["result"] or {}
         lines = ["; payload scan: resources, overlay, islands and high-entropy blobs, tried with repeating-key "
-                 "XOR (key read off the standard PE header), rolling XOR, base64 and zlib, in this process; "
-                 "the sample is never run"]
+                 "XOR (key read off the standard PE header), rolling XOR, base64, zlib, LZNT1 and Xpress, in this "
+                 "process; then bundled scripts (PyInstaller, Node.js SEA, base64 scripts); the sample is never run"]
         rows: list[dict] = []
         done: set[str] = set()  # sources (by label and size) already decoded or reported
         shas: set[str] = set()
@@ -890,7 +890,12 @@ class Tools:
             rows.append({"kind": src["kind"], "label": src["label"], "offset": src["offset"], "size": len(blob),
                          "addr": src.get("addr"), "method": method, "key": key.hex(), "sha256": sha,
                          "magic": kind, "out_size": len(plain)})
-        lines.append(f"decoded={len(rows)}")
+        from . import stagers
+        bundles = stagers.scan(self.b.data)
+        for bnd in bundles:
+            lines += [f"bundle {bnd.kind}: {f}" for f in bnd.facts]
+            lines += [f'bundle {bnd.kind} string: "{escape(t)}"' for t in bnd.strings]
+        lines.append(f"decoded={len(rows)} bundles={len(bundles)}")
         return self.store.put("payload.scan", VERSION, {}, "\n".join(lines), rows)
 
     def config_extract(self) -> str:
@@ -1045,6 +1050,10 @@ class Tools:
             notes.append(f"<sig:{own.name}>")
         if rel:
             notes.append(f"<{rel}@reloc>")
+        if ins.flow == "call" and ins.target is not None and not rel:
+            bits = self._peb_getter(ins.target)
+            if bits:  # a helper that only returns the PEB: anti.py follows what the caller reads from it
+                notes.append(f"{{returns the {bits}-bit PEB}}")
         for t in ([ins.target] if ins.target is not None and not rel else []) + ins.refs:
             n = self.name(t)
             table = self.fptr_table(t)
@@ -1086,6 +1095,25 @@ class Tools:
         if notes:
             line += "  ; " + " ".join(dict.fromkeys(notes))
         return line
+
+    def _peb_getter(self, addr: int) -> int | None:
+        """64 or 32 when the code at addr is a PEB getter (`mov rax, gs:[0x60]; ret`, or the 32-bit
+        fs:[0x30] form, after an optional endbr), else None."""
+        cache = self.__dict__.setdefault("_peb_cache", {})
+        if addr not in cache:
+            cache[addr] = None
+            if self.b.in_code(addr):
+                try:
+                    insns = [i.text for i in self.b.decode(addr, addr + 16)][:3]
+                except Exception:  # noqa: BLE001 - undecodable bytes: not a getter
+                    insns = []
+                insns = [t for t in insns if t != "endbr64" and t != "endbr32"]
+                if len(insns) >= 2 and insns[1] == "ret":
+                    if re.fullmatch(r"mov rax, (?:qword ptr )?gs:\[0x60\]", insns[0]):
+                        cache[addr] = 64
+                    elif re.fullmatch(r"mov eax, (?:dword ptr )?fs:\[0x30\]", insns[0]):
+                        cache[addr] = 32
+        return cache[addr]
 
     def fptr_table(self, addr: int, limit: int = 8) -> list[str]:
         """Names of the functions a run of pointer words at addr points to (at least two), else []."""

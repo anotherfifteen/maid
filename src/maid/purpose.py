@@ -50,12 +50,15 @@ _FILE = (r"\b(?:fopen\w*|open|openat|creat|read|pread\w*|fread|fgets|getline|fwr
          r"FindNextFile\w*)\b")
 _STRCMP = r"\b(?:strcmp|strncmp|memcmp|strcasecmp|strncasecmp|lstrcmp\w*|CompareString\w*|wcscmp|wcsncmp|bcmp)\b"
 _DEBUG = (r"\b(?:ptrace|IsDebuggerPresent|CheckRemoteDebuggerPresent|NtQueryInformationProcess|OutputDebugString\w*|"
-          r"BeingDebugged|NtGlobalFlag|DebugActiveProcess|rdtsc|int3)\b|\bgs:\[0x60\]|\bfs:\[0x30\]|"
+          r"BeingDebugged|NtGlobalFlag|DebugActiveProcess|rdtsc|int3|int1|NtSetInformationThread|ZwSetInformationThread|"
+          r"NtQueryObject|CsrGetProcessId|GetThreadContext|pushf[dq]?|ProcessHeap|RtlGetCurrentPeb)\b|"
+          r"\{returns the \d+-bit PEB\}|\b0x7ffe02d4\b|\bgs:\[0x60\]|\bfs:\[0x30\]|"
           r"debugger check|\{[^}]*debugger[^}]*\}")
 _VM = (r"\bcpuid\b|hypervisor|\bvirtuali[sz]\w*|\bVM\b|\{[^}]*virtual machine[^}]*\}|\bVBox\w*|VMware|QEMU|\bvmci\b|"
        r"\b(?:GetTickCount\w*|QueryPerformanceCounter|rdtsc|clock_gettime|gettimeofday|sleep|usleep|nanosleep|Sleep\w*)\b")
 _TIME = (r"\b(?:rdtsc|clock_gettime|clock|time|gettimeofday|GetTickCount\w*|QueryPerformanceCounter|GetSystemTime\w*|"
-         r"sleep|usleep|nanosleep|Sleep\w*|alarm|timer_\w+|SetTimer)\b")
+         r"sleep|usleep|nanosleep|Sleep\w*|alarm|timer_\w+|SetTimer|CreateTimerQueueTimer|RtlCreateTimer|TpAllocTimer|"
+         r"CreateThreadpoolTimer)\b")
 _INJECT = (r"\b(?:OpenProcess|VirtualAllocEx|WriteProcessMemory|CreateRemoteThread\w*|NtCreateThreadEx|QueueUserAPC|"
            r"SetThreadContext|NtUnmapViewOfSection|ZwUnmapViewOfSection|NtWriteVirtualMemory|process_vm_writev|ptrace)\b")
 _LOAD = (r"\b(?:VirtualAlloc\w*|VirtualProtect\w*|mprotect|mmap|dlopen|dlsym|LoadLibrary\w*|GetProcAddress|"

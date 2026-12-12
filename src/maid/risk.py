@@ -33,7 +33,8 @@ from .authority import Refused, Terminal
 ACTION = "trust-target"
 HEX64 = re.compile(r"\b[0-9a-fA-F]{64}\b")
 DEFAULT_POOLS = ("~/maid-samples",)
-DENY_ANTI = {"debugger", "vm", "vmstr", "peb", "peb_debug", "peb_ldr", "cis"}  # anti.py categories that block a run whatever the trust
+DENY_ANTI = {"debugger", "debugger_maybe", "vm", "vmstr", "peb", "peb_debug", "peb_ldr", "cis", "kuser_debug",
+             "trapflag", "syscall", "syscall_scan", "patch", "sleep_obf", "hwbp", "callback_exec"}  # anti.py categories that block a run whatever the trust
 
 
 @dataclass

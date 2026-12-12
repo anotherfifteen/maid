@@ -17,6 +17,15 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- Anti-analysis rules, scored on VX-API (bench/vxapi, 621 functions of VX-API compiled with MinGW,
+  static): NtQueryInformationProcess and NtSetInformationThread are called debugger checks only with a
+  debugger information class (7, 0x1E, 0x1F; 0x11), also when the API is resolved by name; heap
+  Flags through the PEB; KUSER_SHARED_DATA's debugger byte; int1 and the trap flag; direct syscall
+  stubs and Hell's Gate's stub scan; AMSI/ETW patching; the Ekko sleep pattern; hardware-breakpoint
+  reads; code run through a callback API (40 such techniques: 31 found, 0 false). Anti-debug: 4 of 5
+  found (0 before), 0 false. On 2,130 functions of benign PE files no new rule fired.
+- Payloads: LZNT1 and Xpress decompression (winlz.py); PyInstaller, Node SEA and encoded-script
+  stagers (stagers.py), reported by `payload.scan`.
 - Memory-safe switch, on by default (`maid --memory-safe on|off|off-flagged`, `$MAID_MEMORY_SAFE`, MCP
   `"memory_safe"`). Off, with the user's terminal code or `maid grant memory-safe-off`, lets six
   optional C/C++ backends (`pip install 'maid[unsafe]'`) read the sample: z3 for proofs and

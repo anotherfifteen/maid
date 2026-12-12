@@ -10,7 +10,8 @@ checks out (a PE whose e_lfanew points at "PE\\0\\0", or another file magic):
   then checked on the whole header;
 - xor-rolling: one byte key that grows by one per byte (key + i);
 - base64: text that decodes to a file;
-- zlib / gzip: a compressed stream (CPython's zlib, already used for sample ZIPs).
+- zlib / gzip: a compressed stream (CPython's zlib, already used for sample ZIPs);
+- lznt1 / xpress: Windows' RtlDecompressBuffer formats 2 and 3 (winlz.py, pure Python).
 
 Every result can be made again from its record (source, method, key): `maid payload` writes the
 bytes to a file for a separate `maid run`, and decoded strings and the inner PE's headers are
@@ -25,6 +26,7 @@ import hashlib
 import re
 import zlib
 
+from . import winlz
 from .binary import Binary, UnsupportedBinary, entropy
 
 MAX_SOURCE = 16 << 20  # bytes of one source decoded in full
@@ -140,7 +142,23 @@ def try_decode(blob: bytes) -> tuple[str, bytes, bytes] | None:
     inf = _inflate(blob)
     if inf and magic(inf):
         return "zlib", b"", inf
+    for method in ("lznt1", "xpress"):
+        if method == "lznt1" and not winlz.looks_lznt1(blob):
+            continue
+        out = _winlz(method, blob, 0x400)  # the head first: most blobs fail here, cheaply
+        if out and magic(out):
+            full = _winlz(method, blob)
+            if full:
+                return method, b"", full
     return None
+
+
+def _winlz(method: str, blob: bytes, limit: int = MAX_SOURCE) -> bytes | None:
+    try:
+        out = (winlz.lznt1 if method == "lznt1" else winlz.xpress)(blob[:MAX_SOURCE], limit)
+    except winlz.Corrupt:
+        return None
+    return None if limit == MAX_SOURCE and len(out) >= MAX_SOURCE else out  # never pass on part of a file
 
 
 def redo(method: str, key: bytes, blob: bytes) -> bytes:
@@ -153,6 +171,8 @@ def redo(method: str, key: bytes, blob: bytes) -> bytes:
         return _b64(blob) or b""
     if method == "zlib":
         return _inflate(blob) or b""
+    if method in ("lznt1", "xpress"):
+        return _winlz(method, blob) or b""
     raise ValueError(f"unknown method {method!r}")
 
 

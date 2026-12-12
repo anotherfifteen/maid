@@ -582,7 +582,9 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | heuristic.py | the rules |
 | cipherref.py | pure-Python reference ciphers for `crypto.try` (AES, ChaCha20, RC4, TEA, XTEA, XOR) |
 | anti.py | rules for environment checks and in-place XOR loops |
-| payload.py | static payload decoding (repeating XOR from the PE header, rolling XOR, base64, zlib) and RC4's shape |
+| payload.py | static payload decoding (repeating XOR from the PE header, rolling XOR, base64, zlib, LZNT1, Xpress) and RC4's shape |
+| winlz.py | pure-Python decompressors for the two Windows formats RtlDecompressBuffer takes: LZNT1 and plain Xpress ([MS-XCA]), capped output |
+| stagers.py | bundled-script stagers read statically: PyInstaller archives (Python version, entry scripts), Node single-executable blobs, base64/UTF-16 PowerShell and other encoded scripts in strings |
 | configx.py | config extractors for Lumma, AgentTesla and Emotet, by their published layouts |
 | emulate.py | the confined x86 interpreter behind `decode.emulate`: Python on a copy of the file, no system calls or imports, off unless the user allows it; a stand-in goroutine and Python versions of Go's allocator and memory primitives for Go code |
 | unsafe/ | the memory-safe switch (`--memory-safe`, default on) and the optional C/C++ backends behind it, the only place maid imports them: z3x.py (SMT for symex), unicornx.py (Unicorn for decode.emulate), xcheck.py (`maid xcheck`: Capstone, LIEF, rizin, angr). Nothing here imports a backend unless the user turned memory safety off |
