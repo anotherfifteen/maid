@@ -112,8 +112,25 @@ None of these is in the repository. Build scripts fetch them at a pinned commit.
   the analysis machine only for the fine-tune corpus. It is never run, never committed, and its
   recipes live only in a git-ignored local file (docs/CORPUS.md).
 
+## Data maid ships
+
+| Data | Used by maid for | License | Link |
+|---|---|---|---|
+| Windows DLL export names from the **Wine** project's `.spec` files (`dlls/<dll>/<dll>.spec`), about 12,700 names, names only | `src/maid/data/winapi.json`: the extended table that API-hash identification (`apihash.py`) hashes to recognise which Windows function a malware sample resolves by hash | Wine is LGPL-2.1-or-later; only the function names are taken | https://gitlab.winehq.org/wine/wine |
+
 ## Specifications and ideas
 
+- **VX-API** (vx-underground / smelly_vx, MIT): its catalogue of Windows malware techniques
+  suggested the PEB-by-field reads, extra API-hash algorithms, computed-hash check and
+  proxy-export strings in maid's rule layer (`anti.py`, `apihash.py`), and the `bench/vxapi` rule
+  bench compiles its functions (not vendored) as a labeled test set.
+  https://github.com/vxunderground/VX-API
+- **[MS-XCA] Xpress Compression Algorithm** (Microsoft Open Specifications): the LZNT1 and plain
+  LZ77 Xpress decompressors (`winlz.py`) follow sections 2.3 to 2.5.
+  https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-xca/
+- **PyInstaller** archive format and **Node.js single executable applications**: `stagers.py`
+  reads their published layouts to find bundled scripts; no code from either is used.
+  https://pyinstaller.org/, https://nodejs.org/api/single-executable-applications.html
 - **Model Context Protocol** (originally by Anthropic): `maid mcp` implements the protocol
   directly on the standard library (`mcp_server.py`). https://modelcontextprotocol.io/
 - **OpenAI-compatible chat completions API**: the wire format maid uses to reach any local server.

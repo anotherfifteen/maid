@@ -438,7 +438,9 @@ maid stands on other people's work. The main pieces, and the part of maid that d
   benchmarks and wrote much of maid's code under the maintainer's direction.
 - Benchmark programs: cmark, xxHash, jo, Artistic Style, pugixml, KiCad, Eigen, ERFA and the
   open-source projects of the fine-tune corpus. Held-out malware samples come from
-  [MalwareBazaar](https://bazaar.abuse.ch/) (abuse.ch).
+  [MalwareBazaar](https://bazaar.abuse.ch/) (abuse.ch). Windows API names for API-hash
+  identification come from [Wine](https://gitlab.winehq.org/wine/wine)'s `.spec` files (LGPL-2.1+,
+  names only); [VX-API](https://github.com/vxunderground/VX-API) (MIT) shaped several malware rules.
 
 [CREDITS.md](CREDITS.md) lists every dependency with its license, link and the files that use it.
 None of their code is vendored in this repository.
