@@ -16,6 +16,7 @@ maid payload   write the payloads a run decoded to files (for a separate maid ru
 maid report    regenerate report.md and report.json
 maid serve     start a local model server (llama-server, or MLX on a Mac) if it fits in memory, under a cap
 maid mcp       serve maid's tools over MCP (stdio)
+maid xcheck    compare maid's reading with Capstone, LIEF, rizin and angr (memory safety off only)
 ```
 
 `maid <command> --help` prints the same options, `maid --version` the version. A new user may
@@ -26,6 +27,27 @@ prefer the walk-through in [TUTORIAL.md](TUTORIAL.md).
 (exit status 2) instead of exhausting the machine. It is not applied to `maid serve`, whose
 server has its own cap. maid also refuses files with more than 16,384 sections or 2,000,000
 symbols, and sweeps executable sections that overlap earlier code only once.
+
+`maid --memory-safe on|off|off-flagged <command>` is the memory-safe switch (default `on`, or
+`$MAID_MEMORY_SAFE`). maid is aimed to be memory safe; `off` lets the optional C/C++ backends you
+installed (`pip install 'maid[unsafe]'`: Capstone, LIEF, rizin, angr, Unicorn, z3) read the sample,
+which can render it unsafe for analysis purposes. It asks for your code on the terminal (or uses a
+`maid grant memory-safe-off`), prints a warning, and the report says so. With `off`, a sample maid
+flags as malware keeps the memory-safe paths; `off-flagged` lifts that too (use a VM). What each
+backend does: z3 proves or refutes the symbolic checks' facts, Unicorn carries `--emulate` past
+instructions maid's interpreter does not model, and the rest feed `maid xcheck`
+(docs/DECISIONS.md, "Memory-safe switch").
+
+## maid xcheck
+
+```
+maid --memory-safe off xcheck FILE [--backend lief|capstone|rizin|angr ...] [--json]
+```
+
+Compares maid's reading of FILE with the installed C/C++ tools: sections, imports and entry point
+against LIEF, every function's decode against Capstone, and maid's function list against rizin's
+(`aaa; aflj`, needs the `rizin` program) and angr's CFGFast. It lists disagreements as leads to
+check, not verdicts. Refused while memory safety is on.
 
 ## maid run
 
@@ -552,7 +574,8 @@ Lists the Python and dependency versions, which helper programs are on the PATH
 (`llama-server`, `gcc`, `clang`, `upx`), whether the state folder and grant key are private to
 you, and whether the audit chain is intact. It starts and sends nothing. It exits 1 when
 something must be fixed (a missing dependency, a state folder others can open, a broken audit
-log); a missing helper program is only a warning.
+log); a missing helper program is only a warning. It also lists the optional C/C++ backends
+(installed or not; never imported) used only with `--memory-safe off`.
 
 ## maid mcp
 

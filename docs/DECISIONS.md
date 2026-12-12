@@ -17,7 +17,7 @@ design is the doc *Small-model RE toolkit: architecture and design*.
 | Leases + background heartbeat | A crashed worker's task comes back; a slow model (minutes per step on a laptop) never loses its task. |
 | Four-eyes review, reviewer ≠ owner | Verification must be independent of the work it checks. |
 | Inventory partitions every executable byte into functions and regions | Makes "fully dissected" measurable (byte coverage 100%) instead of a feeling. |
-| pyelftools, pefile, own Mach-O parser, iced-x86 (Rust) | Memory safety. Capstone and LIEF (C/C++) were the design doc's picks; replaced. |
+| pyelftools, pefile, own Mach-O parser, iced-x86 (Rust) | Memory safety. Capstone and LIEF (C/C++) were the design doc's picks; replaced. Since 2026-12-12 they and four others are optional backends behind `--memory-safe off` (below). |
 | Own MCP server on the standard library | Keeps dependencies small and memory-safe; the protocol subset needed is tiny. |
 | Heuristic model | Runs the whole pipeline offline, gives a floor to compare the LLM against, and is the test double. |
 
@@ -1705,3 +1705,59 @@ for another name the binary has), kept only if it still passes the validator, la
 unsupported. The test split stays the graded claims alone, so the judge replay still measures real
 claims. judgebench uses the same mutation kinds, so after such a tune its score is no longer an
 independent measure of the judge.
+
+## Memory-safe switch: C/C++ backends as an opt-in (2026-12-12)
+
+Heather's day-one rule was "must be memory safe", and maid replaced Capstone and LIEF and wrote its
+own emulator and symbolic checker rather than use Unicorn, angr or z3. On 2026-12-12 she asked to
+let all of them in behind a parameter that turns memory safety off and warns the user that maid is
+aimed to be memory safe but could be rendered unsafe for analysis purposes. What changed:
+
+- **Default unchanged.** `--memory-safe on` is the default; with it nothing imports a backend
+  (tests/test_memory_safety.py runs a whole analysis, the symbolic checks and the emulator, and
+  checks `sys.modules`). The memory-safety tests still forbid the backend names everywhere except
+  `src/maid/unsafe/`, where they may be imported only inside functions.
+- **Optional, never required.** Extras `maid[capstone]`, `[lief]`, `[rizin]`, `[angr]`, `[unicorn]`,
+  `[z3]` and `[unsafe]` for all six. A backend that is not installed is skipped with a note.
+- **A user-only action.** `memory-safe-off` joins authority.USER_ONLY: the CLI asks for a code on the
+  terminal (or uses a `maid grant memory-safe-off`), the MCP server accepts only a grant. A model
+  or text in a sample cannot turn it off. `$MAID_MEMORY_SAFE` sets the default but still asks.
+- **Warning every run, and in the report.** "maid is aimed to be memory safe, but this mode can
+  render it unsafe for analysis purposes...", naming the installed backends; the run stores the
+  mode in its meta table and report.md says it.
+- **The risky-software switch applies.** An exploited parser runs code as the user, the same harm
+  as running the sample. So when risk.deny_reasons flags a sample (malware hash or pool, a
+  repository-style name, anti-analysis checks, a hidden payload), `off` keeps memory safety on for
+  it and says why; only `off-flagged` lets the backends read it. Recommended: use `off-flagged` only
+  in a disposable VM. (A file read out of a sample ZIP is not on disk, which deny_reasons also
+  reports; that alone does not block parsing.)
+- **Where each backend is used** (no default accuracy path changes):
+  - z3: `symex.same` and `symex.always` ask z3 after sampling agrees. unsat is a proof; a model is a
+    counterexample only after maid's own evaluator (`symex.ev`) confirms it, so a translation bug
+    can cost a proof but cannot refute a true claim (tested).
+  - Unicorn: in `decode.emulate`, when maid's interpreter stops on an instruction it does not model
+    (SSE, x87, bit tests, atomics, indirect jumps), the same span runs again in Unicorn with the same
+    memory (file sections, the same fake stack, a zeroed thread block, Go's stand-in g), the same
+    stops (system calls, interrupts, imports, unmapped memory) and the same caps. Its result is used
+    only if it reached the stop or wrote more, and the evidence says it came from Unicorn.
+  - Capstone, LIEF, rizin, angr: `maid xcheck FILE` compares maid's decode, sections, imports, entry
+    point and function list with theirs and lists disagreements as leads, not verdicts.
+
+Measured in a Linux x86-64 cloud container (z3-solver 5.4.1, Unicorn 2.1.4, Capstone 5.0.9, LIEF 1.0.0, angr 10.0.8; rizin was not installed, so its backend is tested only for the "not found" path):
+
+| what | memory safe (default) | memory safety off |
+|---|---|---|
+| graded claims (8 held-out banks, 4B and 9B, + 5 combo banks): true refuted | 0 / 708 | 0 / 708 |
+| same: false refuted | 30 | 30 |
+| same: claims proved (true / false) | 2 / 0 | 2 / 0 |
+| fact checks that became SMT proofs | 0 | 16 of 16 asked |
+| decode.emulate runs over every function of 27 bench binaries (11,328 runs): reached the stop | 1,811 | 1,989 (+178) |
+| runs Unicorn carried further after maid's interpreter stopped | - | 272 (24.7 KB more written) |
+| runs both engines finished: same bytes written | - | 1,661 of 1,661 |
+| capstone vs iced-x86 on the 4 held-out builds: decode disagreements | - | 0 of 1,241 instructions |
+| angr CFGFast vs maid's function list, held-out builds | - | angr finds 10-11 extra starts per build (padding and PLT entries) and misses 2 real functions maid has |
+
+So: no change in claim accuracy (the remaining false claims are purpose and loose wording, which no
+solver or emulator checks), z3 turns sampled agreement into proofs, and Unicorn adds coverage where
+code uses instructions maid's interpreter does not model. On the decode loops that matter most
+(packed and encrypted malware), `off` keeps the safe path, because those samples are flagged.

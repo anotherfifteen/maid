@@ -455,6 +455,8 @@ def cmd_run(args) -> int:
     with tx(coord.con):
         set_meta(coord.con, "agents", "single" if single else "multi")
         set_meta(coord.con, "emulate", emulate)  # this invocation only: a resumed run asks again
+        from . import unsafe
+        set_meta(coord.con, "memory_safe", json.dumps({k: v for k, v in unsafe.status().items() if k != "warning"}))
         set_meta(coord.con, "keep_gate", json.dumps(keep))  # review reads it (worker.keep_gate), --procs too
         set_meta(coord.con, "values", getattr(args, "values", "off") or "off")  # tools read it (Tools.values)
         from .limits import META as LIMITS_META, dumps as dump_limits
@@ -1426,6 +1428,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-memory", type=float, default=float(os.environ.get("MAID_MAX_MEMORY", DEFAULT_MAX_MEMORY)),
                    help=f"GiB of memory maid's own process may use before it stops with an error (default "
                         f"{DEFAULT_MAX_MEMORY:g}, or $MAID_MAX_MEMORY; 0 for no limit). Not applied to maid serve")
+    p.add_argument("--memory-safe", choices=["on", "off", "off-flagged"],
+                   default=os.environ.get("MAID_MEMORY_SAFE", "on").strip().lower() or "on",
+                   help="on (default): only maid's memory-safe code (Python, Rust) reads the sample. off: also use "
+                        "the optional C/C++ backends that are installed (pip install 'maid[unsafe]': Capstone, LIEF, "
+                        "rizin, angr, Unicorn, z3); asks for your code on this terminal or a `maid grant "
+                        "memory-safe-off`, warns on every run, and stays on for samples maid flags as malware. "
+                        "off-flagged: also for flagged samples (use a VM). $MAID_MEMORY_SAFE sets the default")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def agents_opt(sp):
@@ -1831,6 +1840,14 @@ def main(argv: list[str] | None = None) -> int:
     gr.set_defaults(fn=lambda a: __import__("maid.authority").authority.main_grant(a.action, a.for_, a.uses, a.minutes))
     au = sub.add_parser("audit", help="check the audit log of user-only actions")
     au.set_defaults(fn=lambda a: __import__("maid.authority").authority.main_audit())
+    xc = sub.add_parser("xcheck", help="compare maid's reading of a binary with Capstone, LIEF, rizin and angr "
+                                       "(needs --memory-safe off: they are C/C++)")
+    xc.add_argument("binary")
+    xc.add_argument("--backend", action="append", choices=["lief", "capstone", "rizin", "angr"],
+                    help="only this backend (repeatable; default every installed one)")
+    xc.add_argument("--json", action="store_true")
+    xc.set_defaults(fn=cmd_xcheck)
+
     dr = sub.add_parser("doctor", help="check Python, dependencies, tools, the state folder and the audit log")
     dr.set_defaults(fn=lambda a: __import__("maid.doctor").doctor.main())
 
@@ -1870,6 +1887,13 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(args, "record_dir", None):  # read by llm.record; --procs workers inherit it
         from .llm import RECORD_ENV
         os.environ[RECORD_ENV] = os.path.abspath(args.record_dir)
+    if args.memory_safe not in ("on", "off", "off-flagged"):
+        print(f"maid: --memory-safe {args.memory_safe}: use on, off or off-flagged", file=sys.stderr)
+        return 2
+    if args.memory_safe != "on":
+        rc = _memory_safe_off(args)
+        if rc:
+            return rc
     from .authority import Refused
     if args.cmd != "serve":  # the model server, started by serve, would inherit the limit
         limit_memory(args.max_memory)
@@ -1885,6 +1909,32 @@ def main(argv: list[str] | None = None) -> int:
         print(f"maid: stopped at the memory limit ({args.max_memory:g} GiB); the input is too large for it. "
               "Raise it with --max-memory if this machine has the room.", file=sys.stderr)
         return 2
+
+
+def cmd_xcheck(args) -> int:
+    from . import unsafe
+    if not unsafe.enabled():
+        print("maid xcheck runs C/C++ tools on the sample, so it needs memory safety off: "
+              f"maid --memory-safe off xcheck {args.binary}  (installed: {', '.join(unsafe.available()) or 'none'}; "
+              "pip install 'maid[unsafe]')", file=sys.stderr)
+        return 2
+    from .unsafe import xcheck
+    res = xcheck.run(open_binary(args.binary), args.backend)
+    print(json.dumps(res, indent=2) if args.json else xcheck.markdown(res))
+    return 0
+
+
+def _memory_safe_off(args) -> int:
+    """--memory-safe off: the user's confirmation, the warning, and the flagged-sample rule (unsafe/)."""
+    from . import unsafe
+    binary = None
+    path = getattr(args, "binary", None)
+    if isinstance(path, str):
+        try:
+            binary = open_binary(path)
+        except Exception:  # noqa: BLE001  the command itself reports a file it cannot read
+            binary = None
+    return unsafe.apply(args.memory_safe, binary)
 
 
 DEFAULT_MAX_MEMORY = 4.0

@@ -31,6 +31,8 @@ classifiers = [
 #   iced-x86   -> x86/x86-64 decoder written in Rust (PyO3 bindings)
 #   requests   -> pure Python HTTP client for the OpenAI-compatible model endpoint
 # No C disassembler (capstone), no ctypes/cffi. See tests/test_memory_safety.py.
+# The optional C/C++ backends below ([unsafe] extras) are never required and are imported only by
+# src/maid/unsafe/, only with --memory-safe off (docs/DECISIONS.md, "Memory-safe switch").
 dependencies = [
   "pyelftools>=0.31",
   "pefile>=2023.2.7",
@@ -52,6 +54,16 @@ mlx = [
   "mlx-lm>=0.31; sys_platform == 'darwin' and platform_machine == 'arm64'",
   "llguidance>=1.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
+
+# Optional C/C++ backends, used only with `maid --memory-safe off` (src/maid/unsafe/). maid is aimed to be
+# memory safe; these parse the sample in C or C++ and can render it unsafe for analysis purposes.
+capstone = ["capstone>=5.0"]
+lief = ["lief>=0.15"]
+rizin = ["rzpipe>=0.6"]  # also needs the rizin program on PATH
+angr = ["angr>=9.2"]
+unicorn = ["unicorn>=2.0"]
+z3 = ["z3-solver>=4.12"]
+unsafe = ["capstone>=5.0", "lief>=0.15", "rzpipe>=0.6", "unicorn>=2.0", "z3-solver>=4.12", "angr>=9.2"]
 
 [project.urls]
 Homepage = "https://github.com/anotherfifteen/maid"

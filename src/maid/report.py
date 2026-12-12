@@ -88,7 +88,21 @@ def collect(con: sqlite3.Connection) -> dict:
             "ledger": ledger.rows(con), "knowledge": grades.summarize(con, out), "callgraph": summary,
             "judged": any(r["last_review"] and r["last_review"].get("judge", "off") != "off" for r in out),
             "keep_gate": _keep_gate(con), "judge_self": get_meta(con, "judge_self") == "yes",
-            "limits": _limits(con), "dynamic": _dynamic(con)}
+            "limits": _limits(con), "dynamic": _dynamic(con),
+            "memory_safe": _memory_safe(con)}
+
+
+def _memory_safe(con) -> str:
+    """A run with memory safety off says so in its report, with the backends that read the sample."""
+    try:
+        m = json.loads(get_meta(con, "memory_safe") or "{}")
+    except ValueError:
+        m = {}
+    if not m or m.get("memory_safe", "on") == "on":
+        return ""
+    used = ", ".join(n for n, v in (m.get("backends") or {}).items() if v) or "none installed"
+    return (f"Memory safety: OFF ({m['memory_safe']}). maid is aimed to be memory safe, but this run let C/C++ "
+            f"backends ({used}) parse the sample, which can render it unsafe for analysis purposes.")
 
 
 def _dynamic(con) -> str:
@@ -424,6 +438,7 @@ def markdown(data: dict) -> str:
            if data.get("judged") and data.get("judge_self") else ""),
         *([f"Size limits of this run: {data['limits']}."] if data.get("limits") else []),
         *([data["dynamic"]] if data.get("dynamic") else []),
+        *([data["memory_safe"]] if data.get("memory_safe") else []),
         "Each citation names the evidence record, the address, and the exact text quoted from the tool output.",
         *([f"Keep threshold: {(data['keep_gate'] or {}).get('statement')} Claims under it are listed as held back."]
           if data.get("keep_gate") else []),

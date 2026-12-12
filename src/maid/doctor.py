@@ -53,6 +53,14 @@ def checks() -> list[tuple[str, str, str]]:
         path = shutil.which(exe)
         out.append(("ok" if path else "warn", exe, path or f"not found; needed only for {why}"))
     out.extend(mlx_rows())
+    from . import unsafe  # optional C/C++ backends: reported, never imported here
+    for name, (_, dist, why) in unsafe.BACKENDS.items():
+        ver = unsafe.installed(name)
+        out.append(("ok" if ver else "warn", f"{name} (optional, unsafe)",
+                    (ver + "; " if ver else f"not installed (pip install {dist}); ") + f"used only with --memory-safe "
+                    f"off: {why}"))
+    out.append(("ok" if shutil.which("rizin") else "warn", "rizin program",
+                shutil.which("rizin") or "not found; needed only by maid xcheck's rizin backend"))
 
     state = authority._state_dir()
     st = os.stat(state)

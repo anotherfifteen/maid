@@ -48,6 +48,8 @@ USER_ONLY: dict[str, str] = {
     "register-drill": "add a benign test program you built to the sandbox's drill allowlist",
     "memory-limits": "start a model server outside the default memory plan (second model, larger "
                      "cache, extra server arguments, another server binary)",
+    "memory-safe-off": "turn memory safety off for one run: optional C/C++ backends (Capstone, LIEF, rizin, angr, "
+                       "Unicorn, z3) parse the sample, and a crafted sample could exploit them (docs/DECISIONS.md)",
     "big-model-pass": "send the final summary's evidence to a larger model (the big-model pass)",
     "delete-data": "delete runs, evidence or reports",
     "ghidra-script": "run a Ghidra script that is not in the vetted set",
