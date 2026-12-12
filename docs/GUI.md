@@ -99,8 +99,10 @@ unless the checksum matches, and maid's dependencies are installed with the hash
 `requirements.lock`. Packages are built on the machine they are for. There are no prebuilt
 downloads yet: those need a release workflow, and it needs GitHub Actions.
 
-Tested so far: the window was built and run on Linux (Ubuntu 24.04, WebKitGTK 2.52) and its unit
-tests pass. The macOS build, the `.dmg`, the AppImage bundle and the PKGBUILD have not been run yet.
+Tested so far: the window was built and run on Linux (Ubuntu 24.04, WebKitGTK 2.52), its unit tests
+pass, and the AppImage bundling step ran there without a packed Python (77 MiB; the window binary
+alone is 4 MiB). Not run yet: the macOS build and `.dmg`, an AppImage with the packed Python, and
+the PKGBUILD on Arch.
 
 ## Safety
 
