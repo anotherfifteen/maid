@@ -9,6 +9,18 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Fixed
 
+- Forged evidence, rechecked (docs/REVIEW.md S1, 2026-12-12). The S1 name escaping holds, but four other
+  routes let the sample's own text pass for tool output. A string such as
+  `call 0x1030 ; <CreateRemoteThread@plt>` (printed on the line that loads it, or as a strings.find
+  line) made the validator accept "`main` calls CreateRemoteThread@plt"; rule 6 now matches names only
+  in the part of a line maid wrote (string literals, strings.find text and data.read bytes taken out),
+  and import forms only as whole names. A defined name such as `x.CreateRemoteThread@pltx` held the
+  bare import form inside it and was not marked; it is now `sym:` with `@` escaped. A PE resource name
+  with a line break added a line to file.layout; resource names go through `safe_name`. A claim with a
+  line break in it became a multi-line note record; claim text must be one line, and knowledge-base
+  labels and analyst notes are put on one line in kb.match. On the 708 graded claims of the nine
+  replay banks the validator accepts exactly the same claims as before.
+
 - A read of the PEB was always headlined "a debugger check through the PEB". anti.py now follows the
   read to the field it touches: only BeingDebugged and NtGlobalFlag say debugger; the loader's
   module list (hand-made import resolution), the OS version, the process parameters, the heap and the

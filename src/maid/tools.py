@@ -15,6 +15,7 @@ from . import binary as _binary
 from .binary import Binary, entropy, escape
 from .evidence import EvidenceStore
 from .inventory import exec_bytes, function_at, function_starting, inventory
+from .names import one_line, safe_name
 
 VERSION = f"maid-{__version__}"
 EMULATE_BUDGET = 20.0  # seconds of decode.emulate runs per call: each run has its own caps besides
@@ -635,15 +636,18 @@ class Tools:
         n = con.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
         lines = [f"; knowledge base: {len(found)} match(es) for [{lo:#x}, {hi:#x}), both views >= {kb.THRESHOLD}"]
         for m in found:
-            lib = " ".join(x for x in (m["library"], m["version"]) if x)
-            lines.append(f"match {m['label']}" + (f" from {lib}" if lib else "")
-                         + f" code={m['code']:.2f} profile={m['profile']:.2f} source={m['source']}")
+            # labels can be learned from an earlier sample's claims or come from another analyst's
+            # knowledge base: one line each, so none can add a line of tool output to this record
+            lib = one_line(" ".join(x for x in (m["library"], m["version"]) if x))
+            lines.append(f"match {one_line(m['label'])}" + (f" from {lib}" if lib else "")
+                         + f" code={m['code']:.2f} profile={m['profile']:.2f} source={one_line(m['source'])}")
         for v in notes:
-            why = f" (why: {v['why']})" if v["why"] else ""
-            sha = str(v["provenance"].get("sha256", ""))[:12]
+            why = f" (why: {one_line(v['why'])})" if v["why"] else ""
+            sha = one_line(str(v["provenance"].get("sha256", ""))[:12])
             where = f"a matching function in {sha or 'another binary'}"
-            lines.append(f"analyst wrote, about {where}: {v['text']}" if v["verdict"] == "note" else
-                         f"analyst marked {v['verdict'].upper()} on {where}: {v['text']}{why}")
+            text = one_line(v["text"])
+            lines.append(f"analyst wrote, about {where}: {text}" if v["verdict"] == "note" else
+                         f"analyst marked {one_line(v['verdict']).upper()} on {where}: {text}{why}")
         return self.store.put("kb.match", VERSION, {"start": f"{lo:#x}", "end": f"{hi:#x}", "kb_entries": n},
                               "\n".join(lines), found + [{"analyst": v["verdict"], "text": v["text"]} for v in notes],
                               lo, hi)
@@ -1224,9 +1228,9 @@ def _pe_resources(data: bytes) -> list[dict]:
     names = {k: v[3:] for k, v in pefile.RESOURCE_TYPE.items() if isinstance(k, int)}
     out = []
     for t in getattr(getattr(pe, "DIRECTORY_ENTRY_RESOURCE", None), "entries", [])[:64]:
-        tname = str(t.name) if t.name is not None else names.get(t.id, str(t.id))
+        tname = safe_name(str(t.name)) if t.name is not None else names.get(t.id, str(t.id))  # the file's text (S1)
         for n in getattr(getattr(t, "directory", None), "entries", [])[:512]:
-            nname = str(n.name) if n.name is not None else str(n.id)
+            nname = safe_name(str(n.name)) if n.name is not None else str(n.id)
             for lang in getattr(getattr(n, "directory", None), "entries", [])[:16]:
                 d = getattr(lang, "data", None)
                 if d is None:

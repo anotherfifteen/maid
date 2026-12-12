@@ -69,6 +69,25 @@ BLOCK_CALLS_RE = re.compile(r"\b(0x[0-9a-fA-F]+), which calls " + _ENTITY)
 CALL_LINE_RE = re.compile(r"^(0x[0-9a-fA-F]+): (?:call|jmp|goto|if \()|\bcall\b|\bjmp\b")
 
 
+LITERAL_RE = re.compile(r'"(?:[^"\\]|\\.)*"')
+_DATA_ROW_RE = re.compile(r"^(0x[0-9a-fA-F]+: ((?:[0-9a-f]{2} ?)+?))  \|")
+
+
+def structural(line: str, tool: str) -> str:
+    """The part of an evidence line that maid wrote, with the sample's own text taken out: every quoted
+    string literal (tools print strings escaped, so a literal cannot close early), a strings.find
+    entry's text, and data.read's hex and ASCII columns. Names are already escaped at load time (S1)."""
+    if tool == "strings.find":
+        m = re.match(r"^0x[0-9a-fA-F]+:", line)
+        return m[0] if m else line
+    if tool == "data.read":
+        m = _DATA_ROW_RE.match(line)
+        if m:
+            n = len(m[2].split())
+            line = m[1].split(":", 1)[0] + ":" + line[m.end() + n + 1:]
+    return LITERAL_RE.sub('""', line)
+
+
 CANARY_WORDS_RE = re.compile(r"(?i)canary|stack[- ]protector|stack[- ]smashing|stack[- ]cookie|security cookie")
 # the canary is compiler hardening: graded false on the combo banks when called anti-analysis or the
 # program's own defensive programming (3 of 11 false whole-program claims kept, 4B and 9B alike)
@@ -389,28 +408,39 @@ class Validator:
 
     @staticmethod
     def _bindings(text: str, recs: list[dict]) -> list[str]:
-        def on_line(entity: str, line: str) -> bool:
-            if entity.startswith("`"):
-                return entity.strip("`") in line
+        """Rule 6: a name a claim puts at an address, in a block or after "calls" must be on that line, in
+        that block or on a cited call. Only what maid wrote counts: the sample's own text on a line (a
+        string literal, a strings.find entry, data.read's bytes) is taken out first, so a string such as
+        "call 0x1030 ; <CreateRemoteThread@plt>" cannot stand in for a call (forged-evidence recheck)."""
+        def on_line(entity: str, line: str, tool: str) -> bool:
             if entity.startswith('"'):
                 return norm(entity[1:-1]) in norm(line)
+            line = structural(line, tool)
+            if entity.startswith("`"):
+                return entity.strip("`") in line
             if entity.startswith("sub_"):
                 return entity in line or f"{int(entity[4:], 16):#x}" in line
-            return entity in line
+            # an import form (`x@plt`) only as a whole name: never inside a longer one the file defined
+            return re.search(r"(?<![\w.$?@])" + re.escape(entity) + r"(?![\w$?@])", line) is not None
 
-        lines: dict[int, list[str]] = {}
-        code_lines: list[str] = []
+        def is_call(line: str, tool: str) -> bool:
+            return bool(CALL_LINE_RE.search(structural(line, tool)))
+
+        lines: dict[int, list[tuple[str, str]]] = {}
+        code_lines: list[tuple[str, str]] = []
+        all_lines: list[tuple[str, str]] = []
         for r in recs:
             for ln in r["text"].splitlines():
+                all_lines.append((ln, r["tool"]))
                 m = re.match(r"^(0x[0-9a-fA-F]+):", ln)
                 if m:
-                    lines.setdefault(int(m[1], 16), []).append(ln)
+                    lines.setdefault(int(m[1], 16), []).append((ln, r["tool"]))
                     if r["tool"] in CODE_TOOLS:
-                        code_lines.append(ln)
+                        code_lines.append((ln, r["tool"]))
         errors = []
         for ent, addr in BIND_RE.findall(text):
             cand = lines.get(int(addr, 16))
-            if cand and not any(on_line(ent, ln) for ln in cand):
+            if cand and not any(on_line(ent, ln, tool) for ln, tool in cand):
                 errors.append(f"{ent} is not on the cited line for {addr}")
         blocks: dict[int, list[str]] = {}  # rule 6c: a block of a cited cfg.view record -> its lines
         for r in recs:
@@ -425,13 +455,16 @@ class Validator:
                     cur.append(ln)
         for addr, ent in BLOCK_CALLS_RE.findall(text):
             body = blocks.get(int(addr, 16))
-            if body is not None and not any(on_line(ent, ln) for ln in body if CALL_LINE_RE.search(ln)):
+            if body is not None and not any(on_line(ent, ln, "cfg.view") for ln in body if is_call(ln, "cfg.view")):
                 errors.append(f"the block at {addr} does not call {ent}: the cited control-flow record shows what it does")
         for ent in CALLS_RE.findall(text):
-            if code_lines and (ent.startswith(("`", "sub_")) or "@" in ent):
-                calls = [ln for ln in code_lines if CALL_LINE_RE.search(ln)]
-                if not any(on_line(ent, ln) for ln in calls):
+            if not (ent.startswith(("`", "sub_")) or "@" in ent):
+                continue
+            if code_lines:
+                if not any(on_line(ent, ln, tool) for ln, tool in code_lines if is_call(ln, tool)):
                     errors.append(f"no cited call or jump names {ent}")
+            elif not any(on_line(ent, ln, tool) for ln, tool in all_lines):  # cites no code: the name must
+                errors.append(f"no cited record names {ent} outside the sample's own text")  # be maid's
         return errors
 
     @staticmethod
@@ -480,6 +513,10 @@ class Validator:
         text = claim.get("claim")
         if not isinstance(text, str) or not text.strip() or len(text) > 400:
             e.append("claim text must be 1..400 characters")
+        elif any(ord(ch) < 0x20 or 0x7F <= ord(ch) < 0xA0 or ch in "\u2028\u2029" for ch in text):
+            # a claim becomes a note.write record: a line break in it would add a line that looks like
+            # tool output (an address and an instruction) to evidence later tasks cite
+            e.append("claim text must be one line, with no control characters")
         if claim.get("kind") not in KINDS:
             e.append(f"kind must be one of {KINDS}")
         if claim.get("confidence", "medium") not in CONFIDENCE:
