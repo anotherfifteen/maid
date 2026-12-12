@@ -11,7 +11,7 @@ addresses, hashes and IDs will differ, so copy them from your own output.
 Python 3.11 or newer, and a C compiler for the test program.
 
 ```bash
-git clone https://github.com/liveleaksuperstar/maid && cd maid
+git clone https://github.com/anotherfifteen/maid && cd maid
 python -m venv .venv && . .venv/bin/activate
 pip install --require-hashes -r requirements.lock   # exact, hash-checked dependencies
 pip install --no-deps -e .

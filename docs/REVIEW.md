@@ -140,7 +140,7 @@ report must list the blocked function and the module that ran without it.
 
 ### T1. CI has failed on main since commit 8f80773 (Reproduced)
 
-**Problem.** The last 12 CI runs on main failed (`gh api repos/liveleaksuperstar/maid/actions/runs`).
+**Problem.** The last 12 CI runs on main failed (`gh api repos/anotherfifteen/maid/actions/runs`).
 The failing test is `tests/test_e2e.py::test_flow_tasks_follow_input_to_sinks`. On Ubuntu,
 gcc turns `strcpy` into `__strcpy_chk` (fortified builds are the default there), and
 `flow.SINKS` (`src/maid/flow.py:35`) does not know the `_chk` names. Locally with gcc 13.3 two
