@@ -24,7 +24,8 @@ import re
 
 from .names import lookup, strip_decoration
 
-IMPORT_RE = re.compile(r"<([\w.$?@]+?)@(?:iat|plt|stub|got)>|call ([\w.$?@]+?)@(?:iat|plt|stub|got)\b")
+# reloc: an external call in a COFF object (coff.py), e.g. <__imp_IsDebuggerPresent@reloc>
+IMPORT_RE = re.compile(r"<([\w.$?@]+?)@(?:iat|plt|stub|got|reloc)>|call ([\w.$?@]+?)@(?:iat|plt|stub|got)\b")
 LINE_RE = re.compile(r"^(0x[0-9a-f]+): (.*?)(?:  ; (.*))?$")
 
 
@@ -49,7 +50,7 @@ EXIT = {"ExitProcess", "TerminateProcess", "exit", "_exit", "abort", "NtTerminat
 CIS_LANGS = {0x419: "Russian", 0x422: "Ukrainian", 0x423: "Belarusian", 0x43F: "Kazakh", 0x443: "Uzbek",
              0x42B: "Armenian", 0x428: "Tajik", 0x440: "Kyrgyz", 0x437: "Georgian", 0x42C: "Azerbaijani",
              0x444: "Tatar", 0x819: "Russian (Moldova)", 0x818: "Romanian (Moldova)", 0x442: "Turkmen"}
-VM_STRINGS = ("vmware", "vbox", "virtualbox", "qemu", "xen", "vmtools", "vmci", "vmmouse", "vmhgfs", "sbiedll",
+VM_STRINGS = ("windbgframeclass", "zeta debugger", "rock debugger", "obsidiangui", "vmware", "vbox", "virtualbox", "qemu", "xen", "vmtools", "vmci", "vmmouse", "vmhgfs", "sbiedll",
               "sandboxie", "cuckoo", "wine_get_unix_file_name", "wireshark", "procmon", "processhacker",
               "x64dbg", "x32dbg", "ollydbg", "idaq", "windbg", "fiddler", "hyper-v", "parallels",
               "virtual machine", "vboxguest", "vboxservice", "joebox", "anubis", "any.run")
@@ -109,12 +110,26 @@ PEB_FIELDS = {
          0x18: ("peb_ldr", "its Ldr field (PEB_LDR_DATA, the list of modules in memory)"),
          0x10: ("peb_image", "its ImageBaseAddress"), 0x20: ("peb_params", "its ProcessParameters"),
          0x30: ("peb_heap", "its ProcessHeap"), 0x118: ("peb_os", "its OSMajorVersion"),
-         0x11C: ("peb_os", "its OSMinorVersion"), 0x120: ("peb_os", "its OSBuildNumber")},
+         0x11C: ("peb_os", "its OSMinorVersion"), 0x120: ("peb_os", "its OSBuildNumber"),
+         0x124: ("peb_os", "its OSPlatformId")},
     32: {0x2: ("peb_debug", "its BeingDebugged flag"), 0x68: ("peb_debug", "its NtGlobalFlag field"),
          0xC: ("peb_ldr", "its Ldr field (PEB_LDR_DATA, the list of modules in memory)"),
          0x8: ("peb_image", "its ImageBaseAddress"), 0x10: ("peb_params", "its ProcessParameters"),
          0x18: ("peb_heap", "its ProcessHeap"), 0xA4: ("peb_os", "its OSMajorVersion"),
-         0xA8: ("peb_os", "its OSMinorVersion"), 0xAC: ("peb_os", "its OSBuildNumber")},
+         0xA8: ("peb_os", "its OSMinorVersion"), 0xAC: ("peb_os", "its OSBuildNumber"),
+         0xB0: ("peb_os", "its OSPlatformId")},
+}
+# the process heap's Flags and ForceFlags (Vista and later), set differently under a debugger
+HEAP_FLAGS = {64: {0x70: "Flags", 0x74: "ForceFlags"}, 32: {0x40: "Flags", 0x44: "ForceFlags"}}
+# information classes that reveal a debugger; other classes of the same call are ordinary queries
+DEBUG_CLASSES = {
+    "NtQueryInformationProcess": {7: "ProcessDebugPort", 0x1E: "ProcessDebugObjectHandle", 0x1F: "ProcessDebugFlags"},
+    "ZwQueryInformationProcess": {7: "ProcessDebugPort", 0x1E: "ProcessDebugObjectHandle", 0x1F: "ProcessDebugFlags"},
+    "NtSetInformationThread": {0x11: "ThreadHideFromDebugger"},
+    "ZwSetInformationThread": {0x11: "ThreadHideFromDebugger"},
+    "NtQuerySystemInformation": {0x23: "SystemKernelDebuggerInformation"},
+    "ZwQuerySystemInformation": {0x23: "SystemKernelDebuggerInformation"},
+    "NtQueryObject": {3: "ObjectAllTypesInformation"},
 }
 _PEB_LOAD = re.compile(r"mov (\w+), (?:(?:qword|dword) ptr )?(fs:\[0x30\]|gs:\[0x60\])$")
 _TEB_LOAD = re.compile(r"mov (\w+), (?:(?:qword|dword) ptr )?(fs:\[0x18\]|gs:\[0x30\])$")
@@ -137,7 +152,12 @@ def _peb_read(insns, k):
     addr, insn = m[1], m[2]
     hit = _PEB_LOAD.match(insn)
     via = None
-    if hit:
+    getter = re.search(r"\{returns the (64|32)-bit PEB\}|<(?:__imp_)?(?:RtlGetCurrentPeb|NtCurrentPeb)@", m[3] or "")
+    if insn.startswith("call") and getter:
+        bits = int(getter[1]) if getter[1] else (64 if re.search(r"\br(?:[a-d]x|[sd]i|[sb]p|\d+)\b",
+                                                                  "\n".join(p[2][2] for p in insns)) else 32)
+        reg = "rax" if bits == 64 else "eax"
+    elif hit:
         reg, bits = hit[1], 32 if hit[2].startswith("fs") else 64
     else:
         t = _TEB_LOAD.match(insn)
@@ -168,11 +188,145 @@ def _peb_read(insns, k):
             if field is None:
                 break
             cat, what = field
-            return (cat, f"loads the process environment block {where} and reads {what} at {p[2][1]}",
-                    cites + [(p[0]["ev_id"], p[1], p[2][1])])
+            cites = cites + [(p[0]["ev_id"], p[1], p[2][1])]
+            if cat == "peb_heap":  # the heap's Flags / ForceFlags reveal a debugger (Check Point anti-debug)
+                dst = re.match(r"mov (\w+), ", text)
+                flags = HEAP_FLAGS[bits]
+                for q in insns[j + 1:j + 7] if dst else ():
+                    off2 = _deref(q[2][2], dst[1])
+                    if off2 is not None:
+                        if off2 in flags:
+                            return ("peb_debug", f"loads the process environment block {where}, reads its "
+                                    f"ProcessHeap at {p[2][1]} and the heap's {flags[off2]} field at {q[2][1]}",
+                                    cites + [(q[0]["ev_id"], q[1], q[2][1])])
+                        break
+                    if re.match(r"\w+ " + dst[1] + r"\b", q[2][2]) or q[2][2].startswith(("call", "ret", "jmp")):
+                        break
+            return (cat, f"loads the process environment block {where} and reads {what} at {p[2][1]}", cites)
         if text.startswith(("call", "ret", "jmp")) or re.match(r"\w+ " + reg + r"\b", text):
             break  # the register is overwritten (or control leaves) before a field is read
     return ("peb", f"loads the process environment block {where}; which field it reads is not shown", cites)
+
+
+def _class_before(insns, k):
+    """The information class of the call at insns[k], its second argument: in edx/rdx (Windows x64) or,
+    in 32-bit stdcall code, the second push back from the call (arguments go right to left)."""
+    pushed = []
+    for p in reversed(insns[max(0, k - 10):k]):
+        text = p[2][2]
+        if text.startswith(("call", "ret", "jmp")):
+            break
+        m = re.match(r"mov (?:edx|rdx), (0x[0-9a-f]+|\d+)$", text)
+        if m:
+            return p, int(m[1], 0)
+        if re.match(r"xor (edx|rdx), \1$", text):
+            return p, 0
+        if text.startswith("push "):
+            pushed.append(p)
+    if len(pushed) >= 2:
+        m = re.match(r"push (0x[0-9a-f]+|\d+)$", pushed[1][2][2])
+        if m:
+            return pushed[1], int(m[1], 0)
+    return None, None
+
+
+# names a function calls (imports) or resolves by name (quoted strings), for checks built from several
+# APIs that call back into a function the caller gives, and which argument (1-based) is the callback.
+# Shellcode runners pass a pointer to a buffer there instead of one of their functions (VX-API's 40
+# MpfSceVia* functions, after alfarom256 and aahmad097).
+CALLBACK_ARG = {
+    "EnumSystemLocalesA": 1, "EnumSystemLocalesW": 1, "EnumSystemLocalesEx": 1, "EnumSystemCodePagesA": 1,
+    "EnumSystemCodePagesW": 1, "EnumSystemLanguageGroupsA": 1, "EnumSystemLanguageGroupsW": 1,
+    "EnumUILanguagesA": 1, "EnumUILanguagesW": 1, "EnumDateFormatsA": 1, "EnumDateFormatsW": 1,
+    "EnumTimeFormatsA": 1, "EnumTimeFormatsW": 1, "EnumTimeFormatsEx": 1, "EnumWindows": 1,
+    "EnumWindowStationsA": 1, "EnumWindowStationsW": 1, "EnumPwrSchemes": 1, "EnumLanguageGroupLocalesW": 1,
+    "K32EnumPageFilesW": 1, "SymEnumProcesses": 1, "CreateThreadpoolWait": 1, "CreateThreadpoolWork": 1,
+    "FlsAlloc": 1, "EnumChildWindows": 2, "EnumThreadWindows": 2, "EnumDesktopWindows": 2, "EnumDesktopsA": 2,
+    "EnumDesktopsW": 2, "EnumResourceTypesA": 2, "EnumResourceTypesW": 2, "EnumResourceTypesExA": 2,
+    "EnumResourceTypesExW": 2, "EnumerateLoadedModules": 2, "EnumerateLoadedModules64": 2,
+    "EnumerateLoadedModulesW64": 2, "InitOnceExecuteOnce": 2, "ImmEnumInputContext": 2, "EnumPropsExW": 2,
+    "DSA_EnumCallback": 2, "CreateTimerQueueTimer": 3, "EnumDisplayMonitors": 3, "EnumFontsA": 3, "EnumFontsW": 3,
+    "EnumFontFamiliesExA": 3, "EnumFontFamiliesExW": 3, "EnumSystemGeoID": 3, "EnumObjects": 3, "CopyFileExW": 3,
+    "CertEnumSystemStore": 4, "CertEnumSystemStoreLocation": 3, "CryptEnumOIDInfo": 4,
+}
+CALLBACK_APIS = set(CALLBACK_ARG)
+_ARG_REGS = {1: ("rcx", "ecx"), 2: ("rdx", "edx"), 3: ("r8", "r8d"), 4: ("r9", "r9d")}
+
+
+def _callback_source(insns, k, n):
+    """How argument n of the call at insns[k] was set: ("function", p) when it is the address of code
+    (lea or push of a named address), ("other", p) when a register or memory value, (None, None) when
+    the few instructions before the call do not show it."""
+    regs = _ARG_REGS.get(n, ())
+    pushed = []
+    for p in reversed(insns[max(0, k - 12):k]):
+        text, note = p[2][2], p[2][3] or ""
+        if text.startswith(("call", "ret", "jmp")):
+            break
+        if text.startswith("push "):
+            pushed.append(p)
+            continue
+        m = re.match(r"(lea|mov|xor) (\w+), (.+)$", text)
+        if m and m[2] in regs:
+            if m[1] == "lea" and "<" in note and "@" not in note.split("<", 1)[1].split(">")[0]:
+                return "function", p
+            if m[1] == "xor" or re.fullmatch(r"0x[0-9a-f]+|\d+", m[3]):
+                return "constant", p
+            return "other", p
+    if len(pushed) >= n:  # 32-bit stdcall: argument n is the n-th push back from the call
+        p = pushed[n - 1]
+        arg = p[2][2].split(" ", 1)[1]
+        if "<" in (p[2][3] or ""):
+            return "function", p
+        if re.fullmatch(r"0x[0-9a-f]+|\d+", arg):
+            return "constant", p
+        return "other", p
+    if not pushed and regs:
+        return "other", None  # x64: never set here, so it is the function's own parameter
+    return None, None
+ALLOC_APIS = {"VirtualAlloc", "VirtualAllocEx", "VirtualProtect", "NtAllocateVirtualMemory", "NtProtectVirtualMemory",
+              "HeapCreate"}
+TIMER_APIS = {"CreateTimerQueueTimer", "RtlCreateTimer", "TpAllocTimer", "CreateThreadpoolTimer", "TpSetTimer"}
+PATCH_TARGETS = {"AmsiScanBuffer": "AMSI", "AmsiOpenSession": "AMSI", "AmsiInitialize": "AMSI",
+                 "EtwEventWrite": "ETW", "EtwEventWriteFull": "ETW", "NtTraceEvent": "ETW",
+                 "DbgUiRemoteBreakin": "debugger attach", "DbgBreakPoint": "debugger attach"}
+_QUOTED = re.compile(r'"([A-Za-z_][\w]{3,})"')
+
+
+def _names(insns) -> dict[str, tuple]:
+    """Each API a function calls or names in a string -> the first (ev, line, addr) showing it."""
+    out: dict[str, tuple] = {}
+    for r, line, m in insns:
+        for im in IMPORT_RE.finditer(line):
+            out.setdefault(_base(im[1] or im[2]), (r["ev_id"], line, m[1]))
+        for q in _QUOTED.findall(m[3] or ""):
+            out.setdefault(_base(q), (r["ev_id"], line, m[1]))
+    return out
+
+
+def _combos(insns) -> dict[str, tuple[str, list]]:
+    """Checks that need two or more names in one function (VX-API, Check Point anti-debug, unprotect.it)."""
+    names = _names(insns)
+    out = {}
+    patch = [n for n in names if n in PATCH_TARGETS]
+    writer = next((n for n in ("VirtualProtect", "NtProtectVirtualMemory", "WriteProcessMemory", "NtWriteVirtualMemory")
+                   if n in names), None)
+    if patch and writer:
+        n = patch[0]
+        out["patch"] = (f"names {n} at {names[n][2]} and calls {writer} at {names[writer][2]}",
+                        [names[n], names[writer]])
+    timer = next((n for n in TIMER_APIS if n in names), None)
+    if timer and "NtContinue" in names and ({"SystemFunction032", "VirtualProtect", "SystemFunction033"} & names.keys()):
+        third = next(n for n in ("SystemFunction032", "SystemFunction033", "VirtualProtect") if n in names)
+        out["sleep_obf"] = (f"uses {timer} at {names[timer][2]}, NtContinue at {names['NtContinue'][2]} and {third} "
+                            f"at {names[third][2]}", [names[timer], names["NtContinue"], names[third]])
+    if "GetThreadContext" in names and not {"SetThreadContext", "NtSetContextThread"} & names.keys() and any(re.search(r"\b0x10001[0f]\b", m[2]) for _, _, m in insns):
+        flag = next((r["ev_id"], line, m[1]) for r, line, m in insns if re.search(r"\b0x10001[0f]\b", m[2]))
+        out["hwbp"] = (f"sets the CONTEXT_DEBUG_REGISTERS flags at {flag[2]} and calls GetThreadContext at "
+                       f"{names['GetThreadContext'][2]}", [flag, names["GetThreadContext"]])
+    if "CsrGetProcessId" in names:
+        out["debugger"] = (f"calls CsrGetProcessId at {names['CsrGetProcessId'][2]}", [names["CsrGetProcessId"]])
+    return out
 
 
 def checks(recs: list[dict], windows: bool = True) -> list[tuple[str, str, list[tuple[str, str, str]]]]:
@@ -185,6 +339,7 @@ def checks(recs: list[dict], windows: bool = True) -> list[tuple[str, str, list[
     found: dict[str, tuple[str, list]] = {}
     clocks: list[tuple] = []
     locale_call = None
+    resolved = None  # an API with information classes named in a string, to be called through a pointer
     insns = list(lines_of(recs))
     for k, (r, line, m) in enumerate(insns):
         addr, insn, note = m[1], m[2], m[3] or ""
@@ -203,8 +358,36 @@ def checks(recs: list[dict], windows: bool = True) -> list[tuple[str, str, list[
                                       [cite, (p[0]["ev_id"], p[1], p[2][1])])
             elif name in LOCALE and locale_call is None:
                 locale_call = (sym, cite)
-            elif name in DEBUGGER and "debugger" not in found:
+            if name in CALLBACK_ARG and op == "call" and "callback_exec" not in found:
+                how, p = _callback_source(insns, k, CALLBACK_ARG[name])
+                if how == "other":
+                    src = f"set at {p[2][1]} from a value, not a function's address" if p else \
+                        "never set in this function, so it is a pointer the function was given"
+                    found["callback_exec"] = (f"calls {sym} at {addr} with its callback (argument "
+                                              f"{CALLBACK_ARG[name]}) {src}",
+                                              [cite] + ([(p[0]["ev_id"], p[1], p[2][1])] if p else []))
+            if name in DEBUG_CLASSES and "debugger" not in found:
+                p, v = _class_before(insns, k)
+                if v is None and "debugger_maybe" not in found:
+                    found["debugger_maybe"] = (f"calls {sym} at {addr}; the information class it asks for is not "
+                                               "shown", [cite])
+                elif v in DEBUG_CLASSES[name]:
+                    found["debugger"] = (f"calls {sym} at {addr} with information class {v} "
+                                         f"({DEBUG_CLASSES[name][v]}) set at {p[2][1]}",
+                                         [cite, (p[0]["ev_id"], p[1], p[2][1])])
+            elif name in DEBUGGER and name not in DEBUG_CLASSES and "debugger" not in found:
                 found["debugger"] = (f"calls {sym} at {addr}", [cite])
+        for q in _QUOTED.findall(note):
+            if q in DEBUG_CLASSES:
+                resolved = (q, cite)
+        if op == "call" and not IMPORT_RE.search(line) and resolved and "debugger" not in found \
+                and re.match(r"call (?:r\w+|e[a-d]x|e[sd]i|qword ptr \[|dword ptr \[)", insn):
+            p, v = _class_before(insns, k)
+            if v in DEBUG_CLASSES[resolved[0]]:
+                found["debugger"] = (f"calls through a register at {addr} after naming {resolved[0]} at "
+                                     f"{resolved[1][2]}, with information class {v} "
+                                     f"({DEBUG_CLASSES[resolved[0]][v]}) set at {p[2][1]}",
+                                     [cite, resolved[1], (p[0]["ev_id"], p[1], p[2][1])])
         if op in ("rdtsc", "rdtscp"):
             clocks.append((f"reads the timestamp counter with {op} at {addr}", cite))
         if op == "cpuid" and "vm" not in found:
@@ -223,6 +406,30 @@ def checks(recs: list[dict], windows: bool = True) -> list[tuple[str, str, list[
             found["vm"] = (f"talks to the VMware backdoor port with in at {addr}", [cite])
         if re.search(r"\bint 0x2d\b", insn) and "debugger" not in found:
             found["debugger"] = (f"executes int 0x2d at {addr}, which a debugger swallows", [cite])
+        if "0x7ffe02d4" in insn and "kuser_debug" not in found:
+            found["kuser_debug"] = (f"reads KdDebuggerEnabled in KUSER_SHARED_DATA (0x7ffe02d4) at {addr}", [cite])
+        if "0x7ffe0320" in insn:
+            clocks.append((f"reads the tick count in KUSER_SHARED_DATA (0x7ffe0320) at {addr}", cite))
+        if op == "int1" and "debugger" not in found:
+            found["debugger"] = (f"executes int1 (ICEBP) at {addr}, which a debugger swallows", [cite])
+        if op in ("pushfd", "pushfq", "pushf") and "trapflag" not in found:
+            nxt = next((p for p in insns[k + 1:k + 4] if re.match(r"or (?:dword|qword|word) ptr \[[er]sp\], 0x100$",
+                                                                    p[2][2])), None)
+            if nxt:
+                found["trapflag"] = (f"pushes the flags at {addr} and sets the trap flag (0x100) at {nxt[2][1]}",
+                                     [cite, (nxt[0]["ev_id"], nxt[1], nxt[2][1])])
+        if windows and op == "mov" and re.match(r"mov r10, rcx$", insn) and "syscall" not in found:
+            sc = next((j for j in range(k + 1, min(k + 4, len(insns))) if insns[j][2][2] == "syscall"), None)
+            num = next((p for p in insns[k + 1:k + 3] if re.match(r"mov eax, (0x[0-9a-f]+|\d+)$", p[2][2])), None)
+            if sc is not None:
+                q = insns[sc]
+                found["syscall"] = (f"moves rcx to r10 at {addr}" + (f", sets eax at {num[2][1]}" if num else "")
+                                    + f" and executes syscall at {q[2][1]}",
+                                    [cite] + ([(num[0]["ev_id"], num[1], num[2][1])] if num else [])
+                                    + [(q[0]["ev_id"], q[1], q[2][1])])
+        if re.search(r"\b0xb8d18b4c\b", insn) and "syscall_scan" not in found:
+            found["syscall_scan"] = (f"compares with 0xb8d18b4c at {addr}, the bytes 4c 8b d1 b8 (mov r10, rcx; "
+                                     "mov eax, ...) that begin each system-call stub in ntdll", [cite])
         if windows:
             peb = _peb_read(insns, k)
             if peb and peb[0] not in found:
@@ -236,13 +443,18 @@ def checks(recs: list[dict], windows: bool = True) -> list[tuple[str, str, list[
                 if int(v, 16) in CIS_LANGS:
                     found["cis"] = (f"compares with 0x{v} ({CIS_LANGS[int(v, 16)]}) at {addr} after "
                                     f"{locale_call[0]} at {locale_call[1][2]}", [cite, locale_call[1]])
+    combo = _combos(insns)
+    for cat, val in combo.items():
+        found.setdefault(cat, val)
+    if "sleep_obf" in found:  # the Ekko timers' callbacks are NtContinue, not a buffer to run
+        found.pop("callback_exec", None)
     if len(clocks) >= CLOCK_MIN:
         api = not any("timestamp counter" in c[0] for c in clocks[:2])
         found["timing_api" if api else "timing"] = (f"{clocks[0][0]} and {clocks[1][0]}", [clocks[0][1], clocks[1][1]])
     return [(cat, text, cites) for cat, (text, cites) in found.items()]
 
 
-CONFIDENCE = {"timing_api": "low", "peb": "low"}  # programs time themselves; rdtsc pairs and the rest are rarer in honest code
+CONFIDENCE = {"timing_api": "low", "peb": "low", "debugger_maybe": "low", "callback_exec": "low"}  # programs time themselves; rdtsc pairs and the rest are rarer in honest code
 
 
 HEADLINE = {
@@ -253,6 +465,18 @@ HEADLINE = {
     "vm": "a virtual-machine check",
     "vmstr": "a check for a VM, sandbox or analysis tool",
     "debugger": "a debugger check",
+    "kuser_debug": "a kernel-debugger check through the shared user data page",
+    "trapflag": "a debugger check: setting the trap flag raises an exception a debugger swallows",
+    "syscall": "a direct system call, made without ntdll so that user-mode API hooks do not see it",
+    "syscall_scan": "a search of ntdll for system-call stubs to read their numbers (the Hell's Gate method)",
+    "patch": "a patch of a security or debugging routine (AMSI, ETW or the debugger-attach routine) "
+             "so that it stops reporting",
+    "sleep_obf": "the Ekko sleep pattern: timer callbacks change its own memory's protection and contents "
+                 "while it waits, to hide from memory scanners",
+    "hwbp": "a debugger check: it reads the debug registers Dr0-Dr3 for hardware breakpoints",
+    "callback_exec": "possible execution of a code buffer through an API that takes a callback: the "
+                     "callback is a pointer from elsewhere, not one of the program's functions",
+    "debugger_maybe": "a debugger check, or an ordinary process query: which, depends on the information class",
     "peb": "a read of the PEB, whose purpose the following instructions do not show",
     "peb_debug": "a debugger check through the PEB",
     "peb_ldr": "a walk of the module list, the usual first step of finding a DLL's exports without "

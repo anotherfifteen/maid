@@ -1,0 +1,73 @@
+{
+ "_about": "Ground truth from VX-API's README sections (MIT, smelly_vx). anti_debug: functions that check for a debugger. categories: anti.py category -> functions that implement it.",
+ "anti_debug": [
+  "AdfCloseHandleOnInvalidAddress",
+  "AdfIsCreateProcessDebugEventCodeSet",
+  "AdfOpenProcessOnCsrss",
+  "CheckRemoteDebuggerPresent2",
+  "IsDebuggerPresentEx",
+  "IsIntelHardwareBreakpointPresent"
+ ],
+ "categories": {
+  "callback_exec": [
+   "MpfSceViaImmEnumInputContext",
+   "MpfSceViaCertFindChainInStore",
+   "MpfSceViaEnumPropsExW",
+   "MpfSceViaCreateThreadpoolWait",
+   "MpfSceViaCryptEnumOIDInfo",
+   "MpfSceViaDSA_EnumCallback",
+   "MpfSceViaCreateTimerQueueTimer",
+   "MpfSceViaEvtSubscribe",
+   "MpfSceViaFlsAlloc",
+   "MpfSceViaInitOnceExecuteOnce",
+   "MpfSceViaEnumChildWindows",
+   "MpfSceViaCDefFolderMenu_Create2",
+   "MpfSceViaCertEnumSystemStore",
+   "MpfSceViaCertEnumSystemStoreLocation",
+   "MpfSceViaEnumDateFormatsW",
+   "MpfSceViaEnumDesktopWindows",
+   "MpfSceViaEnumDesktopsW",
+   "MpfSceViaEnumDirTreeW",
+   "MpfSceViaEnumDisplayMonitors",
+   "MpfSceViaEnumFontFamiliesExW",
+   "MpfSceViaEnumFontsW",
+   "MpfSceViaEnumLanguageGroupLocalesW",
+   "MpfSceViaEnumObjects",
+   "MpfSceViaEnumResourceTypesExW",
+   "MpfSceViaEnumSystemCodePagesW",
+   "MpfSceViaEnumSystemGeoID",
+   "MpfSceViaEnumSystemLanguageGroupsW",
+   "MpfSceViaEnumSystemLocalesEx",
+   "MpfSceViaEnumThreadWindows",
+   "MpfSceViaEnumTimeFormatsEx",
+   "MpfSceViaEnumUILanguagesW",
+   "MpfSceViaEnumWindowStationsW",
+   "MpfSceViaEnumWindows",
+   "MpfSceViaEnumerateLoadedModules64",
+   "MpfSceViaK32EnumPageFilesW",
+   "MpfSceViaEnumPwrSchemes",
+   "MpfSceViaMessageBoxIndirectW",
+   "MpfSceViaChooseColorW",
+   "MpfSceViaClusWorkerCreate",
+   "MpfSceViaSymEnumProcesses",
+   "MpfSceViaImageGetDigestStream",
+   "MpfSceViaVerifierEnumerateResource",
+   "MpfSceViaSymEnumSourceFiles"
+  ],
+  "sleep_obf": [
+   "SleepObfuscationViaVirtualProtect"
+  ],
+  "patch": [
+   "AmsiBypassViaPatternScan"
+  ],
+  "hwbp": [
+   "IsIntelHardwareBreakpointPresent"
+  ],
+  "peb_os": [
+   "GetOsBuildNumberFromPeb",
+   "GetOsMajorVersionFromPeb",
+   "GetOsMinorVersionFromPeb",
+   "GetOsPlatformIdFromPeb"
+  ]
+ }
+}

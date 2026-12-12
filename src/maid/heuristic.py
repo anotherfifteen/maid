@@ -252,7 +252,8 @@ class HeuristicModel:
                 if m := re.match(r"source (\w+) (.+?) at (.+?) \((\d+) bytes\): ([\w-]+)(?: key ([0-9a-f]+) \((\d+) bytes\))? "
                                  r"gives a (\S+) file of (\d+) bytes, sha256 ([0-9a-f]{64})$", line):
                     key = f" with the {m[7]}-byte key {m[6]}" if m[6] else ""
-                    how = {"xor": "XOR", "xor-rolling": "rolling XOR", "base64": "base64", "zlib": "zlib"}.get(m[5], m[5])
+                    how = {"xor": "XOR", "xor-rolling": "rolling XOR", "base64": "base64", "zlib": "zlib",
+                           "lznt1": "LZNT1 compression", "xpress": "Xpress compression"}.get(m[5], m[5])
                     out.append(_claim(f"The {m[2]} at {m[3]} is an encoded {m[8]} file: undoing {how}{key} gives "
                                       f"{m[9]} bytes with sha256 {m[10]}.", "data", cite, "high"))
                 elif m := re.match(r"payload ([0-9a-f]{12}): (\S+ \S+) \((\w+)\), entry (0x[0-9a-f]+)", line):
@@ -262,6 +263,18 @@ class HeuristicModel:
                     names = m[3].split(", ")
                     out.append(_claim(f"The decoded payload {m[1]} imports {m[2]} functions, among them "
                                       f"{', '.join(_fmt_name(n) for n in names[:6])}.", "data", cite, "high"))
+                elif m := re.match(r"bundle (PyInstaller|Node SEA|\w+ script): (.+)$", line):
+                    fact = m[2]
+                    if fact.startswith(("PyInstaller archive cookie", "Node.js single-executable fuse at")) \
+                            or " decodes to " in fact:
+                        what = {"PyInstaller": "a PyInstaller bundle: a stock Python interpreter plus the program's "
+                                               "Python code, so its behaviour is in that code more than in the "
+                                               "machine code",
+                                "Node SEA": "a Node.js single executable: the behaviour is in its bundled JavaScript"
+                                }.get(m[1], f"carrying an encoded {m[1]}")
+                        out.append(_claim(f"The file is {what} ({fact}).", "data", cite, "high"))
+                    elif fact.startswith(("script ", "JavaScript text")) or "entry-point scripts" in fact:
+                        out.append(_claim(f"{m[1]} bundle: {fact}.", "data", cite, "high"))
                 elif m := re.match(r'payload ([0-9a-f]{12}) string at (\+0x[0-9a-f]+): "(.*)"$', line):
                     if injection(m[3]):
                         continue
