@@ -1775,3 +1775,37 @@ confined side holds no key and no route out. Fail closed, explicit opt-out. Chec
 test (home secret invisible, no network, no tty, unshare refused, writes only to the output
 folder), relay test (supervisor's key replaces the child's), a confined `maid run` and `maid mcp`
 end to end, full suite. Not yet run on macOS: the sandbox-exec profile is untested there.
+
+## Forged evidence, rechecked on current main (2026-12-12)
+
+An outside review asked whether S1 (a symbol name forging evidence lines) still works. It does not:
+the reproduction and its ELF, COFF and Mach-O tests pass under gcc and clang. Hostile binaries
+(newlines, CR, VT, NEL, U+2028 and address-shaped text in ELF and PE symbols, exports, imports, DLL
+and section names, PE resource names; names holding maid's own forms; strings shaped like call lines)
+found four other routes, all now closed with tests in tests/test_forged_names.py:
+
+1. **Strings as calls.** Code that loads a string prints it on the loading line
+   (`lea rdi, [0x2008]  ; "call 0x1030  ; <CreateRemoteThread@plt>"`), and rule 6 counted any line
+   containing the word `call` and the name; strings.find prints `0x2008: <text>`, which looks exactly
+   like a disassembly line. Rule 6 now reads `validator.structural(line)`: quoted literals,
+   strings.find text and data.read's hex and ASCII columns removed. A call claim that cites no code
+   needs the name in that part of some cited line. Not changed: strings.find still prints strings
+   unquoted, so a model or judge reading the record can still be misled by its look; quoting it would
+   change evidence IDs and the replay banks, so it waits for the next recording refresh.
+2. **Import form inside a longer name.** S1's `sym:` mark required a word boundary after `@plt`, so
+   `x.CreateRemoteThread@pltx` stayed unmarked and its substring `CreateRemoteThread@plt` satisfied
+   both the name and the call checks. The mark now ignores what follows, and the validator matches an
+   import form only as a whole name.
+3. **PE resource names** were printed raw by file.layout (a newline added a line). They now go through
+   `safe_name`.
+4. **Line breaks in claims.** A claim becomes a note.write record that later tasks cite, and a claim
+   with a newline could add an address-and-instruction line to it. Claim text must be one line.
+   kb.match puts learned labels (taken from an earlier sample's claims) and analyst notes on one line
+   with `names.one_line`.
+
+Measured: re-validating the 708 graded claims of the nine replay banks (hb9, hb4, five combo banks)
+gives the same 606 accepted before and after, claim by claim. Unchanged by design: a function the
+file names `system` or `CreateRemoteThread` is called by that name, and the specialist domains
+group it with the API (a static build's real libc `system` looks the same); names are the sample's
+claims about itself. Not tested here: Ghidra pseudo-C import (Ghidra not installed in CI; the export
+is the analyst's own file), the GUI (on feat/gui, renders with textContent under a strict CSP).

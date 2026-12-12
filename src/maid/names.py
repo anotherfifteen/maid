@@ -78,7 +78,9 @@ MAX_NAME = 200
 _LINE_BREAKS = {"\x85", " ", " "}  # str.splitlines() breaks on these too
 _DELIMS = {"<": "\\x3c", ">": "\\x3e", '"': "\\x22", "`": "\\x60", ";": "\\x3b"}
 # Forms only maid itself produces: an import stub or slot, a placeholder name, a reloc note.
-_MAID_FORM = re.compile(r"@(?:plt|iat|got|stub|reloc)\b|\b(?:sub|data|loc)_[0-9a-fA-F]+\b|^sig:|^sym:")
+# The suffix is matched with no boundary after it: `x.CreateRemoteThread@pltx` holds the bare form
+# `CreateRemoteThread@plt` as a substring, and a substring is what a quote or a name check matches.
+_MAID_FORM = re.compile(r"(?i)@(?:plt|iat|got|stub|reloc)|\b(?:sub|data|loc)_[0-9a-fA-F]+\b|^sig:|^sym:")
 
 
 def _esc(ch: str) -> str:
@@ -108,8 +110,16 @@ def safe_name(name: str | bytes | None, *, symbol: bool = False) -> str:
     if len(s) > MAX_NAME:
         s = s[:MAX_NAME - 3] + "..."
     if symbol and _MAID_FORM.search(s):
-        s = "sym:" + re.sub(r"@(?=(?:plt|iat|got|stub|reloc)\b)", r"\\x40", s)
+        s = "sym:" + re.sub(r"(?i)@(?=(?:plt|iat|got|stub|reloc))", r"\\x40", s)
     return s
+
+
+def one_line(text: object, limit: int = 400) -> str:
+    """Text maid did not write (a knowledge-base label, an analyst's note, a decoded name) made safe to
+    put on one line of evidence: control characters and line separators escaped, length capped.
+    Unlike safe_name it keeps `< > " ;`, which C++ names and prose use."""
+    s = "".join(_esc(c) if (ord(c) < 0x20 or 0x7F <= ord(c) < 0xA0 or c in _LINE_BREAKS) else c for c in str(text))
+    return s if len(s) <= limit else s[:limit - 3] + "..."
 
 
 def safe_text(text: str) -> str:
