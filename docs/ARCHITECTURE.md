@@ -604,7 +604,8 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | replaymodel.py | a model that answers from a `--record-dir` recording, so a recorded run replays through the pipeline with no server |
 | values.py | `values.view`: what symbolic execution computes in a function (call arguments and their origin, stack buffers written, return values), as evidence for the writer |
 | limits.py | the sizes that fit a small model, as run settings: evidence characters a prompt, model claims a task, instructions a part, evidence characters a judge call (`--limits`, stored in the board's meta table) |
-| apihash.py | precomputed API-name hashes (ror13, djb2, sdbm, FNV-1a, CRC-32, Murmur2): a matching constant is annotated with the API |
+| apihash.py | precomputed API-name hashes (ror13, djb2, sdbm, FNV-1a, CRC-32, Murmur2, Murmur3, Jenkins, SuperFastHash, rotr7, ror13 with NUL): a matching constant is annotated with the API; an extended table over 27 DLLs' exports (data/winapi.json, from Wine) and Metasploit's module+function form counts only when two constants of one range agree on the algorithm |
+| hashfn.py | the computed API-hash check behind `hash.identify` (emulation on only): runs a function on probe names to name its algorithm, then over the export list to resolve its callers' constants |
 | stackstr.py | stack strings: text built by immediate stores into the stack frame, shown in the disassembly |
 | pin.py | model pinning: server build, sampling, GGUF sha256 and quantisation per model |
 | kb.py | the local knowledge base: two-view MinHash fingerprints, banded lookup, abstention |

@@ -7,6 +7,14 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- A read of the PEB was always headlined "a debugger check through the PEB". anti.py now follows the
+  read to the field it touches: only BeingDebugged and NtGlobalFlag say debugger; the loader's
+  module list (hand-made import resolution), the OS version, the process parameters, the heap and the
+  image base each get their own headline, and a bare PEB load is neutral and low confidence. On an
+  11-function labeled bank the old rule was wrong on 8; the new one is right on all 11.
+
 ### Added
 
 - Memory-safe switch, on by default (`maid --memory-safe on|off|off-flagged`, `$MAID_MEMORY_SAFE`, MCP
@@ -16,6 +24,15 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   instruction it does not model, and Capstone, LIEF, rizin and angr in the new `maid xcheck`. Every
   run with it off prints a warning and the report says so; flagged samples stay memory safe unless
   `off-flagged`. `maid doctor` lists the backends. No default path changed (docs/DECISIONS.md).
+- API hashing (ideas from smelly_vx's VX-API): Jenkins one-at-a-time, rotr7, SuperFastHash, Murmur3 and
+  ror13-with-NUL; an extended table over every export of 27 common DLLs (names from Wine's .spec
+  files) and Metasploit's block_api form, used only when two constants of one disassembly range agree
+  on the algorithm (0 hits, core or extended, in 29,622 functions of 11 benign PE and ELF files).
+- `hash.identify` (emulation on only): runs a function on four probe API names in the confined
+  interpreter, names its algorithm when all four agree, and resolves its callers' constants by running
+  it over the export list; a rule claim states the computed algorithm.
+- Strings naming system-DLL exports used for proxy execution (url.dll FileProtocolHandler, zipfldr
+  RouteTheCall, advpack LaunchINFSection, comsvcs MiniDump and others) give a cited hypothesis.
 
 - Run-and-trace checks for trusted software (docs/TRACE.md). Every analysis has a risky-or-unknown
   switch, on by default (nothing runs). `--no-risky` (MCP `"risky": false`) runs a program the user
