@@ -48,6 +48,35 @@ CAPABILITIES: dict[str, tuple[str, ...]] = {
 
 _INDEX = {name.lower(): cap for cap, names in CAPABILITIES.items() for name in names}
 
+# Exports of Windows' own DLLs that start a program or touch files on a caller's behalf, so a program can
+# act through rundll32 or a resolved pointer with no CreateProcess or CopyFile import (VX-API "Process
+# Creation" and "Proxied Functions", smelly_vx; LOLBAS). Matched in strings, as a whole word.
+PROXY_EXPORTS: dict[str, tuple[str, str]] = {
+    "FileProtocolHandler": ("url.dll", "hands a path or URL to its registered handler, which can start a program"),
+    "OpenURL": ("url.dll, ieframe.dll or shdocvw.dll", "hands a URL or path to its handler, which can start a program"),
+    "RouteTheCall": ("zipfldr.dll", "starts the program it is given"),
+    "ShellExec_RunDLL": ("shell32.dll", "starts the program it is given, as the shell would"),
+    "ShellExec_RunDLLA": ("shell32.dll", "starts the program it is given, as the shell would"),
+    "ShellExec_RunDLLW": ("shell32.dll", "starts the program it is given, as the shell would"),
+    "LaunchApplication": ("pcwutl.dll", "starts the program it is given"),
+    "LaunchINFSection": ("advpack.dll", "carries out the commands in an INF file's section"),
+    "LaunchINFSectionEx": ("advpack.dll", "carries out the commands in an INF file's section"),
+    "RegisterOCX": ("advpack.dll", "loads and registers a DLL, or starts a program"),
+    "InstallHinfSection": ("setupapi.dll", "carries out the commands in an INF file's section"),
+    "SetupCopyFile": ("setupapi.dll", "duplicates a file at a new path"),
+    "DelNodeRunDLL32": ("advpack.dll", "deletes a directory and everything in it"),
+    "OpenURLA": ("url.dll", "hands a URL or path to its handler, which can start a program"),
+    "MiniDump": ("comsvcs.dll", "saves a memory image of another process (LOLBAS lists it for dumping lsass)"),
+}
+_PROXY_RE = re.compile(r"(?<![\w])(" + "|".join(sorted(map(re.escape, PROXY_EXPORTS), key=len, reverse=True))
+                       + r")(?![\w])")
+
+
+def proxy_export(text: str) -> str | None:
+    """The proxy-execution export a string names as a whole word (case as Windows exports spell it)."""
+    m = _PROXY_RE.search(text)
+    return m[1] if m else None
+
 
 def normalize(name: str) -> str:
     """socket@GLIBC_2.2.5 -> socket, _CreateProcessW@40 -> CreateProcess, __imp_X -> X."""

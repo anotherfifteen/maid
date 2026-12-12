@@ -11,6 +11,8 @@ think"), then lets the model add tool calls and write claims ("the model routes 
 
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass
 from typing import Callable
 
@@ -83,6 +85,25 @@ def _emulate(tools: Tools, t: dict, before: list[str]) -> list[str]:
         return []
 
 
+_HASH_STEP = re.compile(r": (?:ror|rol|imul|shl|shr) ", re.M)
+_BYTE_READ = re.compile(r": movs?x?z?x? \w+, (?:byte|word) ptr \[", re.M)
+
+
+def _hash_check(tools: Tools, t: dict, before: list[str]) -> list[str]:
+    """When the user turned emulation on and the function looks like a name hash (a loop that reads
+    bytes and rotates, multiplies or shifts): run it on probe names (hash.identify)."""
+    if not tools.emulate or t.get("hi", 0) - t.get("lo", 0) > 0x400:
+        return []
+    text = "\n".join(r["text"] for r in (tools.store.get(e) for e in before) if r and r["tool"] == "disasm.range")
+    if not (_HASH_STEP.search(text) and _BYTE_READ.search(text) and re.search(r": j\w+ (?:short )?0x", text)):
+        return []
+    try:
+        rec = tools.hash_identify(t["lo"])
+    except ToolError:
+        return []
+    return [rec] if tools.store.get(rec)["result"].get("probes") else []
+
+
 def _func_gather(tools: Tools, t: dict) -> list[str]:
     read = [c for c in t["payload"].get("chunks") or [] if c not in (t["payload"].get("missing") or [])]
     if read:  # read in parts (chunks.py): the parts' notes, not the whole listing
@@ -91,7 +112,8 @@ def _func_gather(tools: Tools, t: dict) -> list[str]:
     ev = tools.disasm_range(t["lo"], t["hi"])
     # the pseudo-C, when imported, comes first: the prompt shows records in this order (agent.PIN_TOOLS)
     return (_decompiled(tools, t) + ev + _values(tools, t) + _traced(tools, t) + [tools.xrefs_to(t["lo"])] + _sigs(tools, t)
-            + _kb(tools, t) + _keys(tools, t) + _cfg(tools, t) + _emulate(tools, t, ev))
+            + _kb(tools, t) + _keys(tools, t) + _cfg(tools, t) + _emulate(tools, t, ev)
+            + _hash_check(tools, t, ev))
 
 
 def _values(tools: Tools, t: dict) -> list[str]:
@@ -115,7 +137,7 @@ def _chunk_gather(tools: Tools, t: dict) -> list[str]:
     p = t["payload"]
     ev = tools.disasm_range(t["lo"], t["hi"], label=f"function sub_{int(p['func'], 16):x} part {p['part']}/{p['parts']}")
     first = [tools.xrefs_to(int(p["func"], 16))] if p.get("part") == 1 else []
-    return ev + first + _sigs(tools, t) + _keys(tools, t) + _emulate(tools, t, ev)
+    return ev + first + _sigs(tools, t) + _keys(tools, t) + _emulate(tools, t, ev) + _hash_check(tools, t, ev)
 
 
 def _flow(tools: Tools, t: dict) -> list[str]:
@@ -215,7 +237,7 @@ KINDS: dict[str, KindSpec] = {
                    "line: it already states each condition." + _parts(t)),
         _func_gather,
         ("disasm.range", "cfg.view", "xrefs.to", "data.read", "strings.find", "sig.match", "crypto.keys",
-         "crypto.try", "decode.emulate"),
+         "crypto.try", "decode.emulate", "hash.identify"),
     ),
     "chunk": KindSpec(
         lambda t: (f"Explain part {t['payload']['part']} of {t['payload']['parts']} of function sub_{int(t['payload']['func'], 16):x}, "

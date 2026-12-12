@@ -13,7 +13,7 @@ from typing import Any
 
 from . import anti, bottomup, runtime, specialists
 from .authority import injection
-from .capabilities import capability_of
+from .capabilities import PROXY_EXPORTS, capability_of, proxy_export
 
 LINE_RE = re.compile(r"^(0x[0-9a-f]+): (.*?)(?:  ; (.*))?$")
 NAME_RE = re.compile(r"<([^>]+)>")
@@ -359,6 +359,13 @@ class HeuristicModel:
                 if m and len(m[2]) >= 6:
                     out.append(_claim(f'The string "{m[2]}" is stored at {m[1]}.', "data",
                                       [_cite(r["ev_id"], line, m[1])]))
+                    px = proxy_export(m[2])
+                    if px:
+                        dll, does = PROXY_EXPORTS[px]
+                        out.insert(0, _claim(
+                            f'The string at {m[1]} names {px}, an export of {dll} that {does}: the program may act '
+                            "through that system DLL (by rundll32 or a resolved pointer) instead of calling the "
+                            "API itself.", "hypothesis", [_cite(r["ev_id"], line, m[1])], "medium"))
                     hit = injection(m[2])
                     if hit and '"' not in hit:
                         out.insert(0, _claim(
@@ -643,6 +650,16 @@ class HeuristicModel:
             out.append(_claim(f"{disp} {text}.", "hypothesis", [_cite(ev, q, a) for ev, q, a in cites], "low"))
         head = next(([_cite(d["ev_id"], d["text"].splitlines()[0])] for d in recs
                      if d["tool"] == "disasm.range" and HEADER_RE.match(d["text"])), [])  # names the function
+        for r in recs:  # a name hash maid ran on probe names and recognised (hash.identify)
+            if r["tool"] == "hash.identify" and r["result"].get("alg"):
+                lines = r["text"].splitlines()
+                verdict = next((ln for ln in lines if ln.startswith("every probe matches")), None)
+                probe = next((ln for ln in lines if ln.startswith('"')), None)
+                if verdict and probe:
+                    out.append(_claim(f"Run by maid's interpreter on four API names, {disp} returns "
+                                      f"{r['result']['alg']} of the name it is given: it is an API-name hash, the "
+                                      "kind a loader uses to find imports without naming them.", "data",
+                                      [_cite(r["ev_id"], probe), _cite(r["ev_id"], verdict)] + head, "high"))
         for r in recs:  # what the decode loop wrote, when the user let maid emulate it
             if r["tool"] != "decode.emulate":
                 continue
