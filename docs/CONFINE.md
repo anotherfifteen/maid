@@ -37,7 +37,9 @@ variables it needs (`XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`); bubblewrap r
 the confined process starts. If the scope fails, maid says systemd-run failed and runs nothing;
 `MAID_CONFINE_CGROUP=0` skips the scope.
 
-macOS layers (sandbox-exec): a deny-by-default profile: reads only from system, Python and the
+macOS layers (sandbox-exec), **untested**: the profile has not run on a Mac yet (CI and the
+escape tests are Linux only). If it is wrong, analyses on macOS fail to start (sandbox-exec
+reports the error); `--no-confine` runs them unconfined. The profile is deny-by-default: reads only from system, Python and the
 named folders; writes only to the output folders; no network but the supervisor's relay ports on
 localhost; no exec but Python itself. macOS has no namespaces: the supervisor's relay ports are TCP
 on localhost, reachable by other local processes of the same user (who can already read your keys).
