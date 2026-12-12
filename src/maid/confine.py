@@ -694,6 +694,11 @@ def launch(args, argv: list[str]) -> int:
                   "file view still apply", file=sys.stderr)
         b = bwrap_argv(tool, _python_paths() + ro, rw, _state_files(), run_dir, cwd, sfd, trace)
         code = procs.run_confined([*b, *child], env, cwd, sfd, stdin_ok, procs.cgroup_wrapper(procs_n * mem))
+        if code == procs.CGROUP_SETUP_FAILED:
+            print("maid: the confined analysis did not start: systemd-run (the memory-capped scope around it) or "
+                  "bubblewrap failed; the messages above say which. Nothing was analysed. MAID_CONFINE_CGROUP=0 "
+                  "skips the systemd scope (maid's own memory limit still applies).", file=sys.stderr)
+            return 4
         if code == procs.CONFINE_SETUP_FAILED:
             print("maid: the confined analysis could not start (bubblewrap refused: does this system allow "
                   "unprivileged user namespaces? Ubuntu 24.04+: an AppArmor profile for bwrap is needed). "

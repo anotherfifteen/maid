@@ -137,6 +137,16 @@ def run_trace(unshare: str, gdb: str, script: str, program: str, args: list[str]
 # (Linux) or sandbox-exec (macOS), optionally inside a systemd user scope with a hard memory cap.
 
 CONFINE_SETUP_FAILED = -1000
+CGROUP_SETUP_FAILED = -1001
+# what systemd-run needs to reach the user's systemd; given to it, never to the confined process
+SESSION_VARS = ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
+
+
+def _session_env() -> dict[str, str]:
+    import os
+    env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+    env.update({k: os.environ[k] for k in SESSION_VARS if os.environ.get(k)})
+    return env
 CONFINERS = frozenset({"bwrap", "sandbox-exec"})
 
 
@@ -151,8 +161,9 @@ def cgroup_wrapper(gib: float) -> list[str]:
         return []
     base = [sr, "--user", "--scope", "--quiet", "--collect"]
     try:
+        # the same environment the real run gives systemd-run (run_confined), not maid's whole one
         ok = subprocess.run([*base, "/bin/true"], stdin=subprocess.DEVNULL, capture_output=True,
-                            timeout=10).returncode == 0
+                            env=_session_env(), timeout=10).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         ok = False
     if not ok:
@@ -176,7 +187,8 @@ def _confined_limits() -> None:  # between fork and exec: no core dumps, bounded
 def run_confined(argv: list[str], env: dict[str, str], cwd: str, pass_fd: int | None, stdin_ok: bool,
                  wrapper: list[str] | None, quiet: bool = False) -> int:
     """Start a confiner (bwrap or sandbox-exec, absolute path) running this interpreter with maid, wait
-    for it, pass Ctrl-C on. Returns the exit code, or CONFINE_SETUP_FAILED if bwrap never started the
+    for it, pass Ctrl-C on. Returns the exit code, or CGROUP_SETUP_FAILED (systemd-run in front of it) /
+    CONFINE_SETUP_FAILED if bwrap never started the
     child (its JSON status pipe stayed empty)."""
     import json
     import os
@@ -192,10 +204,13 @@ def run_confined(argv: list[str], env: dict[str, str], cwd: str, pass_fd: int | 
         raise ValueError("not systemd-run")
     fds: list[int] = [pass_fd] if pass_fd is not None else []
     r = w = None
+    if wrapper:  # systemd-run needs the session bus; the confined process must not see it
+        env = {**env, **{k: v for k, v in _session_env().items() if k in SESSION_VARS}}
     if os.path.basename(tool) == "bwrap":
         r, w = os.pipe()
         fds.append(w)
-        argv = [tool, "--json-status-fd", str(w), *argv[1:]]
+        unset = [x for k in SESSION_VARS for x in ("--unsetenv", k)]
+        argv = [tool, "--json-status-fd", str(w), *unset, *argv[1:]]
     out = subprocess.DEVNULL if quiet else None
     p = subprocess.Popen([*(wrapper or []), *argv], env=env, cwd=cwd, pass_fds=fds, close_fds=True,
                          stdin=None if stdin_ok else subprocess.DEVNULL, stdout=out, stderr=out,
@@ -218,4 +233,6 @@ def run_confined(argv: list[str], env: dict[str, str], cwd: str, pass_fd: int | 
                         started = started or "child-pid" in json.loads(line)
                     except ValueError:
                         pass
-    return code if started else CONFINE_SETUP_FAILED
+    if started:
+        return code
+    return CGROUP_SETUP_FAILED if wrapper else CONFINE_SETUP_FAILED

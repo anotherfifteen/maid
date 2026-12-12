@@ -247,3 +247,76 @@ def test_memory_safe_off_with_confinement_end_to_end(tmp_path, monkeypatch, elf_
     con = sqlite3.connect(out / "maid.db")
     meta = dict(con.execute("select k, v from meta"))
     assert json.loads(meta["memory_safe"])["memory_safe"] == "off"
+
+
+FAKE_SYSTEMD_RUN = r'''#!/bin/sh
+# stands in for systemd-run --user: fails without the session bus, as the real one does
+[ -n "$XDG_RUNTIME_DIR" ] && [ -n "$DBUS_SESSION_BUS_ADDRESS" ] || { echo "Failed to connect to user scope bus" >&2; exit 1; }
+echo called >> "$XDG_RUNTIME_DIR/calls"
+while [ $# -gt 0 ]; do
+  case "$1" in -p) shift 2 ;; -*) shift ;; *) break ;; esac
+done
+exec "$@"
+'''
+
+PRINT_ENV = "import os, sys; print(','.join(k for k in ('XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS') if k in os.environ))"
+
+
+@pytest.mark.skipif(not LINUX_BWRAP, reason="needs Linux and bubblewrap")
+def test_systemd_user_session(tmp_path, monkeypatch, elf_pair):
+    """With a user systemd (simulated), the scope gets the session bus variables it needs, the
+    confined run does not see them, and a failing systemd-run is named as the cause."""
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    sr = bin_ / "systemd-run"
+    sr.write_text(FAKE_SYSTEMD_RUN)
+    sr.chmod(0o755)
+    rt = tmp_path / "rt"
+    rt.mkdir()
+    monkeypatch.setenv("PATH", f"{bin_}:{os.environ['PATH']}")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(rt))
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path={rt}/bus")
+    monkeypatch.delenv("MAID_CONFINE_CGROUP", raising=False)
+    from maid import procs
+    wrap = procs.cgroup_wrapper(1.0)
+    assert wrap and wrap[0] == str(sr)
+    # systemd-run gets the session variables; bwrap removes them before the confined process starts
+    seen = {}
+
+    class P:
+        def __init__(self, argv, env=None, **kw):
+            seen.update(argv=argv, env=env)
+            self.returncode = 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    real = procs.subprocess.Popen
+    procs.subprocess.Popen = P
+    try:
+        procs.run_confined([shutil.which("bwrap"), "--die-with-parent", sys.executable, "-s", "-c", "pass"],
+                           {"PATH": "/usr/bin"}, "/", None, False, wrap)
+    finally:
+        procs.subprocess.Popen = real
+    assert seen["env"]["XDG_RUNTIME_DIR"] == str(rt) and seen["env"]["DBUS_SESSION_BUS_ADDRESS"]
+    a = seen["argv"][len(wrap):]
+    assert a[0] == shutil.which("bwrap")
+    for k in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):
+        assert a[a.index(k) - 1] == "--unsetenv"
+    # a real confined run through the scope
+    full, _ = elf_pair
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("MAID_KB", str(tmp_path / "kb" / "kb.sqlite"))
+    p = subprocess.run([sys.executable, "-m", "maid", "run", full, "--out", str(tmp_path / "w" / "out")],
+                       capture_output=True, text=True, env=dict(os.environ), timeout=600, stdin=subprocess.DEVNULL)
+    assert p.returncode == 0, p.stderr[-1500:]
+    assert (rt / "calls").read_text().count("called") >= 2  # the probe and the run
+    # systemd-run that fails at run time (bus gone between probe and run) is named, nothing runs
+    sr.write_text(FAKE_SYSTEMD_RUN.replace('echo called >> "$XDG_RUNTIME_DIR/calls"',
+                                           '[ -f "$XDG_RUNTIME_DIR/calls" ] && { echo bus gone >&2; exit 1; }; '
+                                           'echo called >> "$XDG_RUNTIME_DIR/calls"'))
+    (rt / "calls").unlink()
+    p = subprocess.run([sys.executable, "-m", "maid", "run", full, "--out", str(tmp_path / "w" / "out2")],
+                       capture_output=True, text=True, env=dict(os.environ), timeout=600, stdin=subprocess.DEVNULL)
+    assert p.returncode == 4 and "systemd-run" in p.stderr, p.stderr[-1500:]
+    assert not (tmp_path / "w" / "out2" / "maid.db").exists()

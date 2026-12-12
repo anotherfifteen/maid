@@ -32,7 +32,10 @@ namespace flags on clone (clone3 gets ENOSYS so libc falls back to clone), perso
 calls an analysis never makes, and kills any other syscall ABI (x32, i386); no core dumps; at most
 4,096 open files; maid's own `--max-memory` data limit in each process; and where `systemd-run
 --user` works, a cgroup scope with a hard memory cap (`(procs+1) x --max-memory + 1 GiB`), no swap
-and at most 512 tasks, so a memory bomb cannot freeze the desktop.
+and at most 512 tasks, so a memory bomb cannot freeze the desktop. systemd-run gets the session bus
+variables it needs (`XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`); bubblewrap removes them before
+the confined process starts. If the scope fails, maid says systemd-run failed and runs nothing;
+`MAID_CONFINE_CGROUP=0` skips the scope.
 
 macOS layers (sandbox-exec): a deny-by-default profile: reads only from system, Python and the
 named folders; writes only to the output folders; no network but the supervisor's relay ports on
