@@ -17,8 +17,8 @@ KEY_ENV=${KEY_ENV:-ANTHROPIC_API_KEY}
 B=$REPO/bench/rebuild
 [ "${SPEND_OK:-}" = yes ] || { echo "arm A costs money: set SPEND_OK=yes to run it"; exit 1; }
 [ -n "${!KEY_ENV:-}" ] || { echo "no API key in \$$KEY_ENV"; exit 1; }
-P=${PROGS:-"dates huffman lru csvstat stackvm utf8 bigfact glob ledger maze roman bracket jo xxhsum cmark xq astyle"}
-for p in $P; do
+PROGS_LIST=${PROGS:-"dates huffman lru csvstat stackvm utf8 bigfact glob ledger maze roman bracket jo xxhsum cmark xq astyle"}
+for p in $PROGS_LIST; do
   [ -s "$O/A/$p/claims.jsonl" ] || [ ! -s "$O/ghidra/$p.json" ] && continue
   bud=$($PY "$B/h2h.py" budget --runs "$O/maid" --program "$p")
   [ "${bud:-0}" -gt 0 ] || continue
