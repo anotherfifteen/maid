@@ -41,7 +41,7 @@ big() { case $1 in cmark|xq|astyle|bracket|roman) echo 21600;; *) echo 7200;; es
 # 2
 HAVE_GH=0
 if [ -x "$GH/support/analyzeHeadless" ]; then
-  HAVE_GH=1; mkdir -p "$O/ghidra"
+  HAVE_GH=1; mkdir -p "$O/ghidra/proj"
   for p in $PROGS_LIST; do
     [ -s "$O/ghidra/$p.json" ] && continue
     MAXMEM=2G "$GH/support/analyzeHeadless" "$O/ghidra/proj" "rb_$p" -import "$B/build/$p.strip" -overwrite \
