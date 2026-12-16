@@ -1,6 +1,8 @@
 """Calibrated keep threshold: one score per claim, and a cut-off with a stated truth floor.
 
-The gate (validator, symbolic checks, judge, critic, blind role questions) gives each model claim a
+A measurement tool (`maid accuracy calibrate`, `replay --calibration`); runs no longer use it
+(docs/ABLATION.md). The gate (validator, symbolic checks, judge; once also the critic and blind
+role questions) gives each model claim a
 handful of signals. Each alone is a weak predictor of truth: the 4B judge strikes true claims about
 as often as false ones. This module combines them into one score (a small logistic model, pure
 Python) and picks the lowest score to keep at which the kept claims are at least `target` true
@@ -74,10 +76,10 @@ def signals(claim: dict, store: Any = None, judge: bool | None | str = "", check
     for ci in claim.get("cites") or []:
         rec = store.get(ci.get("ev")) if store is not None and isinstance(ci, dict) else None
         tools.append(rec["tool"] if rec else "?")
-    from .blindcheck import asserted_roles
+    from .purpose import said  # the roles the claim gives code (blind questions were removed: ABLATION.md)
     out = {"judge": "supported" if judge is True else "disputed" if judge is False else "",
            "check": check or "", "blind": blind or "", "cite_tools": tools,
-           "roles": asserted_roles(claim.get("claim", ""))}
+           "roles": sorted({r.id for r, _ in said(claim.get("claim", ""))})}
     if agreement is not None:
         out["agreement"] = float(agreement)
     return out

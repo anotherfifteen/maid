@@ -211,8 +211,8 @@ class Board:
 
     def release_blocked_deps(self) -> list[tuple[int, list[int]]]:
         """A Backlog task waiting on a Blocked dependency would wait forever (docs/REVIEW.md R1).
-        Drop those dependencies and record them in the payload as `missing`, so a module or a
-        specialist runs on the members that are Done and says which are not. A task whose every
+        Drop those dependencies and record them in the payload as `missing`, so a module
+        runs on the members that are Done and says which are not. A task whose every
         dependency is Blocked has nothing to work from and becomes Blocked itself; the loop repeats
         so the release carries up through modules of modules. Returns (task, missing deps)."""
         out = []

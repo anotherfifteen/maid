@@ -89,7 +89,7 @@ The exit status is 0 when the run is `complete`, 1 when it is `stalled` or
 | `--decompiled FILE` | a decompiler export used as extra evidence: function tasks read the function's pseudo-C first, next to its disassembly. Make one with `python3 integrations/ghidra/maid_decompile.py BINARY --out FILE` (needs Ghidra: set `GHIDRA_INSTALL_DIR`; exit 2 when Ghidra or Java is missing, 3 when Ghidra fails, and no file is written then), or from the Ghidra GUI with `maid_export_decompiled.py` |
 | `--lease S` | seconds before a silent worker's task is taken back (default 120) |
 | `--quiet` | only the final status lines |
-| `--agents multi\|single` | `multi` (default): role workers in parallel, an independent judge and the critic. `single`: one agent (role `solo`) does every task, with no judge and no critic, so review is code alone; the baseline `maid compare-agents` measures against. Takes no `--workers`, `--procs` or judge options. Also on `maid eval` |
+| `--agents single\|multi` | `single` (default): one agent (role `solo`) does every task; the validator, the computed checks and the judge review it. `multi`: role workers in parallel, with the same review; takes `--workers` and `--procs`. One agent kept more true claims in less time than the team ([ABLATION.md](ABLATION.md)). Also on `maid eval` |
 
 ### Model options
 
@@ -109,18 +109,13 @@ These apply to `run`, `eval` and `worker`.
 | `--synth-provider local\|anthropic\|openai` | provider of the big-model pass (`--synth-endpoint`) |
 | `--effort low\|medium\|high\|xhigh\|max` | hosted providers: how much the model thinks (default medium, or `$MAID_EFFORT`) |
 | `--synth-endpoint URL`, `--synth-model-name NAME` | the big-model pass: a larger model writes the final summary (the rollup) only, still bound by the validator. Off unless given; every run needs your confirmation (`maid grant big-model-pass`) |
-| `--critic off\|headline\|all` | the adversarial critic (default `headline`: identity claims, and behaviours in specialist, module and rollup tasks; `all`: every model behaviour and identity claim). Runs only when the judge does |
 | `--symbolic on\|off` | check the model's claims about constants, arithmetic, branches, pointers and loop direction by symbolic execution of the code, before the judge; refuted claims are struck with the counter-evidence, fully checked ones skip the judge (default `on`). See [SYMBOLIC.md](SYMBOLIC.md) |
-| `--blind on\|off` | ask each role claim's blind questions (does this code, or what it calls, print, use the network, encrypt, check for a debugger, compare strings, run a command?) and answer them from the binary alone, without the claim; a claim the answer contradicts is struck (default `on`). See [CALIBRATION.md](CALIBRATION.md) |
-| `--calibration FILE` | a calibration file from `maid accuracy calibrate`: keep only the model claims whose combined score passes the calibrated threshold, and say in the report what that promises. See [CALIBRATION.md](CALIBRATION.md) |
-| `--keep-mode claims\|functions`, `--keep-target T`, `--keep-confidence C` | what the threshold certifies (defaults: the file's). `claims`: kept claims are at least T true with probability C. `functions`: at least a share T of functions has no false claim kept (split conformal) |
 | `--model-seed N` | the author's sampling seed (default 1), recorded in the model pin; a second seed repeats a measurement against run-to-run variance |
 | `--reason-first` | the author writes its reasoning in plain text, then a second call turns it into the JSON step (one more call per step; see [CALIBRATION.md](CALIBRATION.md)) |
 | `--fallback-endpoint URL`, `--fallback-model-name NAME` | a server used while the main one is unavailable (for example a 4B on the CPU) |
 | `--record-dir DIR` | append every model request and reply to `DIR/<pid>.jsonl`; fine-tuning data ([FINETUNE.md](FINETUNE.md)). The files hold the sample's text |
 | `--replay-dir DIR` | answer every model request from the recording in `DIR` (made with `--record-dir`) instead of a server: a recorded run goes through today's validator, checks, review and report with no model. A request is matched by its messages, else by the same step of the same task; one the recording lacks counts as a bad reply (`replaymodel.py`) |
 | `--judge-abstain on\|off` | `on`: the judge answers supported, contradicted or not shown, and only a contradiction it can point to strikes a claim; "not shown" keeps it, marked unjudged. `off` (default): supported or not. The setting is recorded in the model pin. Default follows `$MAID_JUDGE_ABSTAIN` ([ACCURACY.md](ACCURACY.md), iteration 7) |
-| `--ledger-disputes on\|off` | `off`: a claim the judge disputed is struck in its own task but not written to the refuted ledger, so later tasks are not told it was refuted; computed refutations and the critic's still are. Default `on` ([REVIEW-3.md](REVIEW-3.md), P1) |
 | `--values on\|off` | `on`: each function task also gets a `values.view` record computed by symbolic execution: what each call receives and where the value comes from, which stack buffers are written, what the function returns (`values.py`). Default `off` until a graded run measures it |
 | `--limits small\|large` | The sizes that fit the model (`limits.py`). `small` (default) is what a 9B with 16K tokens of context holds: 16,000 characters of evidence a prompt, 4 model claims a task, long functions read in parts of 128 instructions, 16,000 characters of evidence a judge call. `large` is for a model served with 64K tokens of context or more: 96,000 characters, 8 claims, parts of 768 instructions, 96,000 characters. `large` is sized by arithmetic, not yet by a graded run. Stored on the board, so every worker uses the same values and `--resume` keeps them. `$MAID_LIMITS` sets the default |
 | `--prompt-chars N`, `--max-claims N`, `--part-insns N`, `--judge-chars N` | One limit each, over `--limits`. A part must fit the prompt whole: `--part-insns N` needs `--prompt-chars` of about 125 × N, and maid says so instead of showing part of a part. `--part-insns` cannot change on `--resume` (the parts are planned once). With limits other than the defaults, a run stops at the start when the model server states a context too small for them |
@@ -315,7 +310,6 @@ Keep samples outside the repository (`.gitignore` refuses `*.zip`, and `maid-ben
 
 ```
 maid judgebench out/maid.db --model openai --endpoint http://127.0.0.1:8081/v1 [--judge-endpoint URL] [--limit 200] [--seed 1] [--json FILE]
-                [--critic-bench [--binary FILE]]
 ```
 
 Measures the judge. From a finished run's accepted claims it makes false copies with one fact
@@ -325,12 +319,6 @@ about each, true and false. It prints the catch rate per kind of change and how 
 the judge disputed. The validator cannot see these errors, so this is the number that says
 whether the model half of verification works. Nothing leaves the machine unless an endpoint is
 remote, which needs a grant as usual.
-
-`--critic-bench` also runs the adversarial critic on the same cases, as a run would: the author
-model names an alternative reading and a read-only check, and the judge model picks the claim,
-the alternative or neither. It reports, for planted and for true claims, how many the critic
-refuted, downgraded to a hypothesis or kept. Give `--binary` (the file the run analysed) so the
-check can run; without it the judge decides on the cited lines alone.
 
 ## maid gatebench
 
@@ -364,13 +352,14 @@ maid accuracy calibrate REPLAYED.jsonl ... --out calibration.json [--keep-mode c
 The number that says whether the report can be believed: of the claims it keeps, how many are
 true. `sheet` draws accepted model claims (kept and struck) as JSON lines to grade by hand, and
 fills in verdicts a `--known` bank already has. `score` prints the truth rate of all sampled
-claims, of the kept ones, and how many false and true claims the judge and critic struck;
+claims, of the kept ones, and how many false and true claims the judge disputed;
 `--log` appends a row to the results log. `replay` runs today's validator, and with a model
 today's judge, on a graded bank against its run's evidence, so a change to the gate is measured
 without a new run; it takes the model options, `--judge-votes` included. With `--binary`, the symbolic
-checks and the blind role questions run too (`--symbolic off`, `--blind off` to leave them out), so
+checks run too (`--symbolic off` to leave them out), so
 their effect is measured the same way; every row the gate scores gets `signals`, and with
-`--calibration` a `score` and the calibrated decision. See [ACCURACY.md](ACCURACY.md).
+`--calibration` (a file from `calibrate`, a measurement tool: runs no longer use it) a `score`
+and the calibrated decision. See [ACCURACY.md](ACCURACY.md).
 
 `calibrate` fits the combined claim score on replayed banks and computes its keep threshold:
 functions are split into fit, calibration and test shares (`--split`, default 40,30,30), repeated
@@ -424,10 +413,10 @@ maid compare-agents STRIPPED TRUTH [--out maid-agents] [--known BANK.jsonl ...] 
 maid compare-agents STRIPPED TRUTH --out maid-agents --table
 ```
 
-Dissects STRIPPED twice with the same model, as one agent (`--agents single`) and as the
-multi-agent default, into `OUT/single` and `OUT/multi`, and writes `OUT/agents.md` and
+Dissects STRIPPED twice with the same model, as one agent (`--agents single`, the default) and as
+the team of roles (`--agents multi`), into `OUT/single` and `OUT/multi`, and writes `OUT/agents.md` and
 `OUT/agents.json`: wall time; model calls, tokens and seconds per purpose (author, summary,
-judge, critic), as the server reports them in `usage`; claims accepted, kept and struck; the four
+judge), as the server reports them in `usage`; claims accepted, kept and struck; the four
 statuses; and the structural scores of `maid eval` against TRUTH. Each run also gets a claim sheet
 (`claims.jsonl`, as `maid accuracy sheet`, verdicts from `--known` banks filled in). Grade the
 sheets, then `--table` rebuilds the table from the existing runs without running again, adding
@@ -497,7 +486,7 @@ model, not MCP, not a run on its own, so a sample cannot plant entries for the n
 
 ## maid feedback
 
-Your verdicts on a run's claims, fed back into the report, the ledger, the knowledge base and the
+Your verdicts on a run's claims, fed back into the report, the knowledge base and the
 accuracy grades:
 
 ```bash
@@ -517,7 +506,7 @@ maid report --db maid-out/maid.db                             # the report with 
 terminal (the user-only action `analyst-verdict`; `maid grant analyst-verdict` allows one batch
 without a terminal). Over MCP, `maid_propose_verdict` only queues a verdict as pending: the
 client is a model that may have read the sample. A wrong claim moves to the report's struck
-claims and the ledger's refuted ones; a right one that the judge struck comes back; `--correct`
+claims; a right one that the judge disputed comes back; `--correct`
 becomes a claim of its own, citing an `analyst.verdict` record with what you wrote; `--name`
 gives the function its real name. With the analysed file at hand (`--binary`, or the path the
 run recorded if the file there is unchanged), verdicts on functions also go to the knowledge

@@ -57,7 +57,7 @@ USER_ONLY: dict[str, str] = {
     "trust-target": "mark one program you know (this exact file, by its sha256) as trusted software, so that "
                     "maid may run it, confined, to check claims (`maid run --no-risky`); kept until you remove it",
     "analyst-verdict": "record your verdicts on claims (right, wrong, a correction): they change the report, "
-                       "the ledger, the accuracy grades and what the knowledge base tells later runs",
+                       "the accuracy grades and what the knowledge base tells later runs",
 }
 
 GRANT_TTL = 15 * 60  # seconds a grant stays valid

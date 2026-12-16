@@ -50,7 +50,7 @@ def test_many_workers_on_one_board(elf_pair, tmp_path):
 
 def test_worker_processes_and_threads_share_the_board(elf_pair, tmp_path):
     out = tmp_path / "o"
-    assert cli(["run", elf_pair[1], "--out", str(out), "--quiet", "--procs", "3", "--workers", "function=3,verify=4",
+    assert cli(["run", elf_pair[1], "--out", str(out), "--quiet", "--agents", "multi", "--procs", "3", "--workers", "function=3,verify=4",
                 "--timeout", "180"]) == 0
     consistent(str(out / "maid.db"))
 

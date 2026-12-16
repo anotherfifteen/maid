@@ -17,7 +17,6 @@ import pytest
 
 from maid import schemacheck
 from maid.agent import action_schema, batch_schema
-from maid.critic import VERDICT_SCHEMA, challenge_schema
 from maid.llm import ModelError, OpenAICompatModel
 from maid.serve import GiB, is_model_server, mlx_kv_per_token, plan_mlx, serve
 from maid.tools import TOOL_SPECS
@@ -52,7 +51,7 @@ def test_schemacheck_keywords():
 
 
 def test_every_schema_maid_sends_can_be_checked():
-    schemas = [action_schema(sorted(TOOL_SPECS), EV, hyp_ids=[1, 2]), challenge_schema(), VERDICT_SCHEMA]
+    schemas = [action_schema(sorted(TOOL_SPECS), EV)]
     for s in schemas:  # raises ValueError on a keyword schemacheck does not understand
         schemacheck.check({}, s)
         schemacheck.check({"claims": [], "next": "done"}, s)

@@ -159,7 +159,6 @@ def test_second_model_judges_when_given(elf_pair, tmp_path):
     assert judge.calls > 0
     disputed = [json.loads(r[0]) for r in c.con.execute("SELECT body FROM thread WHERE kind = 'disputed'")]
     assert disputed and all(d["claim"]["judge_reason"] == "only suggested" for d in disputed)
-    assert c.con.execute("SELECT COUNT(*) FROM ledger WHERE reason LIKE '%: only suggested'").fetchone()[0]
 
 
 def test_openai_backend_sends_api_key_and_judges_a_batch_in_one_call():

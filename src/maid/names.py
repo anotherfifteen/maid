@@ -4,7 +4,7 @@ Toolchains and platforms spell the same API several ways: glibc fortified builds
 `__strcpy_chk`, `__isoc99_sscanf` or `fopen64`; stdio has `_unlocked` twins; Windows exports
 `CreateProcessA` and `CreateProcessW`; the MSVC CRT adds `_s` and leading underscores; 32-bit
 stdcall decorates `_Sleep@4`; ELF versions `socket@GLIBC_2.2.5`; import thunks are `__imp_X`.
-Rule tables (flow sources and sinks, capabilities, anti-analysis, specialists) list the plain
+Rule tables (flow sources and sinks, capabilities, anti-analysis) list the plain
 name once, and `lookup` finds it for any of these spellings.
 """
 

@@ -174,7 +174,7 @@ maid feedback mark c:519b7e71a8fb right --name main --db out/maid.db
 ```
 
 maid shows the verdict and asks you to type a six-digit code on this terminal. That is on
-purpose: verdicts change the report, the ledger of refuted claims and the knowledge base, so
+purpose: verdicts change the report and the knowledge base, so
 only a person at the terminal may make them, never a model or a script reading the sample
 (`maid grant analyst-verdict` allows one batch from a script). A wrong claim is marked the same
 way, with `wrong --why "..." --correct "..."`; it moves to the report's struck claims, and the

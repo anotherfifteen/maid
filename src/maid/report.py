@@ -7,7 +7,7 @@ import os
 import re
 import sqlite3
 
-from . import callgraph, feedback, ledger
+from . import callgraph, feedback
 from . import status as grades
 from .board import Board
 from .coverage import compute
@@ -37,8 +37,8 @@ def collect(con: sqlite3.Connection) -> dict:
         shown = [m["body"] for m in th if m["kind"] == "comment" and "shown" in m["body"]
                  and m["body"].get("attempt") == t["attempts"]]
         why_blocked = [m["body"]["blocked"] for m in th if m["kind"] == "comment" and m["body"].get("blocked")]
-        disputed = [m["body"]["claim"] for m in th
-                    if m["kind"] == "disputed" and m["body"].get("attempt") == t["attempts"]]
+        disputed = [dict(m["body"]["claim"], **({"struck_by": m["body"]["by"]} if m["body"].get("by") else {}))
+                    for m in th if m["kind"] == "disputed" and m["body"].get("attempt") == t["attempts"]]
         if t["state"] == "done":
             approved = [r for r in reviews if r.get("approved") and r.get("attempt") == t["attempts"]]
             mk = (approved[-1].get("marks") or {}) if approved else {}
@@ -85,9 +85,9 @@ def collect(con: sqlite3.Connection) -> dict:
             "usage": json.loads(get_meta(con, "usage") or "{}"),
             "coverage": compute(con).as_dict(), "tasks": out, "status": get_meta(con, "status"),
             "stall_reason": get_meta(con, "stall_reason"),
-            "ledger": ledger.rows(con), "knowledge": grades.summarize(con, out), "callgraph": summary,
+            "knowledge": grades.summarize(con, out), "callgraph": summary,
             "judged": any(r["last_review"] and r["last_review"].get("judge", "off") != "off" for r in out),
-            "keep_gate": _keep_gate(con), "judge_self": get_meta(con, "judge_self") == "yes",
+            "judge_self": get_meta(con, "judge_self") == "yes",
             "limits": _limits(con), "dynamic": _dynamic(con),
             "memory_safe": _memory_safe(con)}
 
@@ -122,21 +122,6 @@ def _dynamic(con) -> str:
     return (f"Dynamic checks: on. You marked this exact file as trusted, so it ran {t['runs']} time(s) confined "
             f"(no network, own namespaces, temporary folder, limits; {t['complete']} run(s) finished, "
             f"{t['functions_called']} functions called), and claims were also checked against what it did.")
-
-
-def _keep_gate(con) -> dict | None:
-    """The calibrated keep gate's promise for this run (calibrate.KeepGate.describe), when it had one."""
-    try:
-        conf = json.loads(get_meta(con, "keep_gate") or "{}")
-    except ValueError:
-        return None
-    if not conf.get("calibration"):
-        return None
-    from .calibrate import KeepGate
-    try:
-        return KeepGate(conf["calibration"], conf.get("target"), conf.get("confidence"), conf.get("mode")).describe()
-    except (KeyError, TypeError, ValueError):
-        return None
 
 
 def _status(data: dict, cov: dict) -> str:
@@ -218,7 +203,11 @@ def model_only(data: dict) -> str:
             lines.append(f"- **{_md(c['claim'])}** _({c['kind']}, {c.get('confidence', 'medium')}{mark})_")
             lines += [f"  - {_cite(ci)}" for ci in c["cites"]]
         for c in gone:
-            lines.append(f"- ~~{_md(c['claim'])}~~ _({_md(c.get('judge_reason') or 'struck')})_")
+            if (c.get("check") or {}).get("result") == "refuted" or c.get("struck_by") not in (None, "judge"):
+                lines.append(f"- ~~{_md(c['claim'])}~~ _({_md(c.get('judge_reason') or 'struck')})_")
+            else:
+                lines.append(f"- {_md(c['claim'])} _(judge disputes: {_md(c.get('judge_reason') or 'no reason given')}; "
+                             f"unconfirmed)_")
     if not n:
         lines += ["", "The model wrote no claim that passed review in this run."]
     return "\n".join(lines) + "\n"
@@ -440,8 +429,6 @@ def markdown(data: dict) -> str:
         *([data["dynamic"]] if data.get("dynamic") else []),
         *([data["memory_safe"]] if data.get("memory_safe") else []),
         "Each citation names the evidence record, the address, and the exact text quoted from the tool output.",
-        *([f"Keep threshold: {(data['keep_gate'] or {}).get('statement')} Claims under it are listed as held back."]
-          if data.get("keep_gate") else []),
     ]
     current = None
     for t in data["tasks"]:
@@ -464,7 +451,6 @@ def markdown(data: dict) -> str:
             chk = c.get("check") or {}
             proved = ((", verified by running the program" if chk.get("by") == "trace" else
                        ", verified by symbolic execution") if chk.get("result") == "proved" else "")
-            proved += f", keep score {c['keep_score']:.2f}" if isinstance(c.get("keep_score"), (int, float)) else ""
             ok = ", confirmed by the analyst" if c.get("analyst") == "right" else ""
             nj = (f", **unjudged**: the entailment check gave no verdict ({_md(c.get('judge_reason') or '')})"
                   if c.get("judge") == "unjudged" else "")
@@ -486,16 +472,18 @@ def markdown(data: dict) -> str:
                 lines.append(f"- ~~{_md(c['claim'])}~~ _({_md(c.get('judge_reason') or 'refuted by a symbolic check')}"
                              f"; see {_code(c['check'].get('ev') or '')})_")
                 continue
-            if (c.get("blind") or {}).get("result") == "contradicted":  # the code has no such call at all
-                lines.append(f"- ~~{_md(c['claim'])}~~ _({_md(c.get('judge_reason') or 'contradicted by a blind question')}"
-                             f"; see {_code(c['blind'].get('ev') or '')})_")
-                continue
-            if "keep_score" in c and str(c.get("judge_reason", "")).startswith("score "):
-                lines.append(f"- _held back: {_md(c['claim'])} ({_md(c['judge_reason'])}; not verified, not refuted)_")
+            if c.get("struck_by") == "calibration":  # older runs with a calibrated keep gate
+                lines.append(f"- _held back: {_md(c['claim'])} ({_md(c.get('judge_reason') or '')})_")
                 continue
             why = f": {_md(c['judge_reason'])}" if c.get("judge_reason") else ""
             on = f" (relied on {_code(c['judge_line'])})" if c.get("judge_line") else ""
-            lines.append(f"- ~~{_md(c['claim'])}~~ _(disputed by the entailment check{why}{on}; not verified)_")
+            if c.get("struck_by") not in (None, "judge"):  # older runs: the critic, blind questions
+                lines.append(f"- ~~{_md(c['claim'])}~~ _(struck by the {c['struck_by']}{why}; not verified)_")
+                continue
+            # The judge labels, it does not delete (docs/ABLATION.md): the claim stays in the report,
+            # marked, with the judge's reason and the line it relied on; it is not a note later tasks build on
+            lines.append(f"- {_md(c['claim'])} _({c.get('kind', '?')}; **judge disputes**{why}{on}; unconfirmed)_")
+            lines += [f"  - {_cite(ci)}" for ci in c.get("cites", [])]
     groups = structures(data)
     if groups:
         lines += ["", "## Shared structures", "",
@@ -506,7 +494,6 @@ def markdown(data: dict) -> str:
             lines.append(f"| S{k} | {', '.join(f'{f} ({r})' for f, r in g['members'])} | "
                          f"{', '.join(g['reads']) or '-'} | {', '.join(g['writes']) or '-'} |")
     lines += _behaviour(data)
-    lines += _ledger(data)
     names = _cpp_names("\n".join(lines))
     if names:
         lines += ["", "## C++ names", "", "Mangled names as they appear above, with their demangled form.", "",
@@ -683,32 +670,6 @@ def _behaviour(data: dict) -> list[str]:
                   "(string decoders, API resolvers, allocators) are worth naming first.", "",
                   "| function | call sites | distinct callers |", "|---|---|---|"]
         lines += [f"| {_md(g)} | {n} | {k} |" for g, n, k in b["most_called"]]
-    return lines
-
-
-def _ledger(data: dict) -> list[str]:
-    rows = data.get("ledger") or []
-    hyps = [r for r in rows if r["kind"] == "hypothesis"]
-    refuted = [r for r in rows if r["kind"] == "refuted"]
-    lines = []
-    confirmed = [r for r in hyps if r["status"] == "confirmed"]
-    if confirmed:
-        lines += ["", "## Confirmed findings", "",
-                  "Hypotheses that a different task confirmed with evidence of its own.", "",
-                  "| id | finding | proposed by task | confirmed by task |", "|---|---|---|---|"]
-        lines += [f"| H{r['id']} | {_md(r['text'])} | {r['task_id']} | {r['resolved_by']} |" for r in confirmed]
-    open_ = [r for r in hyps if r["status"] == "open"]
-    if open_:
-        lines += ["", "## Open hypotheses", "",
-                  "Verified as consistent with their citations, but not confirmed by an independent task.", ""]
-        lines += [f"- H{r['id']} (task {r['task_id']}): {_md(r['text'])}" for r in open_[:200]]
-    gone = [r for r in hyps if r["status"] == "refuted"] + refuted
-    if gone:
-        lines += ["", "## Refuted claims", "",
-                  "Claims that review showed wrong. Later tasks were shown these and could not restate them.", "",
-                  "| claim | task | by | reason |", "|---|---|---|---|"]
-        lines += [f"| {_md(r['text'])} | {r['task_id']} | {r['by'] if r['kind'] == 'refuted' else 'task ' + str(r['resolved_by'])} "
-                  f"| {_md(r.get('reason') or 'refuted by a later task')} |" for r in gone[:200]]
     return lines
 
 

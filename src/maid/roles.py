@@ -4,7 +4,7 @@ think"), then lets the model add tool calls and write claims ("the model routes 
     triage    : triage, rollup
     disasm    : sweep, region, junk, library
     strings   : strings, imports
-    function  : func, flow, vm, module, special
+    function  : func, flow, vm, module
     verify    : every task in Review (see verify.py)
     solo      : every kind above but review: the single-agent baseline (`--agents single`)
 """
@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass
 from typing import Callable
 
-from . import bottomup, specialists
+from . import bottomup
 from .agent import MAX_CLAIMS, PROMPT_BUDGET_CHARS, TaskContext
 from .authority import fence
 from .demangle import demangle
@@ -297,13 +297,6 @@ KINDS: dict[str, KindSpec] = {
         lambda tools, t: _module_gather(tools, t),
         (),
     ),
-    "special": KindSpec(
-        lambda t: (f"{specialists.DOMAINS[t['payload']['domain']].label} review of {len(t['payload'].get('members') or [])} "
-                   f"functions. {specialists.DOMAINS[t['payload']['domain']].card} Build on the verified notes; "
-                   "cite them or the code."),
-        lambda tools, t: _special_gather(tools, t),
-        ("disasm.range", "cfg.view", "data.read", "xrefs.to", "strings.find", "crypto.keys", "crypto.try"),
-    ),
     "rollup": KindSpec(
         lambda t: "Summarise the whole binary from the validated notes: main behaviours and the call graph.",
         lambda tools, t: _rollup_gather(tools, t),
@@ -313,7 +306,6 @@ KINDS: dict[str, KindSpec] = {
 
 
 MODULE_NOTES = 30
-SPECIAL_NOTES = 32
 ROLLUP_NOTES = 48
 
 
@@ -327,20 +319,6 @@ def _missing(t: dict) -> str:
 def _notes_of(tools: Tools, ids) -> list[list[str]]:
     """Each task's notes, one list per task."""
     return [tools.store.notes_for_task(tid) for tid in ids]
-
-
-def _special_gather(tools: Tools, t: dict) -> list[str]:
-    """The members' notes on this domain first (members taking turns), then their other notes."""
-    domain = t["payload"]["domain"]
-    groups = _notes_of(tools, t["payload"].get("members") or [])
-    on = [[e for e in g if specialists.matches(domain, tools.store.get(e)["text"])] for g in groups]
-    first = bottomup.ranked(tools.store, on, SPECIAL_NOTES)
-    if domain == "vuln":  # where input reaches a dangerous call: the flow tasks' findings
-        flows = [r["id"] for r in tools.store.con.execute("SELECT id FROM tasks WHERE kind='flow' ORDER BY id")]
-        first += bottomup.ranked(tools.store, _notes_of(tools, flows), 8)
-    rest = bottomup.ranked(tools.store, [[e for e in g if e not in first] for g in groups],
-                           max(0, SPECIAL_NOTES - len(first)) // 2)
-    return first + rest
 
 
 def _module_gather(tools: Tools, t: dict) -> list[str]:
@@ -366,11 +344,11 @@ ROLES: dict[str, tuple[str, ...]] = {
     "triage": ("triage", "rollup"),
     "disasm": ("sweep", "region", "junk", "library"),
     "strings": ("strings", "imports", "data"),
-    "function": ("chunk", "func", "flow", "vm", "module", "special"),
+    "function": ("chunk", "func", "flow", "vm", "module"),
     "verify": (),
 }
-# One agent that does every task kind itself, for `--agents single` (the comparison baseline):
-# the same model and tools, no parallel roles, no judge or critic; review is code alone.
+# One agent that does every task kind itself: `--agents single`, the default (docs/ABLATION.md).
+# The same model and tools, no parallel roles; review is the validator, the computed checks and the judge.
 ROLES["solo"] = tuple(k for r in ("triage", "disasm", "strings", "function") for k in ROLES[r])
 SINGLE_AGENT = {"triage": 0, "disasm": 0, "strings": 0, "function": 0, "solo": 1, "verify": 1}
 
@@ -386,8 +364,7 @@ def make_context(tools: Tools, task: dict, feedback: str = "") -> TaskContext:
         store=tools.store,
         tools=tools,
         evidence=list(spec.gather(tools, task)),
-        allowed_tools=[n for n in (specialists.DOMAINS[task["payload"]["domain"]].tools if task["kind"] == "special"
-                                   else spec.allowed_tools)
+        allowed_tools=[n for n in spec.allowed_tools
                        if n not in USER_GATED or getattr(tools, USER_GATED[n], False)],  # the user's switch
         feedback=feedback,
         budget=getattr(lim, "prompt_chars", PROMPT_BUDGET_CHARS),

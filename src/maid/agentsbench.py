@@ -2,17 +2,17 @@
 
 `maid compare-agents STRIPPED TRUTH --out DIR` dissects the same binary twice with the same model:
 
-  single  one agent does every task (`--agents single`): no parallel roles, no judge, no critic;
-          review is code alone (validator, scope and coverage checks);
-  multi   the default: role workers in parallel, review by an independent judge, the critic on
-          headline claims.
+  single  the default: one agent does every task (`--agents single`), then the validator, the
+          computed checks and the judge's label review it;
+  multi   role workers in parallel (`--agents multi`), with the same review.
 
 Both keep maid's per-function tasks and the summaries over them: a 4B model's 16K context cannot
 hold a binary, so a single agent reading everything in one conversation is not an option to test.
-What the comparison isolates is the second opinion (judge, critic) and the parallel roles.
+What the comparison isolates is the team of parallel roles. (Before the cut list in
+docs/ABLATION.md, single also had no judge and multi had the critic.)
 
 For each configuration it records: run status and wall time; model calls, tokens and seconds per
-purpose (author, summary, judge, critic) from the server's `usage` replies; the structural scores
+purpose (author, summary, judge) from the server's `usage` replies; the structural scores
 of `maid eval`; how many model claims were accepted, kept and struck; the four statuses; and a
 claim sheet to grade (docs/ACCURACY.md). Once the sheets are graded, run the command again with
 `--table`: it reads the grades and fills in the truth rates and the cost per kept true claim.
@@ -85,13 +85,13 @@ def table(results: dict[str, dict]) -> str:
     row("prompt tokens", lambda r: _f(r["usage_total"]["prompt_tokens"]))
     row("completion tokens", lambda r: _f(r["usage_total"]["completion_tokens"]))
     row("seconds waiting on the model", lambda r: _f(r["usage_total"]["seconds"]))
-    for purpose in ("author", "summary", "judge", "critic"):
+    for purpose in ("author", "summary", "judge", "critic"):  # critic: older runs
         row(f"  {purpose}: calls / tokens", lambda r, p=purpose: (
             f"{r['usage'][p]['calls']:,} / {r['usage'][p]['prompt_tokens'] + r['usage'][p]['completion_tokens']:,}"
             if p in r["usage"] else "-"))
     row("model claims accepted", lambda r: _f(r["model_claims"]))
     row("kept in report", lambda r: _f(r["kept"]))
-    row("struck (judge or critic)", lambda r: _f(r["struck"]))
+    row("disputed (judge; critic in older runs)", lambda r: _f(r["struck"]))
     row("functions interpreted or verified", lambda r: _f(r["functions"]["interpreted"] + r["functions"]["verified"]))
     row("functions partly interpreted", lambda r: _f(r["functions"].get("partly interpreted", 0)))
     row("functions accounted for only", lambda r: _f(r["functions"]["accounted for"]))

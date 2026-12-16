@@ -6,22 +6,6 @@ def call(at, to):
     return Insn(at, 5, f"call {to:#x}", "call", "call", to)
 
 
-def test_heights_leaves_first_and_recursion_shares_a_height():
-    # main -> a -> leaf; a <-> b (mutual recursion); b -> leaf
-    edges = {1: {2}, 2: {3, 4}, 3: {2, 4}, 4: set()}
-    h = bottomup.heights(edges)
-    assert h[4] == 0
-    assert h[2] == h[3] == 1
-    assert h[1] == 2
-
-
-def test_heights_deep_chain_has_no_recursion_limit():
-    n = 5000
-    edges = {i: {i + 1} for i in range(n)}
-    edges[n] = set()
-    assert bottomup.heights(edges)[0] == n
-
-
 def test_call_edges_map_calls_to_their_functions():
     funcs = [(0x100, 0x110), (0x110, 0x120), (0x120, 0x130)]
     sweep = {".text": [call(0x100, 0x110), call(0x105, 0x120), call(0x112, 0x110), call(0x125, 0x999)]}

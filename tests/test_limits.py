@@ -107,7 +107,7 @@ def _run(db, binary, lim):
         set_meta(con, limits.META, limits.dumps(lim))
     con.close()
     model = _reader()
-    Coordinator(db, Binary(binary), model, timeout=300, critic="off", log=lambda *a: None).run()
+    Coordinator(db, Binary(binary), model, timeout=300, log=lambda *a: None).run()
     return model
 
 

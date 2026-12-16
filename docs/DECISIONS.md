@@ -1809,3 +1809,27 @@ file names `system` or `CreateRemoteThread` is called by that name, and the spec
 group it with the API (a static build's real libc `system` looks the same); names are the sample's
 claims about itself. Not tested here: Ghidra pseudo-C import (Ghidra not installed in CI; the export
 is the analyst's own file), the GUI (on feat/gui, renders with textContent under a strict CSP).
+
+## Cut list from the subsystem ablation (2026-12-16)
+
+The outside critique asked whether maid's architecture was more complicated than its accuracy
+justified. [ABLATION.md](ABLATION.md) measured each part: a gate replay on 901 graded claims and
+a 9B run of six arms on six fresh self-play programs. The maintainer approved this cut list, with the
+judge kept as a label rather than a delete:
+
+- **Removed**: the adversarial critic, blind role questions, the calibrated keep gate in runs, the
+  hypothesis/refuted ledger, specialist tasks, leaves-first ranking and callee notes, and two symbolic
+  shapes (threshold, loop bound) that decided no graded claim. Together the critic, blind questions
+  and ledger changed a handful of claims and cost tokens and time.
+- **One agent by default** (`--agents single`): it kept 41 more true and 2 more false claims than
+  the team of roles, explained more functions, and took 31% less time. The team stays as
+  `--agents multi`; the board stays for resume, leases and recovery.
+- **The judge labels**: it adds 11.6 points of kept truth on graded runs but strikes about three
+  true claims for every two false ones, so a disputed claim now stays in the report marked "judge
+  disputes" with the reason, instead of being deleted. Computed refutations still strike.
+- **Kept**: the validator, the symbolic checks (+3.9 points, never struck a true claim), the KB,
+  modules for programs of 48 functions or more, calibration as a measurement tool, trace checks
+  off the default path.
+
+After the cuts the same replay keeps 88.4% true (84.9-91.6), against 89.1% before. Next:
+incremental re-checking keyed on evidence content hashes and the checker version.

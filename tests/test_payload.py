@@ -146,7 +146,7 @@ def test_run_emulate_needs_the_users_code_or_grant(built, tmp_path, capsys):
     out = tmp_path / "b"
     assert main(["run", built, "--out", str(out), "--quiet", "--emulate"]) in (0, 1)
     report = (out / "report.md").read_text()
-    assert re.search(r'writes the text "update\.example\.net" \(18 bytes\) to 0x[0-9a-f]+ in \.data', report)
+    assert re.search(r'writes the text "update\.example\.net" \\?\(18 bytes\\?\) to 0x[0-9a-f]+ in \.data', report)
     # a resumed run asks again: the setting is per invocation
     assert main(["run", built, "--out", str(out), "--quiet", "--resume"]) in (0, 1)
     con = sqlite3.connect(out / "maid.db")

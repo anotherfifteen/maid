@@ -153,7 +153,7 @@ def fit_evidence(texts: list[str], room: int) -> str:
 
 
 class Usage:
-    """Inference cost per purpose (author, judge, critic): calls, tokens the server reports, and
+    """Inference cost per purpose (author, judge): calls, tokens the server reports, and
     seconds spent waiting for replies. Shared by every worker thread of a run, so it locks."""
 
     def __init__(self):
@@ -404,10 +404,6 @@ class OpenAICompatModel:
         record("act-reason", msgs, {}, text, {"model": self.model, "seed": self.seed, **(meta or {})})
         return text
 
-    def critique(self, messages: list[dict], schema: dict) -> dict:
-        """One critic step (critic.py): a challenge or a verdict, as JSON."""
-        return self._chat(messages, schema, max_tokens=512, kind="critique", purpose="critic")
-
     def judge_explained(self, claims: list[dict], evidence: list[str]) -> list[tuple[bool | None, str, str]]:
         """(verdict, reason, the evidence line it relied on) per claim, in one call (M2.6): a few
         tokens more than a bare boolean, and a dispute can be read and checked afterwards."""
@@ -557,9 +553,6 @@ class FallbackModel:
 
     def judge(self, claim: dict, evidence: list[str]) -> bool | None:
         return self._call("judge", claim, evidence)
-
-    def critique(self, messages: list[dict], schema: dict) -> dict:
-        return self._call("critique", messages, schema)
 
     def judge_all(self, claims: list[dict], evidence: list[str]) -> list[bool | None]:
         return self._call("judge_all", claims, evidence)

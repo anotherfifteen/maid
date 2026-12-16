@@ -1,5 +1,9 @@
 # Single agent against multi-agent
 
+**Status (2026-12-16):** the single agent is now the default, with the validator, the computed
+checks and the judge's label reviewing it; the role team is `--agents multi`, and the critic and
+specialists are gone ([ABLATION.md](ABLATION.md)). What follows is the earlier comparison's design.
+
 maid splits a binary into tasks for workers with fixed roles, and a second opinion (the judge,
 then the critic) reviews the model's claims. Every extra role is extra inference. This file
 records whether that buys accuracy, and at what cost. The tool is `maid compare-agents`

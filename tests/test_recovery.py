@@ -236,7 +236,7 @@ def test_a_failing_enrichment_does_not_end_the_run(elf_pair, tmp_path, monkeypat
 def test_procs_run_function_tasks_in_worker_processes(elf_pair, tmp_path):
     """R5: `maid run --procs 2 --workers function=0` leaves every function task to two processes."""
     out = tmp_path / "out"
-    assert cli(["run", elf_pair[1], "--out", str(out), "--quiet", "--procs", "2", "--workers", "function=0",
+    assert cli(["run", elf_pair[1], "--out", str(out), "--quiet", "--agents", "multi", "--procs", "2", "--workers", "function=0",
                 "--timeout", "240"]) == 0
     con = connect(str(out / "maid.db"))
     from maid.db import get_meta

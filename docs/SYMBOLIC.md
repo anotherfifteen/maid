@@ -42,14 +42,16 @@ Arithmetic, linear sums and the low bits of a sum are simplified exactly, so `le
 | swapped | "comparing each against the input string in rsi" | at the compare call, whether that register holds a value from the function's own arguments; refuted only when it does not and the other argument does |
 | same buffer | "copies HOME into the same stack buffer" | the copy's destination against the frame offsets earlier calls on the path filled |
 | range, cases | "the index is within [0, 6)", "a switch with 12 cases" | the size of the function's one jump table, when an argument indexes it from 0 (the table's size or one more for the default holds as a count) |
-| threshold | "returns 1 if the gap is within the limit" (of 0x5f5e100) | on sampled inputs, the side of the constant on which that value is returned; no verdict when the value has another cause |
+
+The threshold shape and claimcheck2's loop-bound shape were removed (2026-12-16): neither decided
+any of 901 graded claims ([ABLATION.md](ABLATION.md)).
 
 Each statement gets a verdict: **held**, **refuted** (with the instruction addresses and what the
 code computes), or **unknown** (the shape matched, the code could not decide: an unknown value,
 a loop cut at the cap, no input the sampler found for a path). A claim is:
 
 - **refuted** if any statement is. Review strikes it like a judge dispute, with the counter-evidence
-  as the reason; it goes to the ledger; the check is stored as a `symex.check` record and cited in
+  as the reason; the check is stored as a `symex.check` record and cited in
   the report ("~~claim~~ (refuted by a symbolic check: ...; see `ev:...`)").
 - **proved** if at least one statement held, none failed or was unknown, and at most one content
   word of the claim was left unchecked. The judge does not see it (it is not the model's opinion to

@@ -77,7 +77,7 @@ def test_parts_are_read_whole_and_the_function_from_their_notes(long_bin, tmp_pa
     db = str(tmp_path / "c.db")
     b = Binary(long_bin)
     f = _handle(b)
-    Coordinator(db, b, Reader(), timeout=300, critic="off", log=lambda *a: None).run()
+    Coordinator(db, b, Reader(), timeout=300, log=lambda *a: None).run()
     con = connect(db)
     rows = con.execute("SELECT id, kind, lo, hi, state, payload FROM tasks WHERE kind IN ('chunk', 'func')").fetchall()
     parts = [r for r in rows if r["kind"] == "chunk"]
@@ -106,7 +106,7 @@ def test_rules_only_runs_are_not_chunked(long_bin, tmp_path):
     from maid.heuristic import HeuristicModel
 
     db = str(tmp_path / "r.db")
-    Coordinator(db, Binary(long_bin), HeuristicModel(), timeout=300, critic="off", log=lambda *a: None).run()
+    Coordinator(db, Binary(long_bin), HeuristicModel(), timeout=300, log=lambda *a: None).run()
     assert connect(db).execute("SELECT COUNT(*) FROM tasks WHERE kind='chunk'").fetchone()[0] == 0
 
 
@@ -194,7 +194,7 @@ def test_library_tasks_take_the_place_of_function_tasks(tmp_path, monkeypatch):
     from maid.heuristic import HeuristicModel
     db = str(tmp_path / "l.db")
     b = Binary(out)
-    Coordinator(db, b, HeuristicModel(), timeout=600, critic="off", log=lambda *a: None).run()
+    Coordinator(db, b, HeuristicModel(), timeout=600, log=lambda *a: None).run()
     con = connect(db)
     kinds = dict(con.execute("SELECT kind, COUNT(*) FROM tasks GROUP BY kind").fetchall())
     nfuncs = sum(1 for f in inventory(b) if f.kind == "func")

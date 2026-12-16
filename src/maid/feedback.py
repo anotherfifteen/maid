@@ -20,9 +20,8 @@ What an applied verdict changes:
 
   the run      an `analyst.verdict` evidence record holds the verdict, reason and correction, so a
                correction is itself a cited claim (it cites what the analyst wrote, labelled as
-               such). "wrong" adds the claim to the ledger as refuted (by analyst), so a resumed
-               run will not restate it, and the report moves it to the struck claims. "right"
-               confirms an open hypothesis with that text, and reopens a claim the judge struck.
+               such). "wrong" moves the claim to the struck claims in the report; "right" marks a
+               claim the judge disputed as confirmed by the analyst.
   the KB       for a func task, when the binary is at hand: the verdict is kept against the
                function's two MinHash views (kb.add_verdict), so a later run on a matching
                function sees it in its kb.match record; a name the analyst gives becomes a KB
@@ -40,7 +39,6 @@ import sqlite3
 import time
 import unicodedata
 
-from . import ledger
 from .authority import Refused, Terminal, require_user
 from .db import from_db, get_meta, tx
 from .evidence import EvidenceStore, canon
@@ -257,15 +255,6 @@ def apply(con: sqlite3.Connection, ids: list[int], binary=None, kb_con: sqlite3.
             ev = store.put(TOOL, VERSION, {"claim": r["claim_id"], "verdict": r["id"]}, _record_text(r, c),
                            {k: r[k] for k in ("claim_id", "verdict", "why", "correction", "name", "source")},
                            c["lo"], c["hi"])
-            task = {"id": c["task"], "attempts": c["attempts"]}
-            if r["verdict"] == "wrong":
-                ledger.refute(con, task, c["claim"], f"analyst: {r['why'] or 'marked wrong'}", "analyst")
-                con.execute("UPDATE ledger SET reason = ?, by = 'analyst', status = 'refuted' WHERE kind = 'refuted' AND task_id = ? "
-                            "AND text = ?", (f"analyst: {r['why'] or 'marked wrong'}", c["task"], r["claim"]))
-            else:  # an open hypothesis is confirmed; a claim the judge or validator refuted stops blocking
-                con.execute("UPDATE ledger SET status = CASE kind WHEN 'hypothesis' THEN 'confirmed' ELSE 'reopened' "
-                            "END, resolved_cites = ? WHERE task_id = ? AND text = ? AND status IN ('open', 'refuted')",
-                            (json.dumps([ev]), c["task"], r["claim"]))
             learned = None
             if kb_con is not None and binary is not None and c["task_kind"] == "func" and c["lo"] is not None:
                 desc = kb.describe(binary, c["lo"], c["hi"])
@@ -318,7 +307,7 @@ def annotate(con: sqlite3.Connection, task: dict, claims_: list[dict], disputed:
         cid = claim_id(sha, task["kind"], task["key"], c["claim"])
         v = verdicts.get(cid)
         if v and v["verdict"] == "right":
-            keep.append(dict(c, id=cid, analyst="right", struck_by=c.get("by") or "judge"))
+            keep.append(dict(c, id=cid, analyst="right", struck_by=c.get("struck_by") or "judge"))
         else:
             struck.append(dict(c, id=cid))
     for v in verdicts.values():

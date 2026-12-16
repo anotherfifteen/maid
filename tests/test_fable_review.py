@@ -446,7 +446,7 @@ def test_share_shown_is_recorded_and_caps_the_grade(probe_bin, tmp_path, monkeyp
             return True
 
     db = str(tmp_path / "m.db")
-    Coordinator(db, Binary(probe_bin), Reader(), timeout=120, critic="off", log=lambda *a: None).run()
+    Coordinator(db, Binary(probe_bin), Reader(), timeout=120, log=lambda *a: None).run()
     con = connect(db)
     shares = [json.loads(b)["shown"] for (b,) in con.execute("SELECT body FROM thread WHERE kind='comment'")
               if '"shown"' in b]
@@ -455,7 +455,7 @@ def test_share_shown_is_recorded_and_caps_the_grade(probe_bin, tmp_path, monkeyp
     # a prompt too small for the functions: the grade says so, and the report lists the share
     monkeypatch.setattr(agent.shown_evidence, "__defaults__", (300,))
     db2 = str(tmp_path / "m2.db")
-    Coordinator(db2, Binary(probe_bin), Reader(), timeout=120, critic="off", log=lambda *a: None).run()
+    Coordinator(db2, Binary(probe_bin), Reader(), timeout=120, log=lambda *a: None).run()
     data = collect(connect(db2))
     part = [t for t in data["tasks"] if t.get("grade") == "partly interpreted"]
     assert part and all(t["shown"] < 0.8 for t in part)

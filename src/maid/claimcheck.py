@@ -209,9 +209,9 @@ class Checker(MoreShapes, LoopShapes, ArithShapes, FlowShapes, StoreShapes):
         facts: list[Fact] = []
         for fn in (self._arg, self._opcode, self._case, self._ops, self._signbit, self._branch, self._pointer,
                    self._direction, self._moved, self._shift, self._returns, self._swapped, self._same_buffer,
-                   self._index_range, self._case_count, self._threshold, self._callarg, self._void,
+                   self._index_range, self._case_count, self._callarg, self._void,
                    self._string, self._cmpstr, self._call_count, self._length,
-                   self._alloc_verb, self._loop_bound, self._arith,
+                   self._alloc_verb, self._arith,
                    self._flow, self._result_of, self._store):
             try:
                 facts += fn(text, task)
@@ -1015,67 +1015,6 @@ class Checker(MoreShapes, LoopShapes, ArithShapes, FlowShapes, StoreShapes):
             out.append(Fact("range", "held" if last == n - 1 else "refuted", m.group(0),
                             f"the jump table at {disp:#x} has {n} entries: the index runs 0 to {n - 1} inclusive",
                             [disp], m.span()))
-        return out
-
-    # ------------------------------------------------------------------ which side of a threshold returns K
-    THRESH_RE = re.compile(r"\breturn(?:s|ing)?\s+(0x[0-9a-fA-F]+|\d+)\s+(?:if|when)\b([^.;]{0,80})", re.I)
-    _ABOVE = re.compile(r"(?i)\b(?:greater|exceeds?|exceeded|above|more than|larger|over)\b")
-    _BELOW = re.compile(r"(?i)\b(?:less|below|under|within|smaller|fewer|shorter)\b")
-
-    def _threshold(self, text: str, task: dict) -> list[Fact]:
-        """ "compares the gap against 0x5f5e100 and returns 1 if it is within the limit": on which side
-        of the constant does the function return that value? Decided on sampled inputs, and only when
-        the return value follows the comparison on every sample (a second way to return it gives no
-        verdict)."""
-        out = []
-        for m in self.THRESH_RE.finditer(text):
-            clause = m.group(2).split(",")[0]
-            above, below = bool(self._ABOVE.search(clause)), bool(self._BELOW.search(clause))
-            if above == below:
-                continue
-            f = self.clause_func(task, text, m.start())
-            rets = self._rets(f) if f is not None else None
-            if not rets:
-                continue
-            k = num(m.group(1)) & 0xffffffff
-            nums = {num(h) for h in re.findall(NUM, text)} - {k}
-            cmps = {}
-            for p, r in rets:
-                for x in [r, *p.cond]:
-                    for node in sx._walk(x):
-                        if node.op in ("ult", "ule", "slt", "sle"):
-                            for side, c in ((node.a[0], node.a[1]), (node.a[1], node.a[0])):
-                                if c.op == "c" and c.a[0] > 255 and c.a[0] in nums and not side.opaque:
-                                    cmps[(side, c.a[0], node.op[0] == "s")] = 1
-            if len(cmps) != 1:
-                continue
-            (x, limit, is_signed), = cmps
-            hi_k = lo_k = hi_other = lo_other = 0
-            for p, r in rets:
-                for e in sx.envs(48, p.cond):
-                    v = sx.ev(x, e)
-                    v = sx.signed(v, x.w) if is_signed else v
-                    if v == limit:
-                        continue
-                    is_k = (sx.ev(r, e) & 0xffffffff) == k
-                    if v > limit:
-                        hi_k += is_k
-                        hi_other += not is_k
-                    else:
-                        lo_k += is_k
-                        lo_other += not is_k
-            if min(hi_k + hi_other, lo_k + lo_other) < 4:
-                continue
-            if hi_k and not lo_k and not hi_other:
-                side = "above"
-            elif lo_k and not hi_k and not lo_other:
-                side = "below"
-            else:
-                continue
-            ok = (side == "above") == above
-            out.append(Fact("threshold", "held" if ok else "refuted", m.group(0).strip(),
-                            f"{f.name} returns {k} only when {sx.show(x)} is {side} {limit:#x} ({limit})",
-                            [p.addr for p, _ in rets][:3], m.span()))
         return out
 
     # ------------------------------------------------------------------ shift amounts

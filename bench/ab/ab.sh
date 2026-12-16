@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A/B arms for the changes that need a model to measure (docs/DECISIONS.md, "Accuracy work after the
 # third review"): the abstaining judge, reason-first, both together, a second model as an abstaining
-# judge, computed values for the writer, and judge disputes kept out of the ledger. One run per arm
+# judge, and computed values for the writer (the ledger-off arm went with the ledger, docs/ABLATION.md). One run per arm
 # and program, each recorded (--record-dir) so the gate can be replayed on it later without a model.
 # Resumable: a finished step leaves a marker. Nothing here needs a person or a Claude session; the
 # grading afterwards does (docs/ACCURACY.md, bench/heldout/README.md).
@@ -22,7 +22,7 @@ OUT="${OUT:-$HOME/Downloads/CLAUDEHOME/maid-eval/ab}"
 ENDPOINT="${MAID_ENDPOINT:-http://127.0.0.1:8080/v1}"
 MODEL="${MAID_MODEL:-qwen3.5-9b}"
 PY="${PYTHON:-python}"
-ARMS="${ARMS:-base abstain reason reason-abstain values ledger-off}"
+ARMS="${ARMS:-base abstain reason reason-abstain values}"
 SETS="${SETS:-combo heldout}"
 SEEDS="${SEEDS:-1}"
 OBF_DIR="${OBF_DIR:-$ROOT/bench/obfuscated/build}"
@@ -39,7 +39,6 @@ flags() {  # the one thing each arm changes
     reason) echo "--judge-abstain off --reason-first" ;;
     reason-abstain) echo "--judge-abstain on --reason-first" ;;
     values) echo "--judge-abstain off --values on" ;;
-    ledger-off) echo "--judge-abstain off --ledger-disputes off" ;;
     large) echo "--judge-abstain off --limits large" ;;  # not in the default arms: needs 64K tokens of context
     judge4b-abstain) echo "--judge-abstain on --judge-endpoint $JUDGE_ENDPOINT --judge-model-name ${JUDGE_MODEL:-qwen3.5-4b}" ;;
     *) echo "unknown arm $1" >&2; return 1 ;;
