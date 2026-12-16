@@ -43,3 +43,56 @@ templates, 28-31 functions each, so modules and specialists fire): full, full wi
 floor), single agent, and MAID_ABLATE=bottomup / ledger / specialists (src/maid/ablate.py). The KB is
 off in every arm. Graded by the self-play grader against each program's answer key, with a
 hand-checked slice; coverage from the run's status, tokens and time from its usage record.
+
+### Part 2 results (job 95x, nerv, finished 2026-12-16)
+
+All 36 runs completed (every function reached). Graded by the self-play grader against each
+program's source and spec (it decides about 40% of model claims, mostly the checkable ones), plus
+an arm-blind hand check of 40 kept claims it could not decide (20 from full, 20 from single).
+Diffs are kept claims summed over the six programs; full vs full2 (same setup, other seed) is the
+noise floor. Script: bench/ablation/summarize.py; banks and hand grades in project files
+ablation/results/.
+
+| Arm | kept (decided) | kept true | kept-true rate (95%) | true struck | functions explained | tokens | hours |
+|---|---|---|---|---|---|---|---|
+| full | 104 | 98 | 94.2% (88-98) | 30 | 85/179 | 1.61 M | 1.33 |
+| full2 (seed 2: noise) | 117 | 106 | 90.6% (85-96) | 29 | 93/179 | 1.56 M | 1.31 |
+| single agent (no judge, no critic) | 147 | 139 | 94.6% (91-98) | 0 | 112/179 | 1.44 M | 0.92 |
+| no bottom-up | 96 | 93 | 96.9% (93-100) | 21 | 97/179 | 1.39 M | 1.23 |
+| no ledger | 101 | 94 | 93.1% (88-97) | 19 | 91/179 | 1.47 M | 1.22 |
+| no specialists | 105 | 98 | 93.3% (88-98) | 21 | 91/179 | 1.61 M | 1.29 |
+
+Against full, summed over programs (kept true / kept false): full2 +8 / +5 (noise), single +41 / +2
+(more true in 5 of 6 programs), no bottom-up -5 / -3, no ledger -4 / +1, no specialists 0 / +1.
+Hand check of undecided kept claims: full 15/20 true, single 15/20 true, so the extra claims the
+single agent keeps are as often true as the team's. Gate replay on the full arm: symbolic, blind and
+critic changed no claim on these programs; without the judge, 30 more true and 3 more false kept.
+
+Reading: on these programs the team of roles plus judge keeps fewer true claims, explains fewer
+functions, and costs 31% more time and 12% more tokens than one agent, at the same truth rate.
+Bottom-up summaries, the hypothesis ledger and specialists are all inside the noise floor; turning
+bottom-up off saves 14% of tokens, the ledger 9%. Self-play programs are easier than real code
+(raw truth 88-94% here vs 61% on the held-out bench), which is where the judge earned its +12 points
+in part 1, so the judge question is a precision-versus-volume choice rather than a clear cut.
+
+## Proposed cut list (awaiting the maintainer's OK; nothing removed yet)
+
+| Subsystem | Evidence | Proposal |
+|---|---|---|
+| Validator (quote and citation check) | the citation rule itself | Keep |
+| Symbolic / computed checks | +4.0 pts kept truth, +5.3 on unseen 9B, never struck a true claim; 3,800 lines | Keep; trim claim shapes that never fire |
+| Judge | +11.9 pts on graded runs, ~+1 on self-play; strikes 177 true per 120 false; ~half of run time | Keep as a label, not a delete: mark disputed claims in the report instead of removing them (decision for the maintainer) |
+| Critic | 5 claims changed in 901, none here | Remove |
+| Blind role questions | 1 claim in 901, none here | Remove |
+| Calibrated keep (already off) | no gain on unseen programs | Remove |
+| Team of worker roles | single agent: +41 true / +2 false kept, 31% faster, 12% fewer tokens, more functions explained | Simplify: one worker loop on the board (keep the board for resume, leases, recovery) |
+| Bottom-up (callee notes, leaves-first, modules) | inside noise; off saves 14% tokens | Simplify: keep module grouping only where the rollup needs it to fit a large program |
+| Hypothesis ledger | inside noise; 2% of hypotheses ever resolved; off saves 9% tokens | Remove |
+| Specialists | inside noise | Remove |
+| Knowledge base | not exercised by these benches (rules-only library naming) | Keep; it affects coverage on library-heavy binaries, not truth |
+| Trace checks | decided 0 of 1,570 claims before job 94 | Keep off the default path until job 94 shows decided claims |
+
+What remains is a straight pipeline: rules facts, one writer per task, validator, computed checks,
+optional judge label. Each check is a function of (claim, the cited evidence records, checker
+version), and evidence IDs are already content hashes, so incremental re-checking can key every
+claim's verdict on those hashes plus the checker version and re-run only what changed.
