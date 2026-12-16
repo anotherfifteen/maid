@@ -519,3 +519,28 @@ def test_report_opens_with_a_summary_and_moves_enumerations_out(probe_bin, tmp_p
     assert "## func" in md  # the functions stay in the main report
     model = (out / "report-model.md").read_text()
     assert "model claims only" in model and "no claim that passed review" in model
+
+
+def test_a_judge_dispute_labels_the_claim_and_never_fails_the_task(probe):
+    """The judge labels (docs/ABLATION.md): when it disputes a function's only model claim, the task
+    still passes on what the code checks accepted, and the claim comes back as disputed."""
+    b, store, tools, V, funcs = probe
+    f = funcs["tally"]
+    ev = _disasm(tools, f)
+    line = _lines(store, ev)[1]
+    claim = {"claim": "tally adds up the integers of an array.", "kind": "behavior", "confidence": "high",
+             "cites": [{"ev": ev, "addr": line.split(":")[0], "quote": line.split(":", 1)[1].split(";")[0].strip()}]}
+    task = {"id": 7, "kind": "func", "lo": f.lo, "hi": f.hi, "attempts": 1, "payload": {}}
+    thread = [{"kind": "evidence", "body": {"attempt": 1, "ev": [ev]}},
+              {"kind": "claim", "body": {"attempt": 1, "claim": claim, "by": "model"}}]
+
+    class No:
+        def judge_batch(self, claims, evidence, proven=None):
+            return [False] * len(claims)
+
+        def judge(self, claim, evidence):
+            return False
+
+    ok, reasons, kept, disputed = review(task, thread, store, V, No(), "interpretive", None)
+    assert ok, reasons
+    assert not kept and [d["claim"] for d in disputed] == [claim["claim"]]

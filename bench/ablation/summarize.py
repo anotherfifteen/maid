@@ -7,7 +7,7 @@
 
 Per arm: model claims, kept, kept-true rate (95% interval resampling functions), raw true rate,
 true claims struck, functions interpreted or verified, tokens and wall time; then each arm against
-"full" on the programs both finished (kept true claims and kept-true rate, paired by program).
+"full" on the programs both finished (kept true claims and kept-true rate, paired by program and build).
 --gate also replays the full arm's graded claims without the judge or symbolic checks (the critic and
 blind-question arms of the original run are gone with those subsystems; their recorded strikes are ignored).
 """
@@ -41,12 +41,13 @@ def arm_rows(corpus: str, arm: str) -> tuple[list[dict], dict[str, dict]]:
     for p, b, rd in runs(corpus, arm):
         rs = [r for r in accuracy.load(os.path.join(rd, "claims.jsonl")) if r.get("by", "model") != "rules"]
         for r in rs:
-            r["func"] = f"{p}:{r.get('func')}"
+            r["func"] = f"{p}/{b}:{r.get('func')}"
         rows += rs
         m = agentsbench.measure(connect(os.path.join(rd, "maid.db")), None, None)
         g = [r for r in rs if r.get("true") is not None]
-        per[p] = {"rows": rs, "kept_true": sum(1 for r in g if r["kept"] and r["true"]),
-                  "kept_false": sum(1 for r in g if r["kept"] and not r["true"]), "m": m}
+        per[f"{p}/{b}"] = {  # one entry per build: a corpus may hold several builds of a program
+            "rows": rs, "kept_true": sum(1 for r in g if r["kept"] and r["true"]),
+            "kept_false": sum(1 for r in g if r["kept"] and not r["true"]), "m": m}
     return rows, per
 
 
@@ -64,7 +65,7 @@ def line(arm: str, rows: list[dict], per: dict) -> dict:
         u = v["m"]["usage_total"]
         tok += u["prompt_tokens"] + u["completion_tokens"]
         sec += v["m"]["elapsed_s"]
-    return {"arm": arm, "programs": len(per), "claims": len(rows), "graded": len(g), "kept": len(k),
+    return {"arm": arm, "runs": len(per), "programs": len({k.split("/")[0] for k in per}), "claims": len(rows), "graded": len(g), "kept": len(k),
             "kept_true": sum(r["true"] for r in k), "kept_rate": round(sum(r["true"] for r in k) / len(k), 3) if k else None,
             "kept_ci": [round(x, 3) for x in iv] if iv else None,
             "raw_rate": round(sum(r["true"] for r in g) / len(g), 3) if g else None,
@@ -74,11 +75,12 @@ def line(arm: str, rows: list[dict], per: dict) -> dict:
 
 
 def paired(base: dict, other: dict) -> dict:
-    """Per-program differences in kept true and kept false claims, programs both arms finished."""
+    """Per-run differences in kept true and kept false claims, over the (program, build) runs both arms
+    finished, so builds are paired with themselves."""
     common = sorted(set(base) & set(other))
     dt = [other[p]["kept_true"] - base[p]["kept_true"] for p in common]
     df = [other[p]["kept_false"] - base[p]["kept_false"] for p in common]
-    return {"programs": len(common), "kept_true_diff": dt, "kept_false_diff": df,
+    return {"runs": len(common), "kept_true_diff": dt, "kept_false_diff": df,
             "kept_true_total": sum(dt), "kept_false_total": sum(df)}
 
 
@@ -102,7 +104,7 @@ def gate(corpus: str) -> list[dict]:
             for r in rs:
                 if not r["replay_kept"] and (r.get("replay_why") or "").startswith("recorded:") and r.get("struck_by") in ig:
                     r["replay_kept"] = True
-                r["func"] = f"{p}:{r.get('func')}"
+                r["func"] = f"{p}/{b}:{r.get('func')}"
             res[a] += rs
     for a, rs in res.items():
         k = [r for r in rs if r["replay_kept"]]

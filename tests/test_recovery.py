@@ -107,6 +107,20 @@ def test_resume_refuses_another_binarys_board(elf_pair, tmp_path):
     assert cli(["run", elf_pair[0], "--db", db, "--out", str(tmp_path / "o"), "--quiet", "--resume"]) == 2
 
 
+def test_resume_retires_an_older_runs_specialist_tasks(tmp_path):
+    """Specialists were removed (docs/ABLATION.md): no role claims a `special` task, so a resumed
+    older run would wait on one forever. recover() marks them done and says why."""
+    con = connect(str(tmp_path / "s.db"))
+    b = Board(con)
+    t1 = b.add("special", "crypto", None, None)
+    t2 = b.add("special", "net", None, None)
+    con.execute("UPDATE tasks SET state='review' WHERE id=?", (t2,))
+    con.commit()
+    assert b.recover()["retired"] == 2
+    assert {t["state"] for t in b.tasks()} == {"done"}
+    assert any("retired" in m["body"]["text"] for m in b.thread(t1))
+
+
 def test_blocked_tasks_can_be_retried(tmp_path):
     con = connect(str(tmp_path / "b.db"))
     b = Board(con)
