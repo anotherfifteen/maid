@@ -92,4 +92,11 @@ Each program has one task with a fixed answer (`behaviour.json`, "task"). Protoc
 
 ## Changes
 
-(none yet)
+- 2026-12-16, harness fixes after the first PC run (job 96), before any result was read as a
+  finding (every arm scored 0.00 to 0.29 because of the bugs below, not the models): arm B's budget
+  read maid's token record one level too shallow and found 0, so B never ran; the rewrite prompts
+  overflowed the 9B's 16K context (HTTP 400) once a fix round added the last reply, and one failed
+  program stopped its whole arm. Now: the budget reads maid's role/purpose record, prompts are cut
+  to fit the server's context with the answer's full budget kept, a failed program is recorded
+  (error.json) and left out of the pass rates rather than scored 0, and arm C is rerun at the
+  current maid in a fresh folder (rebuild-v2). No metric, arm or decision rule changed.

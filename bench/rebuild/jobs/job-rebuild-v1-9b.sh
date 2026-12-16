@@ -17,7 +17,10 @@
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 REPO=${REBUILD_REPO:-${W:-$HOME}/rebuild}
-O=${E:-$HOME/Downloads/CLAUDEHOME/maid-eval}/rebuild-v1
+# v2 (2026-12-16): a fresh folder, so arm C is maid at this checkout's commit (v1's maid runs were made
+# at an older one); v1's Ghidra exports are reused, they do not depend on maid.
+O=${E:-$HOME/Downloads/CLAUDEHOME/maid-eval}/${REBUILD_OUT:-rebuild-v2}
+V1=$(dirname "$O")/rebuild-v1
 PY=${PY:-python3}
 ENDPOINT=${ENDPOINT:-http://127.0.0.1:8081/v1}
 GH=${GHIDRA_HOME:-$HOME/ghidra}
@@ -28,6 +31,11 @@ B=$REPO/bench/rebuild
 [ "$(id -u)" = 0 ] && { log "rebuild-v1: refusing to run as root"; exit 1; }
 mkdir -p "$O"
 cd "$REPO"
+# maid confines its analysis by default (bubblewrap on Linux): without it every maid run refuses at once
+if [ "${MAID_NO_CONFINE:-0}" != 1 ] && ! command -v bwrap > /dev/null; then
+  log "rebuild-v1: bubblewrap (bwrap) is not installed, so maid would refuse every run; install it (pacman -S bubblewrap)"
+  exit 1
+fi
 
 # 1
 [ -s "$B/build/xq.strip" ] || tar xzf "$here/rebuild-v1-binaries.tar.gz" -C "$B"
@@ -43,6 +51,7 @@ HAVE_GH=0
 if [ -x "$GH/support/analyzeHeadless" ]; then
   HAVE_GH=1; mkdir -p "$O/ghidra/proj"
   for p in $PROGS_LIST; do
+    [ -s "$O/ghidra/$p.json" ] || [ ! -s "$V1/ghidra/$p.json" ] || cp "$V1/ghidra/$p.json" "$O/ghidra/$p.json"
     [ -s "$O/ghidra/$p.json" ] && continue
     MAXMEM=2G "$GH/support/analyzeHeadless" "$O/ghidra/proj" "rb_$p" -import "$B/build/$p.strip" -overwrite \
       -scriptPath "$REPO/integrations/ghidra" -postScript maid_export_decompiled.py "$O/ghidra/$p.json" \
@@ -57,20 +66,28 @@ if command -v serve > /dev/null; then serve "$M9" || exit 1; fi
 curl -sf "$ENDPOINT/models" > /dev/null 2>&1 || { sleep 60; curl -sf "$ENDPOINT/models" > /dev/null 2>&1; } \
   || { log "rebuild-v1: model server at $ENDPOINT did not answer"; exit 1; }
 mkdir -p "$O/maid"
+REV=$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)
 for p in $PROGS_LIST; do
   r=$O/maid/$p
-  [ -s "$r/claims.jsonl" ] && continue
+  if [ -s "$r/claims.jsonl" ]; then
+    why=$($PY "$B/h2h.py" check "$r") && continue
+    log "rebuild-v1: maid run for $p unusable ($why): moved to $r.bad-$(date +%s), run again"
+    mv "$r" "$r.bad-$(date +%s)"
+  fi
+  echo "$REV" > "$r.commit"
   $PY -m maid eval "$B/build/$p.strip" "$B/build/$p.full" --out "$r" --resume --model openai --endpoint "$ENDPOINT" \
       --timeout "$(big $p)" > "$r.log" 2>&1
   [ $? = 3 ] && { log "rebuild-v1: $p model never answered (rerun)"; continue; }
   $PY -m maid accuracy sheet --db "$r/maid.db" --out "$r/claims.jsonl" --size 400 >> "$r.log" 2>&1
+  why=$($PY "$B/h2h.py" check "$r") || log "rebuild-v1: maid run for $p still unusable: $why"
 done
 
 # 4  arm B (PROTOCOL.md): Ghidra + the same 9B, good workflow, held to the tokens maid used per binary
 if [ $HAVE_GH = 1 ]; then
   mkdir -p "$O/B" "$O/B0"
   for p in $PROGS_LIST; do
-    [ -s "$O/B/$p/claims.jsonl" ] || [ ! -s "$O/ghidra/$p.json" ] && continue
+    [ -s "$O/B/$p/claims.jsonl" ] && continue
+    [ -s "$O/ghidra/$p.json" ] || { log "rebuild-v1: no Ghidra export for $p, arm B skipped"; continue; }
     bud=$($PY "$B/h2h.py" budget --runs "$O/maid" --program "$p")
     [ "${bud:-0}" -gt 0 ] || { log "rebuild-v1: no maid usage for $p, arm B skipped"; continue; }
     $PY "$B/baseline.py" describe --ghidra "$O/ghidra/$p.json" --endpoint "$ENDPOINT" --out "$O/B/$p" --arm B \
@@ -82,13 +99,17 @@ if [ $HAVE_GH = 1 ]; then
   done
 fi
 
-# 5  (16K context: about 26,000 characters of material plus 5,000 tokens of answer)
+# 5  (16K context: up to 26,000 characters of material and 5,000 tokens of answer; rebuild.py cuts the
+#    material until the prompt, counted by the server's tokenizer, leaves room for the answer)
 ARMS="none source report"
 [ $HAVE_GH = 1 ] && ARMS="$ARMS code report+code baseline"
 for arm in $ARMS; do
   $PY "$B/rebuild.py" rebuild --arm "$arm" --programs $PROGS_LIST --runs "$O/maid" --code "$O/ghidra/{p}.json" \
       --baseline "$O/B/{p}/report.md" --endpoint "$ENDPOINT" --out "$O/rebuilt" \
-      --prompt-chars 26000 --max-tokens 5000 > "$O/rebuild-$arm.log" 2>&1 || log "rebuild-v1: arm $arm stopped"
+      --prompt-chars 26000 --max-tokens 5000 --ctx "${CTX:-16384}" > "$O/rebuild-$arm.log" 2>&1 \
+      || log "rebuild-v1: arm $arm stopped (see rebuild-$arm.log)"
+  n=$(ls "$O"/rebuilt/"$arm"/*/error.json 2>/dev/null | wc -l)
+  [ "$n" = 0 ] || log "rebuild-v1: arm $arm: $n program(s) not rebuilt (error.json), not scored"
 done
 
 # 6

@@ -35,6 +35,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -409,6 +410,13 @@ def _cut(lines: list[str], n: int) -> str:
     return "\n".join(out)
 
 
+def _addr(v) -> int:
+    try:
+        return int(v, 0) if isinstance(v, str) else int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def digest(run_dir: str, chars: int) -> str:
     """maid's report, made to fit a prompt: report.md is mostly tables and the rules' structural
     facts about every function (1.3 MB for the Rust program), so this keeps, in order of value, the
@@ -421,18 +429,19 @@ def digest(run_dir: str, chars: int) -> str:
     summ = md.split("## Summary", 1)[-1].split("\n## ", 1)[0].strip() if "## Summary" in md else ""
     by_kind: dict[str, list[dict]] = {}
     for t in rep.get("tasks", []):
-        by_kind.setdefault(t["kind"], []).append(t)
-    claims = lambda k: [c["claim"] for t in by_kind.get(k, []) for c in t.get("claims") or []]
+        by_kind.setdefault(t.get("kind") or "", []).append(t)
+    claims = lambda k: [c["claim"] for t in by_kind.get(k, []) for c in t.get("claims") or []
+                        if isinstance(c, dict) and isinstance(c.get("claim"), str)]
     funcs = []
     for t in by_kind.get("func", []):
-        cs = t.get("claims") or []
-        if any("probably the runtime stub" in c.get("claim", "") for c in cs):
+        cs = [c for c in t.get("claims") or [] if isinstance(c, dict) and isinstance(c.get("claim"), str)]
+        if any("probably the runtime stub" in c["claim"] for c in cs):
             continue
         model = [c["claim"] for c in cs if c.get("by") != "rules"]
         rules = [c["claim"] for c in cs if c.get("by") == "rules" and not RUNTIME_STUB.search(c.get("claim", ""))]
         rules.sort(key=lambda x: ("is referenced from" in x, not re.search(r"string|calls|structure|constant|compares", x),
                                   len(x)))
-        lo, hi = t.get("lo") or 0, t.get("hi") or 0
+        lo, hi = (_addr(t.get(k)) for k in ("lo", "hi"))
         funcs.append((len(model), -lo, [f"### {t.get('name')} [{lo:#x}, {hi:#x})"] + [f"- {x}" for x in model]
                       + [f"- (rule fact) {x}" for x in rules[:6]]))
     funcs.sort(reverse=True)
@@ -486,6 +495,61 @@ def prompt(arm: str, p: str, **kw) -> list[dict]:
 
 # ---------------------------------------------------------------- model call
 
+def _root(endpoint: str) -> str:
+    return re.sub(r"/v1/?$", "", endpoint.rstrip("/"))
+
+
+def server_ctx(endpoint: str, default: int) -> int:
+    """The context, in tokens, one request may use: llama.cpp's /props (per slot), else default."""
+    try:
+        with urllib.request.urlopen(_root(endpoint) + "/props", timeout=10) as r:
+            doc = json.loads(r.read())
+        n = (doc.get("default_generation_settings") or {}).get("n_ctx") or doc.get("n_ctx")
+        return int(n) if n else default
+    except (OSError, ValueError, urllib.error.URLError):
+        return default
+
+
+def count_tokens(endpoint: str, text: str) -> int:
+    """Tokens in text by the server's own tokenizer (llama.cpp /tokenize); else a safe guess
+    (2 characters a token: code and hex addresses tokenize densely)."""
+    try:
+        req = urllib.request.Request(_root(endpoint) + "/tokenize", json.dumps({"content": text}).encode(),
+                                     {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return len(json.loads(r.read())["tokens"])
+    except (OSError, ValueError, KeyError, urllib.error.URLError):
+        return len(text) // 2 + 1
+
+
+MIN_ANSWER = 2500     # tokens: below this a whole program does not fit in the answer
+
+
+def fit(build_msgs, chars: int, *, endpoint: str, ctx: int, max_tokens: int, counter=count_tokens):
+    """(messages, answer tokens) that fit the server's context: the material is cut (chars down by
+    a quarter at a time) until the prompt leaves room for the answer. A 400 from an overfull
+    context stopped whole arms in the first round on the PC (2026-12-16)."""
+    while True:
+        msgs = build_msgs(chars)
+        used = sum(counter(endpoint, m["content"]) + 8 for m in msgs) + 64
+        room = ctx - used - 32
+        if room >= max_tokens or chars <= 1500:     # the answer gets what was asked; material gives way
+            if room < MIN_ANSWER:
+                raise ValueError(f"the prompt alone ({used} tokens) fills the {ctx}-token context")
+            return msgs, min(max_tokens, room)
+        chars = int(chars * 0.75)
+
+
+def _http_error(e: Exception) -> str:
+    if isinstance(e, urllib.error.HTTPError):
+        try:
+            body = e.read().decode("utf-8", "replace")[:500]
+        except OSError:
+            body = ""
+        return f"HTTP {e.code}: {body}"
+    return f"{type(e).__name__}: {e}"
+
+
 def chat(endpoint: str, messages: list[dict], *, model: str | None, max_tokens: int, timeout: float,
          key_env: str | None, seed: int) -> str:
     body = {"messages": messages, "max_tokens": max_tokens, "temperature": 0, "seed": seed,
@@ -521,6 +585,9 @@ def do_rebuild(a) -> None:
         raise SystemExit("the endpoint is not on this machine: the material leaves it, and a hosted model "
                          "costs money. Pass --allow-remote to do that on purpose.")
     out = os.path.join(a.out, a.arm)
+    ctx = server_ctx(a.endpoint, a.ctx or 16384)    # the server's per-slot context, never more than --ctx
+    ctx = min(ctx, a.ctx) if a.ctx else ctx
+    failed = 0
     for p in a.programs or ALL:
         if a.arm == "source" and p in REAL:
             continue                   # a whole real tool's source is not a prompt; the arm is for progs/
@@ -529,34 +596,53 @@ def do_rebuild(a) -> None:
             print(f"{p}: done already")
             continue
         os.makedirs(d, exist_ok=True)
-        run_dir = os.path.join(a.runs, p) if a.runs else None
-        code = a.code.replace("{p}", p) if a.code else None
-        base = a.baseline.replace("{p}", p) if a.baseline else None
-        msgs = prompt(a.arm, p, run_dir=run_dir, code=code, baseline=base, chars=a.prompt_chars)
-        log, t0 = [], time.time()
-        got = None
-        for rnd in range(1 + a.fix_rounds):
-            reply = chat(a.endpoint, msgs, model=a.model_name, max_tokens=a.max_tokens, timeout=a.timeout,
-                         key_env=a.key_env, seed=a.seed)
-            log.append({"round": rnd, "reply": reply})
-            got = extract(reply)
-            if not got:
-                msgs += [{"role": "assistant", "content": reply},
-                         {"role": "user", "content": "No ```c or ```python block was found. Send the whole program in one."}]
-                continue
-            path = _save(d, *got)
-            err = compile_rebuilt(path, os.path.join(d, "prog"))
-            if not err:
-                break
-            log[-1]["compile_error"] = err[:2000]
-            msgs += [{"role": "assistant", "content": reply},
-                     {"role": "user", "content": "It does not compile:\n" + err[:2000] + "\nSend the whole fixed program."}]
-        with open(os.path.join(d, "log.json"), "w") as f:
-            json.dump({"arm": a.arm, "program": p, "rounds": log, "seconds": round(time.time() - t0, 1),
-                       "endpoint_local": _local(a.endpoint), "model": a.model_name}, f, indent=1)
-        with open(os.path.join(d, "done.json"), "w") as f:
-            json.dump({"code": bool(got)}, f)
-        print(f"{p}: {'code' if got else 'no code'} after {len(log)} round(s)")
+        try:
+            one_rebuild(a, p, d, ctx)
+        except (OSError, ValueError, KeyError, urllib.error.URLError) as e:
+            # one program's failure (a missing report, a refused request) is that program's, not the arm's:
+            # no done.json, so a rerun tries it again; compare counts it as not rebuilt
+            failed += 1
+            with open(os.path.join(d, "error.json"), "w") as f:
+                json.dump({"arm": a.arm, "program": p, "error": _http_error(e), "at": time.time()}, f, indent=1)
+            print(f"{p}: failed: {_http_error(e)}", file=sys.stderr)
+    if failed:
+        print(f"{a.arm}: {failed} program(s) failed (error.json in their folders)", file=sys.stderr)
+
+
+def one_rebuild(a, p: str, d: str, ctx: int) -> None:
+    run_dir = os.path.join(a.runs, p) if a.runs else None
+    code = a.code.replace("{p}", p) if a.code else None
+    base = a.baseline.replace("{p}", p) if a.baseline else None
+    first = lambda chars: prompt(a.arm, p, run_dir=run_dir, code=code, baseline=base, chars=chars)
+    log, t0 = [], time.time()
+    got, follow = None, []          # follow: the last reply and what was wrong with it
+    for rnd in range(1 + a.fix_rounds):
+        msgs, mt = fit(lambda chars, f=follow: first(chars) + f, a.prompt_chars, endpoint=a.endpoint, ctx=ctx,
+                       max_tokens=a.max_tokens)
+        reply = chat(a.endpoint, msgs, model=a.model_name, max_tokens=mt, timeout=a.timeout,
+                     key_env=a.key_env, seed=a.seed)
+        log.append({"round": rnd, "reply": reply, "material_chars": len(msgs[1]["content"]), "max_tokens": mt})
+        got = extract(reply)
+        if not got:
+            follow = [{"role": "assistant", "content": reply},
+                      {"role": "user", "content": "No ```c or ```python block was found. Send the whole program in one."}]
+            continue
+        path = _save(d, *got)
+        err = compile_rebuilt(path, os.path.join(d, "prog"))
+        if not err:
+            break
+        log[-1]["compile_error"] = err[:2000]
+        # only the last attempt goes back, never the whole history: it has to fit the context
+        follow = [{"role": "assistant", "content": reply},
+                  {"role": "user", "content": "It does not compile:\n" + err[:2000] + "\nSend the whole fixed program."}]
+    with open(os.path.join(d, "log.json"), "w") as f:
+        json.dump({"arm": a.arm, "program": p, "rounds": log, "seconds": round(time.time() - t0, 1),
+                   "endpoint_local": _local(a.endpoint), "model": a.model_name, "ctx": ctx}, f, indent=1)
+    with open(os.path.join(d, "done.json"), "w") as f:
+        json.dump({"code": bool(got)}, f)
+    if os.path.exists(os.path.join(d, "error.json")):
+        os.replace(os.path.join(d, "error.json"), os.path.join(d, "error-earlier.json"))
+    print(f"{p}: {'code' if got else 'no code'} after {len(log)} round(s)")
 
 
 def _save(d: str, lang: str, code: str) -> str:
@@ -596,12 +682,19 @@ def run_rebuilt(d: str, case: dict) -> dict:
 def compare_one(d: str, cs: list[dict]) -> dict:
     src = next((os.path.join(d, n) for n in ("main.c", "main.py") if os.path.exists(os.path.join(d, n))), None)
     res = {"code": bool(src), "compiled": False, "cases": len(cs), "pass": 0, "by_kind": {}, "fails": []}
+    if not os.path.exists(os.path.join(d, "done.json")) and os.path.exists(os.path.join(d, "error.json")):
+        # the harness or the server failed (a missing report, a refused request): not the model's
+        # score, so no rate; score lists the program as missing
+        with open(os.path.join(d, "error.json")) as f:
+            return {"harness_error": json.load(f).get("error", "?"), "cases": len(cs)}
     if not src:
+        res["rate"] = 0.0
         return res
     err = compile_rebuilt(src, os.path.join(d, "prog"))
     res["compiled"] = err is None
     if err:
         res["compile_error"] = err[:500]
+        res["rate"] = 0.0
         return res
     line_score = 0.0
     for c in cs:
@@ -630,6 +723,9 @@ def do_compare(a) -> None:
             continue
         out[p] = compare_one(d, load_cases(a.cases, p))
         r = out[p]
+        if "harness_error" in r:
+            print(f"{p:8s} not rebuilt: {r['harness_error'][:120]}")
+            continue
         print(f"{p:8s} compiled={r['compiled']!s:5s} pass {r['pass']}/{r['cases']}"
               + (f"  lines {r['line_rate']:.2f}" if 'line_rate' in r else ""))
     with open(os.path.join(a.rebuilt, "scores.json"), "w") as f:
@@ -651,15 +747,16 @@ def do_score(a) -> None:
     for d in a.dirs:
         with open(os.path.join(d, "scores.json")) as f:
             s = json.load(f)["programs"]
-        arms[os.path.basename(os.path.normpath(d))] = {p: s[p].get("rate", 0.0) if p in s else None for p in ALL}
+        arms[os.path.basename(os.path.normpath(d))] = {p: s[p].get("rate") if p in s and "harness_error" not in s[p]
+                                                       else None for p in ALL}
     for suite, progs in (("own programs (progs/)", list(PROGRAMS)), ("real tools", list(REAL))):
         if not any(arms[n][p] is not None for n in arms for p in progs):
             print(f"\n== {suite}: no rewrites scored")
             continue
         print(f"\n== {suite}: mean pass rate over programs, 95% interval with programs resampled")
-        print(f"{'arm':14s} {'mean':>5s}  interval     >=90%  missing")
+        print(f"{'arm':14s} {'mean':>5s}  interval     >=90%  missing (not run, or the harness or server failed: error.json)")
         for name, rates in arms.items():
-            v = [rates[p] or 0.0 for p in progs]
+            v = [rates[p] for p in progs if rates[p] is not None]
             gone = [p for p in progs if rates[p] is None]
             if len(gone) == len(progs):
                 continue
@@ -767,6 +864,7 @@ def main(argv=None) -> None:
     rb.add_argument("--out", required=True); rb.add_argument("--programs", nargs="*")
     rb.add_argument("--fix-rounds", type=int, default=2); rb.add_argument("--max-tokens", type=int, default=6000)
     rb.add_argument("--timeout", type=float, default=1800); rb.add_argument("--seed", type=int, default=1)
+    rb.add_argument("--ctx", type=int, help="tokens per request (default: ask the server, else 16384)")
     rb.add_argument("--key-env", help="environment variable holding an API key (hosted endpoints)")
     rb.add_argument("--allow-remote", action="store_true")
     cp = sub.add_parser("compare"); cp.add_argument("--rebuilt", required=True)

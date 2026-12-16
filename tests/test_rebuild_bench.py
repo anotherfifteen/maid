@@ -172,12 +172,86 @@ def test_baseline_parses_orders_and_checks_quotes():
 
 
 def test_h2h_reads_cost_from_maid_and_baseline(tmp_path):
-    (tmp_path / "report.json").write_text(json.dumps({"usage": {
-        "purpose": {"calls": 2, "prompt_tokens": 100, "completion_tokens": 20, "seconds": 1.5},
-        "judge": {"calls": 1, "prompt_tokens": 30, "completion_tokens": 5, "seconds": 0.5}}}))
+    # maid's record is role -> purpose -> counters; summing one level read 0 (job 96)
+    nested = {"author": {"claims": {"calls": 2, "prompt_tokens": 100, "completion_tokens": 20, "seconds": 1.5}},
+              "judge": {"review": {"calls": 1, "prompt_tokens": 30, "completion_tokens": 5, "seconds": 0.5}}}
+    (tmp_path / "report.json").write_text(json.dumps({"usage": nested}))
     u = h2h.usage(str(tmp_path))
     assert (u["prompt"], u["completion"], u["model_seconds"]) == (130, 25, 2.0)
+    assert h2h.main(["budget", "--runs", str(tmp_path.parent), "--program", tmp_path.name]) is None
+    # no usage in report.json: the run database's meta row
+    import sqlite3
+    db = tmp_path / "db"
+    db.mkdir()
+    (db / "report.json").write_text("{}")
+    con = sqlite3.connect(db / "maid.db")
+    con.execute("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+    con.execute("INSERT INTO meta VALUES('usage', ?)", (json.dumps(nested),))
+    con.commit()
+    con.close()
+    assert h2h.usage(str(db))["prompt"] == 130
+    assert "no report.md" in h2h.check(str(db))
     m = tmp_path / "b"
     m.mkdir()
     (m / "meta.json").write_text(json.dumps({"prompt_tokens": 40, "completion_tokens": 10, "seconds": 2}))
     assert h2h.usage(str(m))["prompt"] + h2h.usage(str(m))["completion"] == 50
+
+
+def test_fit_cuts_material_to_leave_room_for_the_answer():
+    built = []
+
+    def build(chars):
+        built.append(chars)
+        return [{"role": "system", "content": "s"}, {"role": "user", "content": "x" * chars}]
+    count = lambda _e, text: len(text) // 2
+    msgs, mt = rebuild.fit(build, 26000, endpoint="-", ctx=16384, max_tokens=5000, counter=count)
+    used = sum(count(None, m["content"]) + 8 for m in msgs) + 64
+    assert used + mt <= 16384 and mt == 5000 and built[0] == 26000 and len(built) > 1
+    msgs, mt = rebuild.fit(build, 4000, endpoint="-", ctx=16384, max_tokens=5000, counter=count)
+    assert mt == 5000 and len(msgs[1]["content"]) == 4000
+    with pytest.raises(ValueError):           # a prompt that cannot leave room for a program
+        rebuild.fit(lambda c: [{"role": "user", "content": "x" * 40000}], 26000, endpoint="-", ctx=16384,
+                    max_tokens=5000, counter=count)
+
+
+def test_one_failing_program_does_not_stop_the_arm(tmp_path, monkeypatch):
+    import urllib.error
+    calls = []
+
+    def chat(endpoint, msgs, **kw):
+        calls.append(len(msgs[1]["content"]))
+        raise urllib.error.HTTPError("u", 400, "Bad Request", {}, None)
+    monkeypatch.setattr(rebuild, "chat", chat)
+    monkeypatch.setattr(rebuild, "server_ctx", lambda e, d: d)
+    monkeypatch.setattr(rebuild, "count_tokens", lambda e, t: len(t) // 2)
+    a = rebuild.argparse.Namespace(endpoint="http://127.0.0.1:9/v1", allow_remote=False, out=str(tmp_path), arm="report",
+                                   ctx=16384, programs=["lru", "glob"], runs=str(tmp_path / "missing"), code=None,
+                                   baseline=None, prompt_chars=26000, fix_rounds=2, max_tokens=5000, model_name=None,
+                                   timeout=5, key_env=None, seed=1)
+    rebuild.do_rebuild(a)                     # no report for either program: both recorded, neither stops the arm
+    for p in ("lru", "glob"):
+        err = json.loads((tmp_path / "report" / p / "error.json").read_text())
+        assert "FileNotFoundError" in err["error"] and not (tmp_path / "report" / p / "done.json").exists()
+    a.arm = "none"
+    rebuild.do_rebuild(a)
+    assert "HTTP 400" in json.loads((tmp_path / "none" / "lru" / "error.json").read_text())["error"]
+    r = rebuild.compare_one(str(tmp_path / "none" / "lru"), [])
+    assert "harness_error" in r and "rate" not in r
+
+
+def test_baseline_survives_a_refused_call(monkeypatch):
+    import urllib.error
+    seen = []
+
+    def call(a, system, user, max_tokens):
+        seen.append(len(user))
+        if len(user) > 100:
+            raise urllib.error.HTTPError("u", 400, "Bad Request", {}, None)
+        return "{}", 1, 1
+    monkeypatch.setattr(baseline, "call", call)
+    c = baseline.Calls(None)
+    assert c("s", "x" * 150, 10) == ("{}", 1, 1) and seen == [150, 75 + len("\n[... cut to fit]")]
+    assert c("s", "x" * 1000, 10) == ("", 0, 0) and c.failed == 1
+    c("s", "x" * 1000, 10)
+    with pytest.raises(SystemExit):
+        c("s", "x" * 1000, 10)
