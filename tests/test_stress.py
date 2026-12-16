@@ -42,8 +42,8 @@ def _why_not_done(db: str) -> list:
     con = connect(db)
     out = [get_meta(con, "status"), get_meta(con, "elapsed"), get_meta(con, "agents"),
            [tuple(r) for r in con.execute("SELECT kind, state, COUNT(*) FROM tasks GROUP BY 1, 2")],
-           [tuple(r) for r in con.execute("SELECT id, kind, state, owner, attempts FROM tasks "
-                                          "WHERE state IN ('in_progress', 'review', 'blocked')")][:5]]
+           [tuple(r) for r in con.execute("SELECT id, kind, state, owner, reviewer, attempts, lo, hi FROM tasks "
+                                          "WHERE state IN ('in_progress', 'review', 'blocked') ORDER BY id")][:8]]
     for t in con.execute("SELECT id, kind, state, attempts FROM tasks WHERE state != 'done'").fetchall()[:5]:
         last = con.execute("SELECT kind, body FROM thread WHERE task_id = ? AND kind IN ('review', 'rejected', "
                            "'comment') ORDER BY id DESC LIMIT 3", (t["id"],)).fetchall()
@@ -82,6 +82,10 @@ def test_killed_at_arbitrary_moments_then_resumed(tmp_path, delays):
         p.wait(30)
     t0 = time.time()
     done = subprocess.run(base + ["--resume"], capture_output=True, text=True, timeout=300)
-    assert done.returncode == 0, (done.stderr[-800:], done.stdout[-600:], round(time.time() - t0), _why_not_done(db))
+    if done.returncode != 0:  # printed whole: pytest shortens a long assertion message
+        print("seconds", round(time.time() - t0), "stderr", done.stderr[-800:])
+        for x in _why_not_done(db):
+            print(x)
+    assert done.returncode == 0
     assert get_meta(connect(db), "status") == "complete"
     consistent(db)
