@@ -40,7 +40,10 @@ def consistent(db: str) -> None:
 def _why_not_done(db: str) -> list:
     """For a failure message: the run's status and each unfinished task's last review reasons."""
     con = connect(db)
-    out = [get_meta(con, "status")]
+    out = [get_meta(con, "status"), get_meta(con, "elapsed"), get_meta(con, "agents"),
+           [tuple(r) for r in con.execute("SELECT kind, state, COUNT(*) FROM tasks GROUP BY 1, 2")],
+           [tuple(r) for r in con.execute("SELECT id, kind, state, owner, attempts FROM tasks "
+                                          "WHERE state IN ('in_progress', 'review', 'blocked')")][:5]]
     for t in con.execute("SELECT id, kind, state, attempts FROM tasks WHERE state != 'done'").fetchall()[:5]:
         last = con.execute("SELECT kind, body FROM thread WHERE task_id = ? AND kind IN ('review', 'rejected', "
                            "'comment') ORDER BY id DESC LIMIT 3", (t["id"],)).fetchall()
@@ -77,7 +80,8 @@ def test_killed_at_arbitrary_moments_then_resumed(tmp_path, delays):
         time.sleep(delay)
         p.send_signal(signal.SIGKILL)
         p.wait(30)
+    t0 = time.time()
     done = subprocess.run(base + ["--resume"], capture_output=True, text=True, timeout=300)
-    assert done.returncode == 0, (done.stderr[-800:], _why_not_done(db))
+    assert done.returncode == 0, (done.stderr[-800:], done.stdout[-600:], round(time.time() - t0), _why_not_done(db))
     assert get_meta(connect(db), "status") == "complete"
     consistent(db)
