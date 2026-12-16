@@ -80,7 +80,7 @@ def test_old_rule_called_every_class_a_debugger_check():
 
 
 def test_every_new_headline_passes_the_validator():
-    from tests.test_fable_review import _rules_on
+    from test_fable_review import _rules_on
     for label, text in BANK:
         if not label:
             continue
@@ -99,7 +99,7 @@ def test_a_peb_getter_is_noted_in_the_disassembly(tmp_path):
     from maid.db import connect
     from maid.evidence import EvidenceStore
     from maid.tools import Tools
-    from tests.conftest import CC
+    from conftest import CC
     if shutil.which(CC) is None:
         pytest.skip("no compiler")
     src = tmp_path / "g.c"

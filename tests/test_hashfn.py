@@ -7,7 +7,7 @@ import pytest
 
 from maid import apihash, hashfn
 from maid.binary import open_binary
-from tests.conftest import CC
+from conftest import CC
 
 
 @pytest.fixture(scope="module")
