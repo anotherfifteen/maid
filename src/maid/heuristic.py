@@ -75,6 +75,18 @@ def _guard(rule, *args, **kw) -> list:
         return []
 
 
+
+def _summarised(name: str, notes: list[dict]) -> dict:
+    """One traceable line for a module or chunk with nothing notable, restating a member's note. A note
+    about key material is skipped where another exists: restated here it would cite only the note,
+    and the validator rightly wants a key claim to cite the key bytes and the loading instruction, so
+    the task would fail every attempt and block the run (seen on /usr/bin/grep, tar and find)."""
+    from .validator import KEY_RE
+
+    r = next((n for n in notes if not KEY_RE.search(n["text"])), notes[0])
+    text = r["text"].split(" [kind=")[0]
+    return _claim(f"{name} holds code summarised as: {text}", "data", [_cite(r["ev_id"], text)], "low")
+
 class HeuristicModel:
     name = "heuristic"
     _arg_regs = SYSV_ARGS
@@ -971,9 +983,7 @@ class HeuristicModel:
             text = r["text"].split(" [kind=")[0]
             out.append(_claim(f"In {name}: {text}", "behavior", [_cite(r["ev_id"], text)], "medium"))
         if not out and notes:
-            text = notes[0]["text"].split(" [kind=")[0]
-            out.append(_claim(f"{name} holds code summarised as: {text}", "data", [_cite(notes[0]["ev_id"], text)],
-                              "low"))
+            out.append(_summarised(name, notes))
         return out
 
     def _module(self, task, recs):
@@ -1000,9 +1010,7 @@ class HeuristicModel:
             kind = "identity" if "[kind=identity" in r["text"] else "behavior"
             out.append(_claim(said, kind, [_cite(r["ev_id"], text)], "medium"))
         if not out and notes:  # nothing notable: one traceable line, so the module is accounted for
-            text = notes[0]["text"].split(" [kind=")[0]
-            out.append(_claim(f"{name} holds code summarised as: {text}", "data", [_cite(notes[0]["ev_id"], text)],
-                              "low"))
+            out.append(_summarised(name, notes))
         return out
 
     def _rollup(self, task, recs):
