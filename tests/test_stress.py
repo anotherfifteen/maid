@@ -37,6 +37,17 @@ def consistent(db: str) -> None:
     assert held == 0
 
 
+def _why_not_done(db: str) -> list:
+    """For a failure message: the run's status and each unfinished task's last review reasons."""
+    con = connect(db)
+    out = [get_meta(con, "status")]
+    for t in con.execute("SELECT id, kind, state, attempts FROM tasks WHERE state != 'done'").fetchall()[:5]:
+        last = con.execute("SELECT kind, body FROM thread WHERE task_id = ? AND kind IN ('review', 'rejected', "
+                           "'comment') ORDER BY id DESC LIMIT 3", (t["id"],)).fetchall()
+        out.append((tuple(t), [(r["kind"], r["body"][:300]) for r in last]))
+    return out
+
+
 def test_many_workers_on_one_board(elf_pair, tmp_path):
     db = str(tmp_path / "many.db")
     c = Coordinator(db, Binary(elf_pair[1]), __import__("maid.heuristic", fromlist=["x"]).HeuristicModel(),
@@ -67,6 +78,6 @@ def test_killed_at_arbitrary_moments_then_resumed(tmp_path, delays):
         p.send_signal(signal.SIGKILL)
         p.wait(30)
     done = subprocess.run(base + ["--resume"], capture_output=True, text=True, timeout=300)
-    assert done.returncode == 0, done.stderr[-800:]
+    assert done.returncode == 0, (done.stderr[-800:], _why_not_done(db))
     assert get_meta(connect(db), "status") == "complete"
     consistent(db)
