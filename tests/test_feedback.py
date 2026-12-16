@@ -1,5 +1,5 @@
 """Analyst verdicts: marked right or wrong by the user, applied only with the user's confirmation,
-and fed back into the report, the ledger, the knowledge base and the accuracy bank."""
+and fed back into the report, the knowledge base and the accuracy bank."""
 
 import json
 import os
@@ -61,7 +61,7 @@ def test_report_claims_carry_stable_ids(run):
     assert ids == [c["id"] for t in collect(con)["tasks"] for c in t["claims"]]  # the same every time
 
 
-def test_wrong_with_correction_changes_report_ledger_and_kb(run, user, capsys):
+def test_wrong_with_correction_changes_report_and_kb(run, user, capsys):
     db, binary, out = run
     c = _func_claim(db, binary)
     assert cli(["feedback", "mark", c["id"], "wrong", "--db", db, "--why", "it reads argv, not a file",
@@ -79,8 +79,6 @@ def test_wrong_with_correction_changes_report_ledger_and_kb(run, user, capsys):
     fix = next(x for x in t["claims"] if x.get("by") == "analyst")
     assert fix["claim"] == "It parses the command line." and fix["cites"][0]["ev"] == v["ev_id"]
     assert fix["cites"][0]["quote"] in rec["text"].splitlines()  # cited like any other claim
-    row = con.execute("SELECT * FROM ledger WHERE kind='refuted' AND text = ?", (c["claim"]["claim"],)).fetchone()
-    assert row["by"] == "analyst" and row["status"] == "refuted"
     k = kb.connect()
     assert k.execute("SELECT COUNT(*) FROM entries WHERE label='parse_args' AND source='analyst'").fetchone()[0] == 1
     assert cli(["report", "--db", db, "--out", out]) == 0

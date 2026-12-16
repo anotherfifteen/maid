@@ -1,11 +1,8 @@
-"""Bottom-up summaries: leaves first, then modules, then the whole program.
+"""Module summaries for large programs: modules, then the whole program.
 
-Three pieces, all computed by code from the linear sweep:
-
-  heights   the call graph over the inventory's functions, its strongly connected components
-            (recursion) collapsed, and each function's height: 0 for a leaf, 1 + the highest
-            callee otherwise. The coordinator ranks func tasks by height, so callees are explained
-            before their callers and a caller's prompt carries its callees' verified notes.
+Leaves-first ordering with callees' notes in each caller's prompt was measured and removed: it
+added no truth and cost 14% of tokens (docs/ABLATION.md). Two pieces remain, computed by code
+from the linear sweep, and used only when a program has MIN_FUNCS functions or more:
 
   modules   consecutive functions grouped the way a linker lays out object files: compilers
             emit one translation unit's functions together, and calls between near neighbours
@@ -25,13 +22,12 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
-from typing import Iterable
 
 WINDOW = 8  # neighbours on each side whose calls count towards a boundary's affinity
 MIN_MODULE = 3
 MAX_MODULE = 16
 FAN = 12  # summaries one module task (or the rollup) reads
-MIN_FUNCS = 24  # below this the rollup reads every function's notes directly
+MIN_FUNCS = 48  # below this the rollup reads every function's notes directly (modules only where needed to fit; docs/ABLATION.md)
 
 
 def call_edges(sweep: dict, funcs: list[tuple[int, int]]) -> dict[int, set[int]]:
@@ -50,64 +46,6 @@ def call_edges(sweep: dict, funcs: list[tuple[int, int]]) -> dict[int, set[int]]
             if funcs[i][0] != ins.target:
                 out[funcs[i][0]].add(ins.target)
     return out
-
-
-def heights(edges: dict[int, set[int]]) -> dict[int, int]:
-    """Height of every node: 0 for a leaf; a recursive group shares one height. Iterative Tarjan,
-    which emits each component after every component it reaches, so callees come first."""
-    index: dict[int, int] = {}
-    low: dict[int, int] = {}
-    on: set[int] = set()
-    stack: list[int] = []
-    comp: dict[int, int] = {}
-    comps: list[list[int]] = []
-    n = 0
-    for root in edges:
-        if root in index:
-            continue
-        work = [(root, iter(sorted(edges.get(root, ()))))]
-        index[root] = low[root] = n
-        n += 1
-        stack.append(root)
-        on.add(root)
-        while work:
-            v, it = work[-1]
-            pushed = False
-            for w in it:
-                if w not in index:
-                    index[w] = low[w] = n
-                    n += 1
-                    stack.append(w)
-                    on.add(w)
-                    work.append((w, iter(sorted(edges.get(w, ())))))
-                    pushed = True
-                    break
-                if w in on:
-                    low[v] = min(low[v], index[w])
-            if pushed:
-                continue
-            work.pop()
-            if work:
-                low[work[-1][0]] = min(low[work[-1][0]], low[v])
-            if low[v] == index[v]:
-                group = []
-                while True:
-                    w = stack.pop()
-                    on.discard(w)
-                    comp[w] = len(comps)
-                    group.append(w)
-                    if w == v:
-                        break
-                comps.append(group)
-    h = [0] * len(comps)
-    for ci, group in enumerate(comps):  # callees' components were emitted earlier
-        best = -1
-        for v in group:
-            for w in edges.get(v, ()):
-                if comp[w] != ci:
-                    best = max(best, h[comp[w]])
-        h[ci] = best + 1
-    return {v: h[comp[v]] for v in comp}
 
 
 def modules(los: list[int], edges: dict[int, set[int]], lo_size: int | None = None,

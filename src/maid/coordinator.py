@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import ablate, bottomup, callgraph, chunks, flow, pin, procs, specialists, vm
+from . import bottomup, callgraph, chunks, flow, pin, procs, vm
 from .binary import Binary
 from .board import Board
 from .coverage import Coverage, compute
@@ -53,7 +53,7 @@ class Coordinator:
     def __init__(self, db_path: str, binary: Binary, model: Any, workers: dict[str, int] | None = None,
                  lease: float = 120.0, poll: float = 0.05, timeout: float | None = None, strict: bool | str = False,
                  log=print, judge_model: Any = None, model_wait: float = 600.0,
-                 critic: str = "headline", synth_model: Any = None, procs: list[list[str]] | None = None,
+                 synth_model: Any = None, procs: list[list[str]] | None = None,
                  symbolic: bool = True):
         """procs: command lines of extra worker processes (`maid worker ...`), started after the sweep
         and stopped with the run; the rules are CPU-bound Python, so threads share one core (R5)."""
@@ -62,7 +62,6 @@ class Coordinator:
         self.procs: dict = {}  # name -> Popen
         self.outage = Outage(wait=model_wait)
         self.judge_model = judge_model
-        self.critic = critic
         self.symbolic = symbolic
         self.synth_model = synth_model  # the optional big-model pass: the rollup only, user-approved
         self.binary = binary
@@ -104,7 +103,7 @@ class Coordinator:
     def _worker(self, name: str, role: str) -> Worker:
         w = Worker(name, role, self.db_path, self.binary, self.model, self.stop,
                    self.lease, self.poll, self.strict, judge_model=self.judge_model, outage=self.outage,
-                   critic=self.critic, synth_model=self.synth_model, symbolic=self.symbolic)
+                   synth_model=self.synth_model, symbolic=self.symbolic)
         w.start()
         return w
 
@@ -213,12 +212,10 @@ class Coordinator:
             self._enrich(task, "library functions", library)
             funcs = [(it["lo"], it["hi"]) for it in items if it["kind"] == "func" and it["lo"] not in members]
             edges: dict = {}
-            height: dict = {}
 
             def graph():
                 edges.update(bottomup.call_edges(sweep_ins, funcs))
-                height.update(bottomup.heights(edges))
-            self._enrich(task, "call-graph heights", graph)
+            self._enrich(task, "call graph", graph)
 
             def limits():  # the call and jump sites whose target static analysis cannot name
                 summary, kept = callgraph.summarize(
@@ -237,11 +234,9 @@ class Coordinator:
             for it in items:
                 if it["kind"] == "func" and it["lo"] in members:
                     continue
-                # Bottom-up: leaves first, so a caller is explained with its callees' verified notes
-                # in hand; among equals, the most-called first.
                 pri = 0
-                if it["kind"] == "func" and not ablate.off("bottomup"):
-                    pri = 10 + 2 * max(0, 15 - height.get(it["lo"], 0)) + (1 if calls_to.get(it["lo"], 0) > 1 else 0)
+                if it["kind"] == "func":  # functions before regions and data; the most-called first
+                    pri = 10 + (1 if calls_to.get(it["lo"], 0) > 1 else 0)
                 payload = {"name": it["name"], "section": it["section"], "source": it["source"]}
                 deps: list[int] = []
                 if it["kind"] == "func" and chunked:  # too long for one prompt: read in parts (chunks.py)
@@ -317,7 +312,7 @@ class Coordinator:
     def _modules(self, funcs: list[tuple[int, int]], edges: dict, func_ids: dict[int, int]) -> None:
         """Module tasks over the functions, then modules of modules, so the rollup reads a few
         cited summaries. Each waits for its members (deps); small binaries need none."""
-        if len(funcs) < bottomup.MIN_FUNCS or ablate.off("bottomup"):
+        if len(funcs) < bottomup.MIN_FUNCS:
             return
         hi_of = dict(funcs)
         level = []  # (task id, lo, hi)
@@ -339,25 +334,6 @@ class Coordinator:
                 nxt.append((tid, lo, hi))
             level = nxt
         self.log(f"[coordinator] {first} modules over {len(funcs)} functions, {depth} level(s)")
-
-    def _specialists(self) -> None:
-        """Once every function is explained: one task per domain over the functions it touches."""
-        if ablate.off("specialists"):
-            with tx(self.con):
-                set_meta(self.con, "specialists", "ablated")
-            return
-        picked = specialists.select(self.con, self.binary.sha256)
-        for domain, ids in picked.items():
-            for i in range(0, len(ids), specialists.MAX_MEMBERS):
-                part = ids[i:i + specialists.MAX_MEMBERS]
-                key = f"{domain}:{i // specialists.MAX_MEMBERS}"
-                self.board.add("special", key, None, None, 6,
-                               {"domain": domain, "members": part, "name": f"{domain}_{i // specialists.MAX_MEMBERS}"},
-                               deps=part)
-        with tx(self.con):
-            set_meta(self.con, "specialists", ",".join(f"{d}={len(v)}" for d, v in picked.items()) or "none")
-        if picked:
-            self.log("[coordinator] specialists: " + ", ".join(f"{d} over {len(v)} functions" for d, v in picked.items()))
 
     def run(self) -> RunResult:
         start = time.time()
@@ -394,10 +370,6 @@ class Coordinator:
                 else:  # idle: back off to at most 1 s, so the loop does not compete with the workers
                     pause = min(1.0, pause * 2)
                 last_counts = counts
-                if (cov.functions_total and cov.functions_done == cov.functions_total
-                        and get_meta(self.con, "specialists") is None):
-                    self._specialists()
-                    cov = compute(self.con)
                 if cov.ready_for_rollup and self.board.find("rollup", "all") is None:
                     self.board.add("rollup", "all", priority=100)
                     cov = compute(self.con)

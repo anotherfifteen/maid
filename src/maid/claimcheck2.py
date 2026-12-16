@@ -570,8 +570,6 @@ VERB_ALLOC = re.compile(r"\b(allocat\w*|reserv\w*)\b[^.;]{0,60}?\b(?:via|using|w
                         r"([A-Za-z_]\w*?)(?:@plt|@got)?\b|\b(free(?:s|ing)?|releas\w*|deallocat\w*)\b[^.;]{0,60}?"
                         r"\b(?:via|using|with|through|by\s+calling|calls?)\s+([A-Za-z_]\w*?)(?:@plt|@got)?\b",
                         re.IGNORECASE)
-LOOP_N = re.compile(r"\b(?:loops?|iterates?|repeats?|runs?)\b[^.;]{0,30}?\b(?:up\s+to\s+|at\s+most\s+|exactly\s+)?"
-                    r"(0x[0-9a-fA-F]+|\d+)\s+times\b", re.IGNORECASE)
 
 
 class LoopShapes:
@@ -595,42 +593,6 @@ class LoopShapes:
                             f"{name} {'releases' if alloc else 'allocates'} memory; it does not "
                             f"{'allocate' if alloc else 'free'} it", [c.site for c in self.calls([f])
                                                                     if _same(c.name, name)][:4], m.span()))
-        return out
-
-    def _loop_bound(self, text: str, task: dict) -> list:
-        """ "loops up to 32 times": a counted loop compares with its bound, or a multiple or fraction of it
-        (a stride, an unrolled step, an end pointer), or starts a down-counter at it. If no immediate in
-        the function is any of those, the bound is not that number."""
-        from .claimcheck import Fact
-        out = []
-        for m in LOOP_N.finditer(text):
-            n = int(m.group(1), 16) if m.group(1).lower().startswith("0x") else int(m.group(1))
-            if n < 3:
-                continue  # "loops 2 times" is an unrolled pair as often as a counted loop
-            f = self.clause_func(task, text, m.start())
-            if f is None:
-                continue
-            ins = self.b.decode(f.lo, f.hi)
-            if not any(i.flow == "cjump" and i.target is not None and i.target <= i.addr for i in ins):
-                continue  # no backward branch: no loop this can read (it may be in a callee)
-            ok = set()
-            for k in (1, 2, 4, 8, 16, 32, 64):
-                ok |= {n * k, n * k - 1, n * k + 1, n * k - k}
-                if n % k == 0:
-                    ok |= {n // k, n // k - 1, n // k + 1}
-            imms = set()
-            for i in ins:
-                for v in re.findall(r"(?<![\w])(-?0x[0-9a-fA-F]+|-?\d+)\b", i.text.split(" ", 1)[-1]):
-                    try:
-                        x = int(v, 16) if "0x" in v.lower() else int(v)
-                    except ValueError:
-                        continue
-                    imms.add(abs(x))
-            if imms & ok:
-                continue
-            out.append(Fact("loopbound", "refuted", m.group(0), f"no immediate in {f.name} is {n}, a multiple or "
-                            f"fraction of it, or one off: its loops compare with other bounds",
-                            [f.lo], m.span()))
         return out
 
 

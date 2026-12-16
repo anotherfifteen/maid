@@ -1,4 +1,5 @@
 #!/bin/sh
+# Historical: needs maid at 6982c3c or earlier (MAID_ABLATE and the removed subsystems; docs/ABLATION.md).
 # mem: 6G
 # Subsystem ablation, 9B (docs/ABLATION.md). Six arms on six fresh self-play programs (seeds 9001-9006,
 # 18 templates, ~30 functions each, so module tasks and specialists fire): full (seed 1), full2 (seed 2,

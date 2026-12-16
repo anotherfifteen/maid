@@ -93,14 +93,3 @@ class OracleCritic:
             return {"verdict": "alternative" if any(p in text for p in self.planted) else "claim"}
         return {"alternative": "something else", "check": {"tool": "xrefs.to", "args": {"addr": "0x0"}}}
 
-
-def test_critic_is_scored_on_the_same_cases(finished_run):
-    from maid.judgebench import score_critic
-    con, sha = finished_run
-    cases = build(con, sha, limit=40)
-    planted = {c.claim["claim"] for c in cases if c.planted}
-    store = EvidenceStore(con, sha)
-    o = OracleCritic(planted)
-    res = score_critic(cases, o, o, store).as_dict()
-    assert res["planted"]["refuted"] == len(planted) and res["planted_refuted_rate"] == 1.0
-    assert res["true"]["refuted"] == 0 and res["true"]["kept"] == res["true"]["cases"]

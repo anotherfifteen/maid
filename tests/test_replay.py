@@ -80,7 +80,7 @@ def _model_claims(db):
 
 # one worker per role: the order tasks finish in decides which notes a later prompt holds, and a
 # replay answers only prompts it has seen
-ORDER = ["--workers", "triage=1,disasm=1,strings=1,function=1,verify=1", "--critic", "off", "--judge", "interpretive",
+ORDER = ["--agents", "multi", "--workers", "triage=1,disasm=1,strings=1,function=1,verify=1", "--judge", "interpretive",
          "--quiet", "--timeout", "300"]
 
 

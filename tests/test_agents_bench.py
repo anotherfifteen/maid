@@ -43,11 +43,10 @@ def test_usage_is_counted_per_purpose():
         m.act([], {"type": "object"}, SimpleNamespace(task={"kind": "func"}))
         m.act([], {"type": "object"}, SimpleNamespace(task={"kind": "module"}))
         m.act([], {"type": "object"})
-        m.critique([], {"type": "object"})
         m.judge_explained([{"claim": "c", "cites": []}], ["e"])
         u = usage_of(m)
         assert u["author"]["calls"] == 2 and u["author"]["prompt_tokens"] == 200 and u["author"]["completion_tokens"] == 14
-        assert u["summary"]["calls"] == u["critic"]["calls"] == u["judge"]["calls"] == 1
+        assert u["summary"]["calls"] == u["judge"]["calls"] == 1
         assert all(v["seconds"] >= 0 for v in u.values())
         both = usage_of(FallbackModel([m, m]))  # a fallback pair reports what each server answered
         assert both["author"]["calls"] == 4

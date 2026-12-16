@@ -503,49 +503,20 @@ def test_bytecode_interpreter_gets_a_vm_task(tmp_path, opt):
     assert not [r[0] for r in c.con.execute("SELECT body FROM thread WHERE kind = 'rejected'")]
 
 
-def test_bottom_up_modules_and_leaves_first(elf_pair, tmp_path, monkeypatch):
+def test_bottom_up_modules(elf_pair, tmp_path, monkeypatch):
     """Modules summarise their members, modules of modules summarise those, and the rollup
-    reads the top modules; func tasks are ranked so callees come before callers."""
+    reads the top modules (built only for binaries with bottomup.MIN_FUNCS functions)."""
     from maid import bottomup
     monkeypatch.setattr(bottomup, "MIN_FUNCS", 1)
     monkeypatch.setattr(bottomup, "FAN", 2)
     monkeypatch.setattr(bottomup, "MAX_MODULE", 3)
     b, c, res = run(elf_pair[1], tmp_path, timeout=120)
     assert res.status == "complete", res
-    tasks = c.board.tasks()
-    mods = [t for t in tasks if t["kind"] == "module"]
+    mods = [t for t in c.board.tasks() if t["kind"] == "module"]
     assert mods and all(t["state"] == "done" for t in mods)
     assert max(t["payload"]["level"] for t in mods) >= 2
     for t in mods:
         assert any(m["kind"] == "claim" for m in c.board.thread(t["id"])), t
-    funcs = {t["lo"]: t for t in tasks if t["kind"] == "func"}
-    edges = bottomup.call_edges(b.sweep(), [(t["lo"], t["hi"]) for t in funcs.values()])
-    h = bottomup.heights(edges)
-    pairs = [(a, b) for a, bs in edges.items() for b in bs if h[b] < h[a]]
-    assert pairs
-    for caller, callee in pairs:  # a callee never ranks below its caller
-        assert funcs[callee]["priority"] >= funcs[caller]["priority"]
-
-
-def test_specialists_read_their_domain(tmp_path):
-    """After every function is explained: an anti-analysis review over the checking functions and a
-    vulnerability review over the system/strcpy callers, each restating cited domain notes."""
-    if shutil.which(CC) is None:
-        pytest.skip("gcc not available")
-    for src, domain, names in (("anti.c", "anti", ("in_vm", "too_slow", "traced")),
-                               ("flow.c", "vuln", ("run_it",))):
-        exe = str(tmp_path / f"{domain}.bin")
-        subprocess.run([CC, "-O1", "-fno-inline", "-o", exe, os.path.join(HERE, "fixtures", src)], check=True)
-        (tmp_path / domain).mkdir()
-        b, c, res = run(exe, tmp_path / domain, timeout=120)
-        assert res.status == "complete", res
-        sp = [t for t in c.board.tasks() if t["kind"] == "special" and t["payload"]["domain"] == domain]
-        assert sp and all(t["state"] == "done" for t in sp)
-        claims = [m["body"]["claim"]["claim"] for t in sp for m in c.board.thread(t["id"]) if m["kind"] == "claim"]
-        for n in names:
-            assert any(n in x for x in claims), (n, claims)
-        assert c.con.execute("SELECT COUNT(*) FROM thread WHERE kind='rejected' AND task_id IN (%s)"
-                             % ",".join(str(t["id"]) for t in sp)).fetchone()[0] == 0
 
 
 def test_report_carries_the_image_base_for_rebasing_tools(elf_pair, tmp_path):

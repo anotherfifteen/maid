@@ -97,25 +97,6 @@ def test_new_shapes_never_refute_a_true_claim_or_prove_a_false_one(shapes, name,
             assert r.result == "refuted", (shapes[3], r.text())
 
 
-def test_a_threshold_read_backwards_is_refuted_somewhere(tmp_path):
-    """The compiler decides whether the comparison survives as one the checker reads; where it does, the
-    backwards reading is refuted, and it is on at least one of the builds."""
-    if shutil.which(CC) is None:
-        pytest.skip(f"{CC} not available")
-    got = set()
-    for opt in ("-O0", "-O1", "-O2"):
-        exe = str(tmp_path / f"s{opt}")
-        subprocess.run([CC, opt, "-fno-inline", "-w", "-o", exe, os.path.join(FIX, "shapes.c")], check=True)
-        b = Binary(exe)
-        syms = _symbols(exe)
-        for name, text in (("too_slow", "{f} compares the gap against 100000000 and returns 1 if the gap is within the limit."),
-                           ("in_budget", "{f} compares its argument with 5000000 and returns 1 when it exceeds that.")):
-            lo, size = syms[name]
-            got.add(Checker(b).check({"claim": text.format(f=f"sub_{lo:x}")},
-                                     {"id": 1, "kind": "func", "lo": lo, "hi": lo + size, "payload": {}}).result)
-    assert "refuted" in got and "proved" not in got
-
-
 # ------------------------------------------------------------------ Windows x64
 @pytest.fixture(scope="module")
 def pe(tmp_path_factory):
@@ -244,25 +225,6 @@ def test_the_cli_flag_sets_it_on_the_judging_model_and_the_pin(monkeypatch):
     assert _votes(inner, Args).judge_abstain is False and "judge_abstain" not in pin.describe(inner)["request"]
 
 
-def test_ledger_disputes_off_keeps_a_judge_dispute_out_of_the_ledger(elf_pair, tmp_path):
-    from test_replay import ORDER, _scripted
-    rows = {}
-    for arm in ("on", "off"):
-        srv, _ = _scripted()
-        db = str(tmp_path / f"{arm}.db")
-        try:
-            assert cli(["run", elf_pair[1], "--db", db, "--out", str(tmp_path / arm), "--model", "openai", "--endpoint",
-                        f"http://127.0.0.1:{srv.server_port}/v1", "--ledger-disputes", arm, *ORDER]) == 0
-        finally:
-            srv.shutdown()
-        con = connect(db)
-        rows[arm] = (con.execute("SELECT COUNT(*) FROM thread WHERE kind = 'disputed'").fetchone()[0],
-                     con.execute("SELECT COUNT(*) FROM ledger WHERE kind = 'refuted' AND reason LIKE "
-                                 "'disputed by the entailment check%'").fetchone()[0])
-    assert rows["on"][0] > 0 and rows["on"][1] > 0
-    assert rows["off"][0] == rows["on"][0] and rows["off"][1] == 0  # still struck in its thread, not spread
-
-
 # ------------------------------------------------------------------ computed values for the writer
 def test_values_view_states_what_the_code_computes(shapes, tmp_path):
     b, _, syms, opt = shapes[:4]
@@ -360,7 +322,3 @@ def test_a_sleep_whose_argument_is_shifted_is_not_cited_as_the_immediate():
     plain = anti.checks(_listing(["0x15d2: mov edi, 0x258", "0x15db: call 0x11d0  ; <sleep@plt>"]), windows=False)
     assert [c[1] for c in plain if c[0] == "sleep"] == ["calls sleep@plt at 0x15db with 0x258 set at 0x15d2"]
 
-
-def test_no_specialist_label_reads_as_a_finding():
-    from maid import specialists
-    assert not any(d.label.lower().startswith("vulnerab") for d in specialists.DOMAINS.values())

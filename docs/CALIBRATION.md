@@ -1,5 +1,11 @@
 # Calibrated keeping, blind role questions, and reasoning before JSON
 
+**Status (2026-12-16):** the blind role questions and the calibrated keep gate were removed from
+runs after the ablation study ([ABLATION.md](ABLATION.md)): blind questions changed 1 of 901 graded
+claims and calibration gave no gain on unseen programs. `calibrate.py` stays as a measurement tool
+(`maid accuracy calibrate`, `maid accuracy replay --calibration`); `--reason-first` is unchanged.
+The rest of this page is the record of what was built and measured.
+
 Three changes from the second accuracy research pass (ideas 1, 3 and 5 of
 `research/accuracy-research-20261209.md`), all aimed at the same number as
 [ACCURACY.md](ACCURACY.md): how many of the claims the report keeps are true.

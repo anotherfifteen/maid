@@ -46,7 +46,7 @@ class Scores:
     model_claims_accepted: int
     model_claims_rejected: int
     model_quote_validity: float | None
-    claims_disputed: int  # passed the validator, then disputed by the judge or the critic (struck from the report)
+    claims_disputed: int  # passed the validator, then disputed by the judge (labelled in the report) or the critic (older runs)
     model_steps: int
     reworked_tasks: int
     elapsed_s: float | None = None
@@ -143,8 +143,8 @@ def claim_sample(con: sqlite3.Connection, n: int = 100, seed: int = 1) -> str:
         "SELECT th.task_id, th.kind, th.body FROM thread th JOIN tasks t ON t.id = th.task_id "
         "WHERE th.kind IN ('claim', 'disputed') AND t.state = 'done' "
         "AND json_extract(th.body, '$.attempt') = t.attempts ORDER BY th.rowid")]
-    # a claim the judge or the critic disputed after it passed the validator is struck from the
-    # report: the sample measures what the report presents as accepted
+    # a claim the judge disputed after it passed the validator is labelled "judge disputes" in the
+    # report (struck, in older runs): the sample measures what the report presents as accepted
     gone = {(tid, b["claim"].get("claim")) for tid, kind, b in rows if kind == "disputed"}
     model = [b["claim"] for tid, kind, b in rows
              if kind == "claim" and b.get("by") != "rules" and (tid, b["claim"].get("claim")) not in gone]
@@ -152,7 +152,7 @@ def claim_sample(con: sqlite3.Connection, n: int = 100, seed: int = 1) -> str:
                  and (tid, b["claim"].get("claim")) in gone)
     random.Random(seed).shuffle(model)
     out = [f"# Accepted model claims to check ({min(n, len(model))} of {len(model)})", "",
-           f"Claims the judge or the critic disputed ({struck}) are struck from the report and left out here.",
+           f"Claims the judge disputed ({struck}) are labelled as such in the report and left out here.",
            "Mark each [x] true or [ ] false from the cited lines and, where you have it, the source.", ""]
     for k, c in enumerate(model[:n], 1):
         out += [f"## {k}. {c['claim']}", f"_{c['kind']}, {c.get('confidence', '?')}_", "", "- [ ] true", "", "```"]

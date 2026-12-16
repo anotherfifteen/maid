@@ -90,7 +90,7 @@ Tests race 16 threads and 4 processes for the same tasks.
 ## The task graph
 
 ```
-triage ──► sweep ──► func (one per function, leaves first) ──► module ──► module ... ─┐
+triage ──► sweep ──► func (one per function) ──► module ──► module ... (large programs) ─┐
        ├─► strings                                                                       ├─► rollup
        ├─► imports                                                                       │
        └─► (sweep) region (one per non-function byte range), data (one per global),     │
@@ -102,8 +102,13 @@ triage ──► sweep ──► func (one per function, leaves first) ──►
 | triage | triage, rollup | 1 |
 | disasm | sweep, region, junk, library | 1 |
 | strings | strings, imports, data | 1 |
-| function | func, flow, vm, module, special | 3 |
+| function | func, flow, vm, module | 3 |
 | verify | any task in Review | 2 |
+| solo | every kind above | 1 |
+
+The default (`--agents single`) runs one `solo` worker and one `verify` worker; the table's role
+team runs with `--agents multi`. One agent kept 41 more true claims than the team over six
+programs, for 31% less time (docs/ABLATION.md).
 
 A run of 64 or more adjacent functions that look generated (no symbol names, no import calls,
 no string references, almost all arithmetic, and either many large random immediates or many
@@ -202,11 +207,12 @@ quoted lines and the lines the claim names otherwise; each claim is listed with 
 cites, and it writes its reason before its verdict. By default (`--judge interpretive`) it reads only the model's interpretive claims,
 since the rules' claims are derived by code from the lines they cite. All of a task's claims
 go to the judge in one call. With `--judge-endpoint` a second model judges, so the author
-never grades itself. A disputed claim is shown struck through in the report and never becomes
-a note.
+never grades itself. A disputed claim is not deleted: it stays in the report marked
+"judge disputes" with the judge's reason, and never becomes a note. The judge strikes about
+three true claims for every two false ones it catches (docs/ABLATION.md), so its verdict is a label
+for the reader rather than a filter.
 
-Approved claims become `note.write` evidence. Callers cite their callees' notes, and the
-rollup cites everything, so understanding builds from the leaves up.
+Approved claims become `note.write` evidence. Modules and the rollup cite them.
 
 **Symbolic checks** (`symex.py`, `claimcheck.py`, `claimcheck2.py`) run before the judge, on the model's claims.
 They read a claim for statements about values (a call's constant argument, what an opcode handler
@@ -214,21 +220,6 @@ or a switch case computes, which outcome of a strcmp a call is on, whether a reg
 pointer, which way a loop walks) and settle each by symbolic execution of the function in Python.
 A refuted claim is struck with the code's own values as the reason and a `symex.check` record as
 the citation; a claim whose every readable part held skips the judge. See [SYMBOLIC.md](SYMBOLIC.md).
-
-**Blind questions and the keep threshold** (`blindcheck.py`, `calibrate.py`) run after the
-symbolic checks. Each role claim becomes yes/no questions answered from the binary alone, without
-the claim; a "no" over a closed call reach strikes it. With `--calibration`, the judge's verdict,
-the checks' results and the claim's own shape are combined into one score, and a claim is kept when
-the score passes a threshold calibrated on graded claims (docs/CALIBRATION.md).
-
-**The adversarial critic** (`critic.py`) runs after the judge, on at most two headline model
-claims per task (identities first; rule claims and low-confidence claims are skipped). The
-author model names the most likely other reading of the same evidence and one read-only tool
-call that would tell the two apart; code runs the call; the judge model (or the author, when
-there is no second model) picks the claim, the alternative, or neither. Alternative: the
-claim is posted as disputed "by critic" and goes to the ledger with the alternative as the
-reason. Neither: the claim is kept as a low-confidence hypothesis (and so becomes an open
-hypothesis other tasks can settle). Every challenge is logged on the task's thread.
 
 ## What the model sees
 
@@ -240,21 +231,14 @@ names what was left out. The limits in the prompt ("at most N claims, each with 
 cites") come from the same constants the schema enforces. On 400 sampled CPython functions,
 the first page was in every prompt and 19 prompts left records out (worst: 103).
 
-## Bottom-up summaries
+## Module summaries
 
-A caller is easier to explain once its callees are explained, and a whole program cannot be
-summarised from thousands of notes in a 16K-character prompt. So summaries are built bottom-up
-(`bottomup.py`):
+A whole program cannot be summarised from thousands of notes in a 16K-character prompt, so large
+programs get modules (`bottomup.py`). Leaves-first ordering and callees' notes in each caller's
+prompt were removed: they added no truth on six 30-function programs and cost 14% of tokens
+(docs/ABLATION.md).
 
-- **Leaves first.** The coordinator builds the call graph over the sweep's functions, collapses
-  recursion (strongly connected components), and gives each function a height: 0 for a leaf,
-  one more than its highest callee otherwise. Func tasks are ranked by height (lower first; the
-  most-called first among equals), so a caller's prompt usually carries its callees' verified
-  notes. Ranking is a preference, not a dependency: a blocked callee never stalls its callers.
-- **Callee notes.** A func task gets up to 12 of its callees' notes, ranked: identities, then
-  behaviours, then names; mechanical facts (branch conditions, pointer-argument shapes, argument
-  hand-offs) last. Callees take turns within a rank, so one busy callee cannot crowd out the rest.
-- **Modules.** With 24 or more functions, consecutive functions are grouped the way a linker lays
+- **Modules.** With 48 or more functions, consecutive functions are grouped the way a linker lays
   out object files: a boundary with no call across it between near neighbours (within 8
   functions) is a cut, tiny pieces join a neighbour, and pieces over 16 functions are split at
   their weakest boundary (CodeCut's local function affinity, simplified). Each `module` task
@@ -264,33 +248,10 @@ summarised from thousands of notes in a 16K-character prompt. So summaries are b
   modules until at most 12 remain.
 - **Rollup.** With modules, the rollup reads the top modules' notes and the whole-binary tasks'
   notes (triage, strings, imports, flows, interpreters), ranked, at most 48. Without modules it
-  reads every note, as before. Coverage waits for every module before opening the rollup.
+  reads every note. Coverage waits for every module before opening the rollup.
 
 On sqlite3 (2,795 functions) this gives 246 modules in 3 levels; the rules-only run still
 completes in about 60 s with no rejected claim.
-
-## Specialists
-
-A func task explains one function; nobody reads all the crypto, or all the networking, as a
-whole. So once every function is explained, the coordinator picks each domain's functions from
-their verified notes, by patterns in code (`specialists.py`), and opens one `special` task per
-domain (24 functions at most each; more become more tasks):
-
-| Domain | Picked by | Extra tools |
-|---|---|---|
-| crypto | cipher, hash and encoding signatures, key candidates, decode loops, crypto API calls | crypto.keys, crypto.try |
-| net | socket, WinINet, WinHTTP, URLMon, curl, OpenSSL and DNS calls | strings.find |
-| vuln | unbounded copies, format functions, command execution; plus the flow tasks' notes | cfg.view |
-| anti | the anti-analysis checks and decode loops | cfg.view |
-
-A call counts only in the form the rules write it (`name@plt`, `name@iat`, or in backticks),
-so a model's prose ("it sends data") never picks a function. Each task depends on its members,
-reads their domain notes first (members taking turns), then their other notes, with a card for
-the domain: which key decrypts what, which host gets what, where an overflow's size comes from,
-where to patch a check. The rules restate each domain note under the domain's label, citing it;
-the model puts the pieces together. The rollup reads the specialists' notes with the other
-whole-binary tasks. sqlite3 gets crypto, vuln and anti reviews over 4, 4 and 2 functions and
-still finishes in about 60 s.
 
 ## Flow tasks
 
@@ -329,32 +290,13 @@ from the verdict, and no comment or label is ever parsed for verdicts.
 
 An applied verdict is stored as an `analyst.verdict` evidence record (the claim, the verdict, the
 reason, the correction, the name, one per line), so a correction is a claim citing what the
-analyst wrote. "Wrong" refutes the claim in the ledger (by analyst) and moves it to the struck
-claims of the report; "right" confirms an open hypothesis with that text and brings back a claim
-the judge struck. For a func task, when the analysed file is at hand, the knowledge base keeps
+analyst wrote. "Wrong" moves the claim to the struck claims of the report; "right" lifts the
+judge's "disputed" label from a claim. For a func task, when the analysed file is at hand, the knowledge base keeps
 the verdict against the function's two fingerprints: a later run on a matching function sees it
 in its `kb.match` record, a name the analyst gave becomes a KB entry (source `analyst`), and a
 wrong verdict on a claim naming `x` stops the KB offering `x` there. The verdicts are also
 accuracy grades: `maid accuracy sheet` uses them, and `maid feedback export` writes them as a
 bank.
-
-## The ledger
-
-ledger.py keeps two binary-wide tables next to the board.
-
-- **Refuted claims.** A claim the judge disputed, or one the validator rejected because its
-  sentence pairs entities the cited lines contradict, is recorded with the reason. Every later
-  task whose range or names it touches sees it under "ALREADY REFUTED" (the rollup sees all of
-  them), and a model claim that restates it is dropped: one whose words mostly match and that
-  adds no fact (number, address, name, algorithm, negation) the refuted one lacks. A correction
-  ("with XTEA" after a refuted "with RC4") is a new claim. A wrong reading stays dead unless a
-  later claim cites evidence the refuted one did not; when that claim passes review, the row is
-  marked reopened and stops blocking.
-- **Hypotheses.** Every hypothesis that passes review gets an ID and the status open. Later
-  tasks see the open hypotheses about the code they read, and a claim may carry `"confirms": ID`
-  or `"refutes": ID` (the schema offers only the IDs shown). The status changes only when the
-  claim's task passes review, is not the hypothesis's author, and cites evidence the hypothesis
-  did not. The report separates confirmed findings, open hypotheses and refuted claims.
 
 ## Coverage: when has every part passed review?
 
@@ -393,7 +335,7 @@ opaque predicates; the report says so next to the counts.
 
 A run ends `complete` when all hold, `stalled` when nothing is left to open and some task is
 Blocked in a way nothing else can route around (the report lists it), `timeout`, or `interrupted` (Ctrl-C; the report is still written). A task waiting on
-a Blocked dependency does not wait forever: a module or specialist drops that dependency, runs
+a Blocked dependency does not wait forever: a module drops that dependency, runs
 on the members that are Done, and its card and the report name the missing members; a task
 whose every dependency is Blocked becomes Blocked itself.
 
@@ -425,7 +367,7 @@ package maid never imports), only inside a memory budget, under a hard cap. See
 ## The report
 
 `report.md` and `report.json` list coverage, then every task's verified claims with their
-citations, disputed claims struck through, a table of shared structures (field offsets pooled
+citations, claims the judge disputed marked as such (computed refutations struck through), a table of shared structures (field offsets pooled
 across functions that hand the same pointer on), and a table of demangled C++ names.
 
 Four more tables restate verified claims for a malware analyst (`report.behaviour()`, also in
@@ -483,8 +425,8 @@ size. Each matched pair is then compared claim by claim, with addresses masked a
 function names replaced by their old matches, so a claim that only moved is no change. A pair
 with identical code but different claims (a changed string or constant in data) is reported as
 "same code, new data". Changed code is shown as instruction hunks (difflib on masked lines), each
-line quoted from its side's disassembly. Binary-wide claims (triage, imports, strings, sweep and
-specialist tasks) are compared the same way.
+line quoted from its side's disassembly. Binary-wide claims (triage, imports, strings and sweep
+tasks) are compared the same way.
 
 Every citation in the diff names its side. Before the diff is written, each one is checked to
 name an intact record on its side whose text contains the quote; any that does not is left out
@@ -599,7 +541,6 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | purpose.py | rule 8: the fixed list of roles a claim may give code, the evidence each needs, and the same list for the prompt |
 | vote.py | self-consistency voting for the writer (`--author-votes N`): an interpretive claim stays only if most samples make it |
 | board.py | the kanban board |
-| ledger.py | refuted claims and the hypothesis lifecycle |
 | flow.py | input sources followed to sinks across calls |
 | vm.py | bytecode interpreters and their handler tables |
 | samplezip.py | samples read out of password-protected ZIPs (WinZip AES, ZipCrypto) into memory |
@@ -615,10 +556,7 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | pin.py | model pinning: server build, sampling, GGUF sha256 and quantisation per model |
 | kb.py | the local knowledge base: two-view MinHash fingerprints, banded lookup, abstention |
 | feedback.py | analyst verdicts on claims: claim IDs, the pending queue, applying a batch the user confirmed |
-| critic.py | the adversarial critic: alternative readings, a check, a verdict |
-| specialists.py | domain reviews (crypto, network, vulnerabilities, anti-analysis) |
-| bottomup.py | call-graph heights, modules, note ranking for bottom-up summaries |
-| ablate.py | MAID_ABLATE switches for the subsystem ablation study (docs/ABLATION.md); measurement only |
+| bottomup.py | call edges, modules and note ranking for the summaries of large programs |
 | roles.py | roles, task kinds, evidence per kind |
 | worker.py | workers, outage handling |
 | verify.py | review and judging |
@@ -627,16 +565,15 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | risk.py | the risky-or-unknown switch (on by default), the user's trusted-file list, malware signals that override it |
 | trace.py | runs a trusted program confined under gdb (procs.run_trace, data/gdbtrace.py) and records calls, returns, effects |
 | tracecheck.py | checks claims against a trace (`by: "trace"`), and combines its verdict with the symbolic checks' |
-| claimcheck2.py | more claim shapes for claimcheck.py: call arguments, values claimed for functions that return none, strings at addresses, the strings a compare call gets, call counts, length arguments, loop bounds, alloc/free verbs, one-operation arithmetic, registers and values reaching a call, results of callees, stores through pointers across one call level |
-| blindcheck.py | blind role questions: does the code a claim is about print, use the network, encrypt, check for a debugger, compare strings or run a command, answered from the binary without the claim |
-| calibrate.py | the combined claim score, its keep threshold (claims or functions mode) and the calibrated keep gate in review |
+| claimcheck2.py | more claim shapes for claimcheck.py: call arguments, values claimed for functions that return none, strings at addresses, the strings a compare call gets, call counts, length arguments, alloc/free verbs, one-operation arithmetic, registers and values reaching a call, results of callees, stores through pointers across one call level |
+| calibrate.py | the combined claim score and its keep threshold (claims or functions mode): a measurement tool for `maid accuracy`, not used in runs |
 | accuracy.py | truth rate of kept claims: graded claim banks, replay of the gate ([ACCURACY.md](ACCURACY.md)) |
 | accstats.py | how sure the accuracy numbers are: intervals that resample functions, paired and unpaired comparisons, AUROC of a per-claim score, splits without leaks, sample sizes, grader agreement |
 | selfplay.py, selfplay_gen.py | self-play: generated programs with answer keys, and the grader that marks claims against them ([SELFPLAY.md](SELFPLAY.md)) |
 | coordinator.py | the task graph and main loop |
 | coverage.py | the stopping rule |
 | status.py | how deep each function, region and data object was read: verified, interpreted, accounted for, unresolved |
-| agentsbench.py | single agent against multi-agent: the same binary run both ways, cost and accuracy side by side |
+| agentsbench.py | single agent (default) against the role team: the same binary run both ways, cost and accuracy side by side |
 | callgraph.py | call and branch sites by how well their target is known: resolved, candidates, unresolved |
 | report.py | Markdown and JSON report: a summary page, the enumerations (imports, strings, regions, data) in their own files, a model-claims-only view, shared structures, checks, call ranks |
 | story.py | the story: verified claims told as a timeline from the entry point, tagged by what they do |

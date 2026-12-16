@@ -81,9 +81,6 @@ class TaskContext:
     max_claims: int = MAX_CLAIMS
     budget: int = PROMPT_BUDGET_CHARS  # evidence characters in the prompt (limits.py: prompt_chars)
     tools_closed: bool = False  # set by the stall breaker: the model must submit claims now
-    refuted: list[str] = field(default_factory=list)  # ledger: claims about this code that were refuted
-    refuted_cites: dict[str, set[str]] = field(default_factory=dict)  # what each refuted claim cited
-    hypotheses: list[tuple[int, str]] = field(default_factory=list)  # ledger: open hypotheses (id, text)
 
     def add(self, ids: list[str]) -> None:
         for i in ids:
@@ -91,12 +88,8 @@ class TaskContext:
                 self.evidence.append(i)
 
 
-def claim_schema(ev_ids: list[str], kinds: tuple[str, ...] = KINDS, hyp_ids: list[int] | None = None) -> dict:
-    s = _claim_schema(ev_ids, kinds)
-    if hyp_ids:  # a claim may confirm or refute an open hypothesis by its ID
-        s["properties"]["confirms"] = {"enum": hyp_ids}
-        s["properties"]["refutes"] = {"enum": hyp_ids}
-    return s
+def claim_schema(ev_ids: list[str], kinds: tuple[str, ...] = KINDS) -> dict:
+    return _claim_schema(ev_ids, kinds)
 
 
 def _claim_schema(ev_ids: list[str], kinds: tuple[str, ...]) -> dict:
@@ -127,12 +120,11 @@ def _claim_schema(ev_ids: list[str], kinds: tuple[str, ...]) -> dict:
     }
 
 
-def batch_schema(ev_ids: list[str], kinds: tuple[str, ...] = KINDS, max_claims: int = MAX_CLAIMS,
-                 hyp_ids: list[int] | None = None) -> dict:
+def batch_schema(ev_ids: list[str], kinds: tuple[str, ...] = KINDS, max_claims: int = MAX_CLAIMS) -> dict:
     return {
         "type": "object",
         "properties": {
-            "claims": {"type": "array", "maxItems": max_claims, "items": claim_schema(ev_ids, kinds, hyp_ids)},
+            "claims": {"type": "array", "maxItems": max_claims, "items": claim_schema(ev_ids, kinds)},
             "next": {"enum": ["continue", "done"]},
         },
         "required": ["claims", "next"],
@@ -141,8 +133,8 @@ def batch_schema(ev_ids: list[str], kinds: tuple[str, ...] = KINDS, max_claims: 
 
 
 def action_schema(allowed_tools: list[str], ev_ids: list[str], kinds: tuple[str, ...] = KINDS,
-                  max_claims: int = MAX_CLAIMS, hyp_ids: list[int] | None = None) -> dict:
-    variants = [batch_schema(ev_ids, kinds, max_claims, hyp_ids)]
+                  max_claims: int = MAX_CLAIMS) -> dict:
+    variants = [batch_schema(ev_ids, kinds, max_claims)]
     for t in allowed_tools:
         variants.append({
             "type": "object",
@@ -173,13 +165,6 @@ def build_messages(ctx: TaskContext) -> list[dict]:
     elif ctx.notes:
         parts.append("ALREADY PROVEN (calls, references and layout are covered; do not repeat them, build on "
                      "them):\n" + fence("rules.proven", "\n".join(ctx.notes)[:6000]))
-    if ctx.refuted:
-        parts.append("ALREADY REFUTED (an earlier task said this and review showed it wrong; do not restate "
-                      "it):\n" + fence("refuted", "\n".join(f"- {t}" for t in ctx.refuted)))
-    if ctx.hypotheses:
-        parts.append("OPEN HYPOTHESES from other tasks about this code. If your evidence settles one, add a "
-                     'claim with "confirms": ID or "refutes": ID that cites evidence the hypothesis did not:\n'
-                     + fence("hypotheses", "\n".join(f"H{i}: {t}" for i, t in ctx.hypotheses)))
     shown, left_out = shown_evidence(ctx)
     if any(ctx.store.get(ev)["tool"] == "func.decompile" for ev, _ in shown):
         parts.append("The func.decompile record is the decompiler's C for this function. Read it for what the "
@@ -307,7 +292,7 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
         tools = [] if ctx.tools_closed else ctx.allowed_tools
         shown = shown_evidence(ctx)[0]
         res.shown |= shown_addrs(ctx, shown)
-        schema = action_schema(tools, [ev for ev, _ in shown], ctx.kinds, ctx.max_claims, [h for h, _ in ctx.hypotheses])
+        schema = action_schema(tools, [ev for ev, _ in shown], ctx.kinds, ctx.max_claims)
         try:
             out = model.act(build_messages(ctx), schema, ctx)
         except ModelUnavailable:
@@ -326,8 +311,7 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
         if n > 1 and claims and getattr(model, "name", "") != "heuristic":  # self-consistency (vote.py)
             shown_ids = [ev for ev, _ in shown_evidence(ctx)[0]]
             claims, outvoted, agreed = vote.consensus(
-                model, build_messages(ctx), batch_schema(shown_ids, ctx.kinds, ctx.max_claims,
-                                                         [h for h, _ in ctx.hypotheses]), ctx, claims, n)
+                model, build_messages(ctx), batch_schema(shown_ids, ctx.kinds, ctx.max_claims), ctx, claims, n)
             res.dropped += outvoted
         said = {c["claim"] for c in res.accepted}
         for claim in claims:
@@ -537,12 +521,6 @@ def _gate(ctx: TaskContext, claim: Any, rules: bool = False) -> str:
         return ""
     if ctx.kinds != KINDS and claim.get("kind") not in ctx.kinds:
         return f"kind {claim.get('kind')!r} not allowed here: the facts are already proven; add {'/'.join(ctx.kinds)}"
-    if ctx.refuted and not rules and isinstance(claim.get("claim"), str):
-        hit = claim["claim"] if claim["claim"] in ctx.refuted else _restated(claim["claim"], ctx.refuted)
-        cited = {c.get("ev") for c in claim.get("cites") or [] if isinstance(c, dict)}
-        before = ctx.refuted_cites.get(hit) if hit else None
-        if hit and (before is None or cited <= before):  # new evidence may reopen it; the same may not
-            return "restates a claim that was already refuted; cite new evidence to reopen it"
     if ctx.kinds != KINDS and claim.get("claim") in ctx.notes:
         return "repeats a proven claim"
     if ctx.kinds != KINDS and isinstance(claim.get("claim"), str) and _restates(claim["claim"], ctx.notes):

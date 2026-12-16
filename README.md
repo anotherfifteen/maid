@@ -167,7 +167,7 @@ maid feedback import out/report.verdicts.jsonl --db out/maid.db   # the file Ghi
 maid report --db out/maid.db                              # the report with your verdicts
 ```
 
-- A wrong claim moves to the report's struck claims and the ledger's refuted ones; a true claim the judge struck comes back; your correction becomes a claim of its own, citing what
+- A wrong claim moves to the report's struck claims; a true claim the judge disputed loses the label; your correction becomes a claim of its own, citing what
   you wrote.
 - Verdicts and names on functions go into a local knowledge base, so a later run on any binary
   with a matching function starts from what you said.

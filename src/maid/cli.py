@@ -216,8 +216,8 @@ def _workers(spec: str | None) -> dict[str, int]:
 
 # model options a worker process takes over from `maid run --procs`; the big-model pass is not one
 # of them (it is the rollup's, run in this process, and needs the user's confirmation once)
-_PROC_OPTS = ("model", "provider", "endpoint", "model_name", "model_seed", "judge", "critic", "symbolic", "judge_votes",
-              "judge_abstain", "ledger_disputes",
+_PROC_OPTS = ("model", "provider", "endpoint", "model_name", "model_seed", "judge", "symbolic", "judge_votes",
+              "judge_abstain",
               "author_votes", "judge_endpoint",
               "judge_model_name",
               "fallback_endpoint", "fallback_model_name", "model_wait", "lease")
@@ -373,7 +373,7 @@ def cmd_run(args) -> int:
         print(f"maid: this run was planned with parts of {stored.part_insns} instructions; --part-insns "
               "cannot change on --resume (start a new run with --force or another --out)", file=sys.stderr)
         return 2
-    same_judge = _same_judge(args) and getattr(args, "agents", "multi") != "single"
+    same_judge = _same_judge(args)
     if same_judge and getattr(args, "judge_self", "allow") == "refuse":
         print("maid: --judge-self refuse: the model that writes the claims would also judge them. Name a "
               "second model (--judge-endpoint, --judge-model-name or --judge-provider) or pass --judge off.",
@@ -394,14 +394,13 @@ def cmd_run(args) -> int:
                   file=sys.stderr)
             return 2
     workers = _workers(args.workers)
-    single = getattr(args, "agents", "multi") == "single"
-    if single:  # the baseline: one agent does every task, review is code alone (docs/AGENTS.md)
-        if args.workers or getattr(args, "procs", 0) or args.strict or args.judge not in (None, "off"):
-            print("maid: --agents single takes no --workers, --procs or judge: it is one agent", file=sys.stderr)
+    single = getattr(args, "agents", "single") == "single"
+    if single:  # the default: one agent writes every task; review is code, then the judge's label
+        if args.workers or getattr(args, "procs", 0):  # (docs/ABLATION.md: it beat the role team)
+            print("maid: --workers and --procs need --agents multi", file=sys.stderr)
             return 2
         from .roles import SINGLE_AGENT
-        workers, args.judge, args.critic = dict(SINGLE_AGENT), "off", "off"
-        args.judge_endpoint = args.judge_model_name = args.judge_provider = None
+        workers = dict(SINGLE_AGENT)
     slots = model.slots() if not args.workers and not single and hasattr(model, "slots") else None
     if slots:  # more model workers than server slots only queue requests and risk timeouts
         workers = {"function": slots, "verify": max(1, slots // 2)}
@@ -425,17 +424,6 @@ def cmd_run(args) -> int:
     except ValueError as e:
         print(f"maid: {e}", file=sys.stderr)
         return 2
-    keep = {"blind": getattr(args, "blind", "on") != "off",
-            "ledger_disputes": getattr(args, "ledger_disputes", "on") != "off"}
-    if getattr(args, "calibration", None):
-        try:
-            gate = _keep_gate(args)
-        except (OSError, ValueError) as e:
-            print(f"maid: --calibration: {e}", file=sys.stderr)
-            return 2
-        keep.update(calibration=gate.cal, target=gate.target, confidence=gate.confidence, mode=gate.mode)
-        if not args.quiet:
-            print(f"keep gate: {gate.statement()}")
     emulate = "off"
     if getattr(args, "emulate", False):
         from .authority import Refused, require_user
@@ -449,7 +437,7 @@ def cmd_run(args) -> int:
     coord = Coordinator(db, binary, model, workers, lease=args.lease, procs=procs,
                         timeout=args.timeout, strict=_judge(args), log=log,
                         judge_model=_judge_model(args), model_wait=args.model_wait,
-                        critic=getattr(args, "critic", "headline"), synth_model=_synth_model(args),
+                        synth_model=_synth_model(args),
                         symbolic=getattr(args, "symbolic", "on") != "off")
     from .db import set_meta, tx
     with tx(coord.con):
@@ -457,7 +445,6 @@ def cmd_run(args) -> int:
         set_meta(coord.con, "emulate", emulate)  # this invocation only: a resumed run asks again
         from . import unsafe
         set_meta(coord.con, "memory_safe", json.dumps({k: v for k, v in unsafe.status().items() if k != "warning"}))
-        set_meta(coord.con, "keep_gate", json.dumps(keep))  # review reads it (worker.keep_gate), --procs too
         set_meta(coord.con, "values", getattr(args, "values", "off") or "off")  # tools read it (Tools.values)
         from .limits import META as LIMITS_META, dumps as dump_limits
         set_meta(coord.con, LIMITS_META, dump_limits(lim))  # every worker reads them (Tools.limits)
@@ -789,7 +776,7 @@ def cmd_worker(args) -> int:
     model, judge_model = _model(args), _judge_model(args)
     w = Worker(args.name or f"{args.role}-ext-{os.getpid()}", args.role, args.db, binary, model, stop,
                lease=args.lease, poll=0.5, strict=_judge(args), judge_model=judge_model,
-               critic=args.critic, outage=Outage(wait=args.model_wait), symbolic=args.symbolic != "off")
+               outage=Outage(wait=args.model_wait), symbolic=args.symbolic != "off")
     try:
         w.run()  # foreground; Ctrl-C to stop
     except KeyboardInterrupt:
@@ -880,17 +867,6 @@ def cmd_judgebench(args) -> int:
     store = EvidenceStore(con, sha)
     res = judgebench.score(cases, judge, store).as_dict()
     print(judgebench.markdown(res, getattr(judge, "name", args.model_name or "?")))
-    if args.critic_bench:
-        tools = None
-        if args.binary:
-            from .tools import Tools
-            b = open_binary(args.binary)
-            if b.sha256 != sha:
-                print("maid judgebench: --binary is not the file this run analysed", file=sys.stderr)
-                return 2
-            tools = Tools(b, store)
-        res["critic"] = judgebench.score_critic(cases, _model(args), judge, store, tools).as_dict()
-        print(judgebench.critic_markdown(res["critic"]))
     if args.json:
         with open(args.json, "w") as f:
             json.dump(res, f, indent=2)
@@ -935,12 +911,7 @@ def cmd_accuracy(args) -> int:
             from .claimcheck import Checker
 
             checker = Checker(open_binary(args.binary))
-        blind = None
-        if args.binary and args.blind != "off":
-            from .blindcheck import BlindChecker
-
-            blind = BlindChecker(open_binary(args.binary))
-        rows = accuracy.replay(rows, connect(args.db), judge, names, args.judge or "interpretive", checker, blind,
+        rows = accuracy.replay(rows, connect(args.db), judge, names, args.judge or "interpretive", checker,
                                _keep_gate(args))
         field = "replay_kept"
         if args.out:
@@ -1441,9 +1412,11 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def agents_opt(sp):
-        sp.add_argument("--agents", choices=["multi", "single"], default="multi",
-                        help="multi: roles in parallel, an independent judge and critic (default). single: one "
-                             "agent does every task with no judge or critic, the baseline for maid compare-agents")
+        sp.add_argument("--agents", choices=["single", "multi"], default="single",
+                        help="single (default): one agent writes every task, then code and the judge review it. "
+                             "multi: role workers in parallel (--workers, --procs), for a model server with "
+                             "several slots. The single agent kept more true claims for less time "
+                             "(docs/ABLATION.md)")
 
     def model_opts(sp):
         sp.add_argument("--model", choices=["heuristic", "openai"], default=None,
@@ -1477,9 +1450,6 @@ def main(argv: list[str] | None = None) -> int:
                         help="entailment check in review; default: interpretive with a local model, off with a hosted "
                              "writer (--provider anthropic/openai: the judge struck mostly true claims there) "
                              "and with the heuristic model")
-        sp.add_argument("--critic", choices=["off", "headline", "all"], default="headline",
-                        help="challenge the model's headline claims with an alternative reading and a check "
-                             "(needs the judge; default headline)")
         sp.add_argument("--symbolic", choices=["on", "off"], default="on",
                         help="check the model's claims about constants, arithmetic, branches and pointers by "
                              "symbolic execution of the cited code, and strike the ones it refutes (default on)")
@@ -1556,20 +1526,6 @@ def main(argv: list[str] | None = None) -> int:
                         help="on: each function task also gets a values.view record computed by symbolic "
                              "execution (what each call receives and from where, the stack buffers written, the "
                              "return values), for the writer to read and cite. Off until a graded run measures it")
-        sp.add_argument("--ledger-disputes", choices=["on", "off"], default="on",
-                        help="off: a claim the judge disputed stays out of the refuted ledger, so later tasks are "
-                             "not told it was refuted (only computed refutations and the critic's are). A judge "
-                             "strike is true about half the time (docs/REVIEW-3.md, P1)")
-        sp.add_argument("--blind", choices=["on", "off"], default="on",
-                        help="answer blind questions for each role claim (does this code print, use the network, "
-                             "run a command...?) from the binary alone, and strike a claim the answer contradicts")
-        sp.add_argument("--calibration", help="a calibration file (maid accuracy calibrate): keep only model claims "
-                                              "whose combined score certifies --keep-target (docs/CALIBRATION.md)")
-        sp.add_argument("--keep-target", type=float, help="truth floor for kept claims, e.g. 0.9 (default: the file's)")
-        sp.add_argument("--keep-mode", choices=["claims", "functions"],
-                        help="claims: kept claims meet --keep-target with --keep-confidence; functions: that share of "
-                             "functions has no false claim kept (conformal). Default: the file's")
-        sp.add_argument("--keep-confidence", type=float, help="confidence for that floor, e.g. 0.9 (default: the file's)")
         sp.add_argument("--model-seed", type=int, help="the author's sampling seed (default 1); another seed repeats "
                                                        "a measurement against run-to-run writer variance")
         sp.add_argument("--reason-first", action="store_true",
@@ -1693,9 +1649,6 @@ def main(argv: list[str] | None = None) -> int:
     jb.add_argument("--limit", type=int, default=200, help="cases (true and planted together)")
     jb.add_argument("--seed", type=int, default=1)
     jb.add_argument("--json", help="also write the scores here")
-    jb.add_argument("--critic-bench", action="store_true",
-                    help="also score the adversarial critic on the same cases (the author challenges, the judge decides)")
-    jb.add_argument("--binary", help="with --critic-bench: the analysed file, so the critic's read-only check can run")
     model_opts(jb)
     jb.set_defaults(fn=cmd_judgebench)
 
@@ -1745,6 +1698,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="plan: how much claims about one function move together (measured 1.2 to 1.6 on the banks)")
     ac.add_argument("--split", help="calibrate: shares of functions for fit,calibration,test (default 40,30,30; "
                                     "40,60,0 for a file to ship, once the test numbers are known)")
+    ac.add_argument("--calibration", help="replay: a calibration file (maid accuracy calibrate); measurement only, "
+                                          "maid run has no keep gate (docs/ABLATION.md)")
+    ac.add_argument("--keep-target", type=float, help="calibrate/replay: truth floor for kept claims, e.g. 0.9")
+    ac.add_argument("--keep-mode", choices=["claims", "functions"], help="calibrate/replay: claims or functions mode")
+    ac.add_argument("--keep-confidence", type=float, help="calibrate/replay: confidence for that floor, e.g. 0.9")
     model_opts(ac)
     ac.set_defaults(fn=cmd_accuracy)
 
