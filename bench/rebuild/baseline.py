@@ -35,6 +35,7 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -168,12 +169,45 @@ def order(fns: list[dict]) -> list[dict]:
     return out
 
 
+class Calls:
+    """call() with one function's failure kept to that function: a refused request (HTTP 400, e.g.
+    an overfull context) is retried once with the user text halved; three failures in a row mean the
+    server is gone, and that stops the program."""
+
+    def __init__(self, a):
+        self.a, self.failed, self.row, self.errors = a, 0, 0, []
+
+    def __call__(self, system: str, user: str, max_tokens: int) -> tuple[str, int, int]:
+        for attempt in range(2):
+            try:
+                out = call(self.a, system, user, max_tokens)
+                self.row = 0
+                return out
+            except urllib.error.HTTPError as e:
+                err = f"HTTP {e.code}"
+                if e.code != 400 or attempt:
+                    break
+                user = user[: len(user) // 2] + "\n[... cut to fit]"
+            except (OSError, ValueError, KeyError) as e:
+                err = f"{type(e).__name__}: {e}"
+                break
+        self.failed, self.row = self.failed + 1, self.row + 1
+        self.errors.append(err)
+        if self.row >= 3:
+            raise SystemExit(f"three model calls in a row failed, last: {err}")
+        return "", 0, 0
+
+
 def describe(a) -> None:
     if not _local(a.endpoint) and not a.allow_remote:
         raise SystemExit("the endpoint is not on this machine; pass --allow-remote to send code to it on purpose")
     with open(a.ghidra) as f:
         doc = json.load(f)
-    fns = pick(doc, a.functions_from, a.max_functions)
+    ff = a.functions_from if a.functions_from and os.path.exists(a.functions_from) else None
+    if a.functions_from and not ff:
+        print(f"{a.program}: {a.functions_from} not found; describing every non-runtime function", file=sys.stderr)
+    fns = pick(doc, ff, a.max_functions)
+    call_ = Calls(a)
     if a.workflow == "good":
         fns = order(fns)
     os.makedirs(a.out, exist_ok=True)
@@ -190,9 +224,9 @@ def describe(a) -> None:
         if a.workflow == "good":
             callees = [n for n in re.findall(r"\b([A-Za-z_][\w.]*)\s*\(", c) if n in summaries]
             ctx = "\n".join(f"- {n}: {summaries[n]}" for n in dict.fromkeys(callees)) or "(none described)"
-            text, i, o = call(a, GOOD, f"Functions it calls:\n{ctx}\n\nDecompiled C:\n{c}", 1200)
+            text, i, o = call_(GOOD, f"Functions it calls:\n{ctx}\n\nDecompiled C:\n{c}", 1200)
         else:
-            text, i, o = call(a, SIMPLE, c, 800)
+            text, i, o = call_(SIMPLE, c, 800)
         tok_in, tok_out, described = tok_in + i, tok_out + o, described + 1
         summary, claims = parse_claims(text)
         if summary:
@@ -210,7 +244,7 @@ def describe(a) -> None:
             next((f for f in fns if "__libc_start_main" in (f.get("c") or "")), None)
         listing = "\n".join(f"- {n}: {s}" for n, s in summaries.items())
         user = f"Function summaries:\n{listing}\n\nEntry function C:\n{(entry or {}).get('c', '(not found)')[: a.chars]}"
-        text, i, o = call(a, PROGRAM, user[: a.chars * 2], 1500)
+        text, i, o = call_(PROGRAM, user[: a.chars], 1500)
         tok_in, tok_out = tok_in + i, tok_out + o
         d = _json(text)
         behaviour = [b for b in d.get("behaviour", []) if isinstance(b, dict) and isinstance(b.get("claim"), str)]
@@ -233,7 +267,8 @@ def describe(a) -> None:
     meta = {"arm": a.arm, "workflow": a.workflow, "functions": len(fns), "described": described, "claims": len(rows),
             "behaviour": len(behaviour), "prompt_tokens": tok_in, "completion_tokens": tok_out,
             "token_budget": budget or None, "seconds": round(time.time() - t0, 1), "model": a.model_name,
-            "endpoint_local": _local(a.endpoint), "dollars": dollars, "ghidra": doc.get("tool")}
+            "endpoint_local": _local(a.endpoint), "dollars": dollars, "ghidra": doc.get("tool"),
+            "failed_calls": call_.failed, "errors": call_.errors[:20], "functions_from": ff}
     with open(os.path.join(a.out, "meta.json"), "w") as f:
         json.dump(meta, f, indent=1)
     print(f"{a.program}: {described}/{len(fns)} functions, {len(rows)} claims, {len(behaviour)} behaviour lines, "

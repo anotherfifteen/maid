@@ -20,18 +20,50 @@ sys.path.insert(0, HERE)
 from rebuild import ALL
 
 
-def usage(path: str) -> dict | None:
-    rj, mj = os.path.join(path, "report.json"), os.path.join(path, "meta.json")
+def _counters(u) -> list[dict]:
+    """The innermost counter dicts of a usage record. maid stores role -> purpose -> counters
+    ({"author": {"claims": {"prompt_tokens": ...}}, "judge": {...}}); older records and baseline.py
+    one level less. Summing only the top level read 0 for every maid run (job 96, 2026-12-16)."""
+    if not isinstance(u, dict):
+        return []
+    if any(k in u for k in ("prompt_tokens", "completion_tokens")):
+        return [u]
+    return [c for v in u.values() for c in _counters(v)]
+
+
+def _maid_usage(path: str) -> dict | None:
+    rj, db = os.path.join(path, "report.json"), os.path.join(path, "maid.db")
+    u = wall = None
     if os.path.exists(rj):
         with open(rj) as f:
             rep = json.load(f)
-        u = rep.get("usage") or {}
-        tin = sum(int(v.get("prompt_tokens") or 0) for v in u.values())
-        tout = sum(int(v.get("completion_tokens") or 0) for v in u.values())
-        secs = sum(float(v.get("seconds") or 0) for v in u.values())
-        dollars = None          # arm C runs the local model
-        return {"prompt": tin, "completion": tout, "model_seconds": round(secs, 1),
-                "wall_seconds": (rep.get("elapsed_s") or None), "dollars": dollars}
+        u, wall = rep.get("usage"), rep.get("elapsed_s")
+    if (not _counters(u) or not wall) and os.path.exists(db):     # the run's own record
+        import sqlite3
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            row = con.execute("SELECT v FROM meta WHERE k = 'usage'").fetchone()
+            el = con.execute("SELECT v FROM meta WHERE k = 'elapsed'").fetchone()
+        except sqlite3.Error:
+            row = el = None
+        finally:
+            con.close()
+        if not _counters(u):
+            u = json.loads(row[0]) if row and row[0] else None
+        wall = wall or (float(el[0]) if el and el[0] else None)
+    cs = _counters(u)
+    if not cs:
+        return None
+    return {"prompt": sum(int(c.get("prompt_tokens") or 0) for c in cs),
+            "completion": sum(int(c.get("completion_tokens") or 0) for c in cs),
+            "model_seconds": round(sum(float(c.get("seconds") or 0) for c in cs), 1),
+            "wall_seconds": wall or None, "dollars": None}       # arm C runs the local model
+
+
+def usage(path: str) -> dict | None:
+    if os.path.exists(os.path.join(path, "report.json")) or os.path.exists(os.path.join(path, "maid.db")):
+        return _maid_usage(path)
+    mj = os.path.join(path, "meta.json")
     if os.path.exists(mj):
         with open(mj) as f:
             m = json.load(f)
@@ -40,12 +72,29 @@ def usage(path: str) -> dict | None:
     return None
 
 
+def check(path: str) -> list[str]:
+    """What is wrong with a maid run folder for this bench: [] when it is usable."""
+    bad = [f"no {n}" for n in ("report.json", "report.md", "claims.jsonl") if not os.path.exists(os.path.join(path, n))]
+    u = _maid_usage(path) if not bad else None
+    if not bad and not (u and u["prompt"] + u["completion"] > 0):
+        bad.append("no model usage recorded")
+    return bad
+
+
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("budget"); b.add_argument("--runs", required=True); b.add_argument("--program", required=True)
     c = sub.add_parser("cost"); c.add_argument("--arm", action="append", required=True)
+    k = sub.add_parser("check", help="exit 1, saying why, if a maid run folder is unusable here")
+    k.add_argument("run")
     a = ap.parse_args(argv)
+    if a.cmd == "check":
+        bad = check(a.run)
+        if bad:
+            print(f"{a.run}: " + "; ".join(bad))
+            raise SystemExit(1)
+        return
     if a.cmd == "budget":
         u = usage(os.path.join(a.runs, a.program))
         print((u["prompt"] + u["completion"]) if u else 0)
