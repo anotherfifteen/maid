@@ -1841,7 +1841,7 @@ it cites, the binary, the task and the checking code, so its verdict can be stor
 one of those changes.
 
 - **Key.** sha256 over: the binary's sha256; a code fingerprint; which checkers ran (none, symbolic,
-  trace with a hash of the trace); the stage (validator or computed check); the task's kind, key and
+  trace with a hash of the trace, and the SMT backend with its version when memory safety is off); the stage (validator or computed check); the task's kind, key and
   range; the claim without review's marks; whether the rules made it; and the content hash of each
   cited record as stored now (tool, version, args, range, text, result). The content hash is read
   from the record, not taken from its ID, so a record edited in the database keys differently and

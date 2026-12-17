@@ -118,7 +118,31 @@ def checker_id(checker: Any) -> str:
     t = getattr(checker, "t", None)
     if t is not None and hasattr(t, "as_dict"):  # tracecheck.TraceChecker
         return "trace:" + _sha(t.as_dict())[:12]
-    return type(checker).__name__
+    return type(checker).__name__ + _solver()
+
+
+def _solver() -> str:
+    """The symbolic checks' optional SMT backend (symex._smt: z3 with memory safety off), by its
+    version and maid's adapter source: turning it on can refute what sampling alone let pass."""
+    from . import symex
+    try:
+        smt = symex._smt()
+    except Exception:  # noqa: BLE001  no backend is what the checks then use
+        smt = None
+    if smt is None:
+        return ""
+    try:
+        from . import unsafe
+        z3 = unsafe.load("z3")
+        ver = z3.get_version_string() if z3 is not None else "?"
+    except Exception:  # noqa: BLE001
+        ver = "?"
+    src = getattr(smt, "__file__", "") or ""
+    try:
+        digest = hashlib.sha256(open(src, "rb").read()).hexdigest()[:12]
+    except OSError:
+        digest = "?"
+    return f"+smt:z3-{ver}:{digest}"
 
 
 def content(rec: dict | None) -> str:

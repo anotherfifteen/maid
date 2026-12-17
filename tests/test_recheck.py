@@ -195,3 +195,17 @@ def test_restoring_a_claim_keeps_its_judge_label(done_run):
     c = next(c for t in collect(con)["tasks"] if t["id"] == tid for c in t["claims"] if c["claim"] == text)
     assert c.get("judge") == "unjudged"
     assert rk.recheck(con, b)["marks"] == 0
+
+
+def test_the_smt_backend_is_part_of_the_checker_identity(monkeypatch):
+    import types
+
+    from maid import symex
+
+    class Checker:
+        pass
+
+    assert rk.checker_id(Checker()) == "Checker"
+    fake = types.SimpleNamespace(__file__=rk.__file__)
+    monkeypatch.setattr(symex, "_smt", lambda: fake)
+    assert rk.checker_id(Checker()).startswith("Checker+smt:z3-")
