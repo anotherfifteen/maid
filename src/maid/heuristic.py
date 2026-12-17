@@ -977,11 +977,23 @@ class HeuristicModel:
             callees = ", ".join(dict.fromkeys(m[1] for _, m in picked))
             out.append(_claim(f"{name} calls {callees}.", "relation",
                               [_cite(r["ev_id"], r["text"].split(" [kind=")[0]) for r, _ in picked]))
+        # A part's note need not name the function ("If the input ends, it prints ..."), and the
+        # validator wants every sub_ name in a claim grounded in what it cites: such a claim also cites
+        # the line of the function's references record that names its address. Without it, "In sub_x:"
+        # was rejected every time (85 claims on one C++ program in the rebuild bench, 2026-12-17).
+        head = f"; references to {task['lo']:#x}"
+        refs = next((r for r in recs if r["tool"] == "xrefs.to" and r["text"].startswith(head)), None)
         for r in notes:
             if len(out) >= MAX_CLAIMS or not bottomup.salient(r["text"]) or any(r is c for c, _ in calls):
                 continue
             text = r["text"].split(" [kind=")[0]
-            out.append(_claim(f"In {name}: {text}", "behavior", [_cite(r["ev_id"], text)], "medium"))
+            cites = [_cite(r["ev_id"], text)]
+            if not re.search(rf"\b(?:{re.escape(name)}|{task['lo']:#x})\b", text):
+                if refs is None:
+                    out.append(_claim(text, "behavior", cites, "medium"))
+                    continue
+                cites.append(_cite(refs["ev_id"], refs["text"].splitlines()[0]))
+            out.append(_claim(f"In {name}: {text}", "behavior", cites, "medium"))
         if not out and notes:
             out.append(_summarised(name, notes))
         return out
