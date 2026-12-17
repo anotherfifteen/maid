@@ -111,10 +111,11 @@ def test_dry_run_writes_nothing(done_run):
     b, con, _ = done_run
     ev, citing = _cited(con, b)
     con.execute("UPDATE evidence SET text = text || ' x' WHERE ev_id=?", (ev,))
-    before = [con.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("thread", "checks", "meta")]
-    s = rk.recheck(con, b, dry_run=True)
+    tables = ("thread", "checks", "meta", "evidence")
+    before = [con.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in tables]
+    s = rk.recheck(con, b, dry_run=True, force=True)  # forced: the computed checks run and store records
     assert s["struck"]
-    assert [con.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("thread", "checks", "meta")] == before
+    assert [con.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in tables] == before
 
 
 def test_key_follows_cited_content_and_checker(done_run):
@@ -128,8 +129,33 @@ def test_key_follows_cited_content_and_checker(done_run):
     assert k == a.key("validator", task, dict(claim, check={"result": "proved"}), False, store)  # marks
     assert k != rk.Cache(con, b.sha256, object()).key("validator", task, claim, False, store)
     assert k != a.key("validator", dict(task, hi=3), claim, False, store)
+    con.execute("UPDATE evidence SET derived_from='[\"ev:other\"]' WHERE ev_id=?", (ev,))
+    k2 = a.key("validator", task, claim, False, store)
+    assert k != k2  # provenance is a validator input (dynamic records)
     con.execute("UPDATE evidence SET text = text || ' x' WHERE ev_id=?", (ev,))
-    assert k != a.key("validator", task, claim, False, store)
+    assert k2 != a.key("validator", task, claim, False, store)
+
+
+def test_a_changed_check_or_downgrade_is_recorded_and_reported(done_run, monkeypatch):
+    b, con, _ = done_run
+    tid, text = sorted(kept(con))[0]
+    real = rk.validate
+
+    def lower(validator, task, claim, rules, store, cache):
+        ok, errors, out = real(validator, task, claim, rules, store, cache)
+        if task.get("id") == tid and claim["claim"] == text:
+            out = dict(out, kind="hypothesis", confidence="low", check={"by": "symbolic", "result": "unknown",
+                                                                        "ev": None, "facts": ["new fact"]})
+        return ok, errors, out
+
+    monkeypatch.setattr(rk, "validate", lower)
+    monkeypatch.setattr(rk, "fingerprint", lambda: "code:lowering")
+    s = rk.recheck(con, b, symbolic=False)
+    assert s["marks"] >= 1 and not s["struck"]
+    c = next(c for t in collect(con)["tasks"] if t["id"] == tid for c in t["claims"] if c["claim"] == text)
+    assert (c["kind"], c["confidence"]) == ("hypothesis", "low")
+    assert c["check"]["facts"] == ["new fact"]
+    assert rk.recheck(con, b, symbolic=False)["marks"] == 0  # recorded once
 
 
 def test_fingerprint_covers_the_checkers_and_not_the_run_machinery():

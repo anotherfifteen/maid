@@ -35,6 +35,7 @@ VERSION = "recheck-1"
 ROOTS = ("validator", "claimcheck", "tracecheck", "recheck")
 LEAVES = ("verify",)
 MARKS = ("check", "judge", "judge_reason", "judge_line")
+FIELDS = MARKS + ("kind", "confidence")  # what a recheck may change on a kept claim (the validator downgrades)
 # made when first used, not by db.connect: a schema bump would rewrite every run database a reader
 # opens (the committed bench databases among them)
 SCHEMA = """CREATE TABLE IF NOT EXISTS checks(
@@ -109,7 +110,8 @@ def content(rec: dict | None) -> str:
     even though its ID does not change)."""
     if rec is None:
         return "missing"
-    return _sha([rec["tool"], rec["version"], rec["args"], rec["lo"], rec["hi"], rec["text"], rec["result"]])[:16]
+    return _sha([rec["tool"], rec["version"], rec["args"], rec["lo"], rec["hi"], rec["text"], rec["result"],
+                 rec.get("derived_from")])[:16]  # provenance: the validator's dynamic-record rule reads it
 
 
 def bare(claim: dict) -> dict:
@@ -180,6 +182,7 @@ def _state(board: Any, task: dict) -> tuple[list[dict], set[str], dict[str, dict
     rules = {b["claim"]["claim"] for b in posted if b.get("by") == "rules"}
     struck: dict[str, dict] = {}
     marks: dict[str, dict] = {}
+    lowered: dict[str, dict] = {}
     for m in mine:
         b = m["body"]
         if m["kind"] == "review" and b.get("approved"):
@@ -188,9 +191,14 @@ def _state(board: Any, task: dict) -> tuple[list[dict], set[str], dict[str, dict
             struck[b["claim"]["claim"]] = b
         elif m["kind"] == "restored":
             struck.pop(b["claim"]["claim"], None)
-            marks[b["claim"]["claim"]] = {k: b["claim"][k] for k in MARKS if k in b["claim"]}
+            marks[b["claim"]["claim"]] = {k: b["claim"][k] for k in FIELDS if k in b["claim"]}
         elif m["kind"] == "recheck":
             marks.update(b.get("marks") or {})
+        elif m["kind"] == "comment" and isinstance(b.get("downgraded"), dict):  # review's own downgrade
+            d = b["downgraded"]
+            lowered[d.get("claim", "")] = {k: d[k] for k in ("kind", "confidence") if k in d}
+    for text, low in lowered.items():  # what the report shows before any recheck: marks come after
+        marks[text] = {**low, **marks.get(text, {})}
     return claims, rules, struck, marks
 
 
@@ -205,8 +213,18 @@ def recheck(con: Any, binary: Any, symbolic: bool = True, force: bool = False, d
     """Re-check every done task's claims with today's validator and computed checks, re-running only
     the claims whose key (above) is not in the run's cache. What changed is posted on the board:
     `disputed` (by "recheck") for a kept claim that now fails, `restored` for a claim code struck
-    before that now passes, `recheck` with new marks for a kept claim whose check result changed.
+    before that now passes, `recheck` with new marks for a kept claim whose check, kind or confidence changed.
     A claim citing the note of a claim struck here is struck with it, and so on down the chain."""
+    if dry_run:  # the computed checks store evidence records as they go: undo all of it at the end
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            return _recheck(con, binary, symbolic, force, True)
+        finally:
+            con.execute("ROLLBACK")
+    return _recheck(con, binary, symbolic, force, False)
+
+
+def _recheck(con: Any, binary: Any, symbolic: bool, force: bool, dry_run: bool) -> dict:
     from .board import Board
     from .db import set_meta, tx
     from .evidence import EvidenceStore
@@ -217,7 +235,7 @@ def recheck(con: Any, binary: Any, symbolic: bool = True, force: bool = False, d
     store = EvidenceStore(con, binary.sha256)
     validator = Validator(store, binary.known_names())
     checker = _checker(con, binary) if symbolic else _checker(con, binary, symbolic=False)
-    cache = Cache(con, binary.sha256, checker, read=not force, write=not dry_run)
+    cache = Cache(con, binary.sha256, checker, read=not force)
     tasks = sorted(board.tasks(state="done"), key=lambda t: t["id"])
     states = {t["id"]: _state(board, t) for t in tasks}
     note_of: dict[str, str] = {}  # note ev -> the claim text it records
@@ -290,10 +308,17 @@ def recheck(con: Any, binary: Any, symbolic: bool = True, force: bool = False, d
                     if not dry_run:
                         board.post(t["id"], "recheck", "restored", {"attempt": t["attempts"], "claim": out})
                 elif verdict == "kept":
-                    m = {k: out[k] for k in MARKS if k in out}
+                    # the whole check (its facts and evidence record, not only proved/unknown) and the
+                    # kind and confidence today's validator gives the claim
                     old = marks.get(c["claim"], {})
-                    if (m.get("check") or {}).get("result") != (old.get("check") or {}).get("result"):
-                        new_marks[c["claim"]] = {**old, **m} if m else {k: v for k, v in old.items() if k != "check"}
+                    now = {"check": out.get("check"), "kind": out.get("kind"), "confidence": out.get("confidence")}
+                    was = {"check": old.get("check"), "kind": old.get("kind", c.get("kind")),
+                           "confidence": old.get("confidence", c.get("confidence"))}
+                    if now != was:
+                        mark = {**old, **{k: v for k, v in now.items() if v is not None}}
+                        if now["check"] is None:
+                            mark.pop("check", None)
+                        new_marks[c["claim"]] = mark
             if new_marks:
                 summary["marks"] += len(new_marks)
                 if not dry_run:

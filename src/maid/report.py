@@ -57,7 +57,8 @@ def collect(con: sqlite3.Connection) -> dict:
                         mk.update(m["body"].get("marks") or {})
                     else:
                         c = m["body"]["claim"]
-                        mk[c["claim"]] = {k: c[k] for k in ("check", "judge", "judge_reason") if k in c}
+                        mk[c["claim"]] = {k: c[k] for k in ("check", "judge", "judge_reason", "kind", "confidence")
+                                          if k in c}
             claims = [dict(c, **mk[c["claim"]]) if c["claim"] in mk else c for c in claims]
             gone = {d["claim"] for d in disputed}
             claims = [c for c in claims if c["claim"] not in gone]
@@ -66,6 +67,9 @@ def collect(con: sqlite3.Connection) -> dict:
                        and isinstance(m["body"].get("downgraded"), dict)}
             claims = [dict(c, kind=lowered[c["claim"]]["kind"], confidence=lowered[c["claim"]]["confidence"])
                       if c["claim"] in lowered else c for c in claims]
+            # a recheck's kind and confidence (today's validator) come after review's downgrades
+            claims = [dict(c, **{k: mk[c["claim"]][k] for k in ("kind", "confidence") if k in mk[c["claim"]]})
+                      if c["claim"] in mk else c for c in claims]
             claims, disputed = feedback.annotate(con, {**t, "name": t["payload"].get("name")}, claims, disputed,
                                                   verdicts, sha)
         out.append({"id": t["id"], "kind": t["kind"], "key": t["key"], "state": t["state"],
