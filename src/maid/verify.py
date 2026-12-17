@@ -47,7 +47,11 @@ def covered(ranges: list[tuple[int, int]], lo: int, hi: int) -> bool:
 
 def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Validator,
            judge: Any = None, judge_mode: str = "all",
-           checker: Any = None) -> tuple[bool, list[str], list[dict], list[dict]]:
+           checker: Any = None, cache: Any = None) -> tuple[bool, list[str], list[dict], list[dict]]:
+    """cache: a recheck.Cache; a claim whose code verdict it holds under the same key (the claim, the
+    content of its cited records, the binary, the task, the checking code) is not checked again."""
+    from .recheck import validate
+
     attempt = task["attempts"]
     posted = latest(thread, "claim", attempt)
     claims = [b["claim"] for b in posted]
@@ -57,14 +61,14 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
         reasons.append("no validated claims for this attempt")
     checked = []
     for c in claims:
-        v = validator.check(c)
-        if not v.ok:
-            reasons.append(f"claim failed re-validation: {c.get('claim', '')[:80]!r}: {'; '.join(v.errors)}")
+        ok, errors, out = validate(validator, task, c, c["claim"] in by_rules, store, cache)
+        if not ok:
+            reasons.append(f"claim failed re-validation: {c.get('claim', '')[:80]!r}: {'; '.join(errors)}")
         else:
-            checked.append(v.claim)
+            checked.append(out)
     disputed: list[dict] = []
     if checker is not None and not reasons:
-        checked, refuted = symbolic(task, checked, by_rules, store, checker)
+        checked, refuted = symbolic(task, checked, by_rules, store, checker, cache)
         disputed += refuted
         if refuted and not checked:
             reasons.append("a symbolic check refuted every claim")
@@ -140,17 +144,22 @@ def _confirms(rec: dict | None, addr: int) -> bool:
 
 
 def symbolic(task: dict, claims: list[dict], by_rules: set[str], store: EvidenceStore,
-             checker: Any) -> tuple[list[dict], list[dict]]:
+             checker: Any, cache: Any = None) -> tuple[list[dict], list[dict]]:
     """Check the model's claims by symbolic execution (claimcheck.py). Returns (kept, refuted).
     Each checked claim gets `check` = {"by": "symbolic", "result": proved|refuted|unknown, "ev": the
     symex.check record, "facts": [...]}. A refuted claim carries the counter-evidence as its reason,
-    like a judge dispute, and is struck. A check that fails to run leaves the claim as it was."""
+    like a judge dispute, and is struck. A check that fails to run leaves the claim as it was.
+    cache: a recheck.Cache; a verdict found there is reused (a check that failed to run is not stored)."""
     from .claimcheck import VERSION as CK_VERSION
 
     kept, refuted = [], []
     for c in claims:
         if c["claim"] in by_rules:
             kept.append(c)
+            continue
+        key = cache.key("checker", task, c, False, store) if cache is not None else None
+        if key is not None and (hit := cache.get(key)) is not None:
+            (refuted if hit["refuted"] else kept).append(hit["claim"])
             continue
         try:
             res = checker.check(c, task)
@@ -160,6 +169,8 @@ def symbolic(task: dict, claims: list[dict], by_rules: set[str], store: Evidence
             continue
         if not res.facts:
             kept.append(c)
+            if key is not None:
+                cache.put(key, task, c, {"refuted": False, "claim": c})
             continue
         addrs = sorted({a for f in res.facts for a in f.addrs})
         by = getattr(res, "by", "symbolic")
@@ -175,6 +186,9 @@ def symbolic(task: dict, claims: list[dict], by_rules: set[str], store: Evidence
                                 judge_line=ev))
         else:
             kept.append(dict(c, check=chk))
+        if key is not None:
+            out = refuted[-1] if res.result == "refuted" else kept[-1]
+            cache.put(key, task, c, {"refuted": res.result == "refuted", "claim": out})
     return kept, refuted
 
 

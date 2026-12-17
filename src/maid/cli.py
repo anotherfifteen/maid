@@ -1230,6 +1230,41 @@ def _story(con, out: str) -> str | None:
         return None
 
 
+def cmd_recheck(args) -> int:
+    """Re-check a finished run's claims with this maid's validator and computed checks, re-running
+    only the claims whose cited evidence, binary, task or checking code changed (recheck.py)."""
+    from .db import get_meta
+    from .recheck import fingerprint, recheck
+
+    con = existing_run(args.db)
+    sha = get_meta(con, "sha256") or ""
+    path = args.binary or get_meta(con, "path")
+    try:
+        binary = open_binary(path)
+    except (OSError, UnsupportedBinary, TypeError) as e:
+        print(f"maid: cannot open the analysed file {path!r}: {e} (give it with --binary)", file=sys.stderr)
+        return 2
+    if binary.sha256 != sha:
+        print(f"maid: {path} is not the file this run analysed (sha256 {sha[:12]}...)", file=sys.stderr)
+        return 2
+    s = recheck(con, binary, symbolic=args.symbolic == "on", force=args.force, dry_run=args.dry_run)
+    print(f"{s['claims']} claims; {s['hits']} unchanged (evidence and checking code as before), "
+          f"{s['rechecked']} re-checked with {fingerprint()}")
+    for x in s["struck"]:
+        print(f"  struck   task {x['task']}: {x['claim'][:100]!r}: {x['why'][:200]}")
+    for x in s["restored"]:
+        print(f"  restored task {x['task']}: {x['claim'][:100]!r}")
+    if s["marks"]:
+        print(f"  {s['marks']} kept claim(s) have a new check result")
+    if s["emptied"]:
+        print(f"  tasks with no kept claim now: {', '.join(map(str, s['emptied']))}")
+    if args.dry_run:
+        print("dry run: nothing was written")
+    elif s["struck"] or s["restored"] or s["marks"]:
+        print(f"recorded on the board: `maid report --db {args.db}` shows the run as re-checked")
+    return 0
+
+
 def cmd_report(args) -> int:
     con = existing_run(args.db)
     md, js = write(con, args.out)
@@ -1593,6 +1628,15 @@ def main(argv: list[str] | None = None) -> int:
     fb.add_argument("--kb", help="the knowledge base file (default ~/.local/share/maid/kb.sqlite or $MAID_KB)")
     fb.add_argument("--out", help="export: where to write the bank")
     fb.set_defaults(fn=cmd_feedback)
+
+    rk = sub.add_parser("recheck", help="re-check a finished run's claims with today's checks; only "
+                        "claims whose evidence or checking code changed are checked again")
+    rk.add_argument("--db", required=True, help="the run's maid.db")
+    rk.add_argument("--binary", help="the analysed file (default: the run's path)")
+    rk.add_argument("--symbolic", choices=["on", "off"], default="on", help="the computed checks (default on)")
+    rk.add_argument("--force", action="store_true", help="check every claim again, ignoring stored verdicts")
+    rk.add_argument("--dry-run", action="store_true", help="say what would change; write nothing")
+    rk.set_defaults(fn=cmd_recheck)
 
     b = sub.add_parser("board", help="show the kanban board and coverage")
     b.add_argument("--db", required=True)

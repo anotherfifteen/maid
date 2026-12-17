@@ -37,11 +37,27 @@ def collect(con: sqlite3.Connection) -> dict:
         shown = [m["body"] for m in th if m["kind"] == "comment" and "shown" in m["body"]
                  and m["body"].get("attempt") == t["attempts"]]
         why_blocked = [m["body"]["blocked"] for m in th if m["kind"] == "comment" and m["body"].get("blocked")]
-        disputed = [dict(m["body"]["claim"], **({"struck_by": m["body"]["by"]} if m["body"].get("by") else {}))
-                    for m in th if m["kind"] == "disputed" and m["body"].get("attempt") == t["attempts"]]
+        # `maid recheck` (recheck.py) can strike a kept claim later ("disputed" by recheck), give back
+        # one code struck ("restored"), or change a kept claim's check marks ("recheck"): in thread order
+        struck_now: dict[str, dict] = {}
+        for m in th:
+            if m["body"].get("attempt") != t["attempts"]:
+                continue
+            if m["kind"] == "disputed":
+                struck_now[m["body"]["claim"]["claim"]] = m["body"]
+            elif m["kind"] == "restored":
+                struck_now.pop(m["body"]["claim"]["claim"], None)
+        disputed = [dict(b["claim"], **({"struck_by": b["by"]} if b.get("by") else {})) for b in struck_now.values()]
         if t["state"] == "done":
             approved = [r for r in reviews if r.get("approved") and r.get("attempt") == t["attempts"]]
-            mk = (approved[-1].get("marks") or {}) if approved else {}
+            mk = dict((approved[-1].get("marks") or {}) if approved else {})
+            for m in th:
+                if m["kind"] in ("recheck", "restored") and m["body"].get("attempt") == t["attempts"]:
+                    if m["kind"] == "recheck":
+                        mk.update(m["body"].get("marks") or {})
+                    else:
+                        c = m["body"]["claim"]
+                        mk[c["claim"]] = {k: c[k] for k in ("check", "judge", "judge_reason") if k in c}
             claims = [dict(c, **mk[c["claim"]]) if c["claim"] in mk else c for c in claims]
             gone = {d["claim"] for d in disputed}
             claims = [c for c in claims if c["claim"] not in gone]
