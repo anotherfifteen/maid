@@ -34,6 +34,7 @@ from .evidence import canon
 VERSION = "recheck-1"
 ROOTS = ("validator", "claimcheck", "tracecheck", "recheck")
 LEAVES = ("verify",)
+BOUNDARY = ("binary", "trace", "unsafe", "recheck")
 MARKS = ("check", "judge", "judge_reason", "judge_line")
 FIELDS = MARKS + ("kind", "confidence")  # what a recheck may change on a kept claim (the validator downgrades)
 # made when first used, not by db.connect: a schema bump would rewrite every run database a reader
@@ -51,24 +52,39 @@ def _sha(obj: Any) -> str:
     return hashlib.sha256(canon(obj).encode()).hexdigest()
 
 
-def _top_imports(tree: ast.Module) -> list[str]:
-    """The maid modules a module imports when it loads (not the ones a function imports when called)."""
-    out, stack = [], list(tree.body)
-    while stack:
-        n = stack.pop()
-        if isinstance(n, ast.ImportFrom) and n.level == 1:
+def _imports(tree: ast.Module, lazy: bool) -> list[str]:
+    """The maid modules a module imports: all of them (lazy: inside functions too, as claimcheck does
+    `from .vm import interpreters`), or only those it imports when it loads."""
+    out: list[str] = []
+    if lazy:
+        nodes = [n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)]
+    else:
+        nodes, stack = [], list(tree.body)
+        while stack:
+            n = stack.pop()
+            if isinstance(n, ast.ImportFrom):
+                nodes.append(n)
+            elif isinstance(n, (ast.If, ast.Try)):
+                stack += n.body + n.orelse + getattr(n, "finalbody", []) + [x for h in getattr(n, "handlers", [])
+                                                                             for x in h.body]
+    for n in nodes:
+        if n.level == 1:
             out += [n.module] if n.module else [a.name for a in n.names]
-        elif isinstance(n, (ast.If, ast.Try)):
-            stack += n.body + n.orelse + getattr(n, "finalbody", []) + [x for h in getattr(n, "handlers", [])
-                                                                         for x in h.body]
     return out
 
 
 @lru_cache(maxsize=1)
 def fingerprint() -> str:
-    """maid's version and the source of the checking code: the ROOTS modules and every maid module
-    they import as they load, followed transitively, plus LEAVES (verify.py: how review turns a check
-    into a strike, without its imports of the run machinery)."""
+    """maid's version and the source of the checking code (code_modules)."""
+    return "code:" + _sha([VERSION, __version__, sorted(code_modules().items())])[:16]
+
+
+def code_modules() -> dict[str, str]:
+    """The source hash of each module of the checking code: the source of the checking code: the ROOTS modules and every maid module
+    they import, followed transitively, plus LEAVES (verify.py: how review turns a check into a
+    strike, without its imports of the run machinery). Imports inside functions are followed too,
+    except in BOUNDARY modules (the file parsers, the tracer, this module), whose function-level
+    imports reach the whole run machinery; their load-time imports are still followed."""
     here = os.path.dirname(os.path.abspath(__file__))
     seen: dict[str, str] = {}
     todo = [(m, True) for m in ROOTS] + [(m, False) for m in LEAVES]
@@ -86,8 +102,8 @@ def fingerprint() -> str:
             continue
         seen[mod] = hashlib.sha256(src.encode()).hexdigest()
         if follow:
-            todo += [(m, True) for m in _top_imports(ast.parse(src))]
-    return "code:" + _sha([VERSION, __version__, sorted(seen.items())])[:16]
+            todo += [(m, True) for m in _imports(ast.parse(src), lazy=mod not in BOUNDARY)]
+    return seen
 
 
 def checker_id(checker: Any) -> str:
@@ -275,7 +291,7 @@ def _recheck(con: Any, binary: Any, symbolic: bool, force: bool, dry_run: bool) 
         return memo[k]
 
     dead: set[str] = set()
-    for _ in range(20):  # a struck claim's note strikes the claims citing it: settle the chain
+    while True:  # a struck claim's note strikes the claims citing it: settle the chain (dead only grows)
         verdicts: dict[int, list] = {}
         for t in tasks:
             claims, rules, struck, marks = states[t["id"]]
@@ -288,9 +304,9 @@ def _recheck(con: Any, binary: Any, symbolic: bool, force: bool, dry_run: bool) 
             verdicts[t["id"]] = out
         now_dead = {ev for t in tasks for ev in store.notes_for_task(t["id"])
                     if any(c["claim"] == note_of.get(ev) and v[0] == "struck" for c, _, v in verdicts[t["id"]])}
-        if now_dead == dead:
+        if now_dead <= dead:
             break
-        dead = now_dead
+        dead |= now_dead
 
     summary = {"claims": 0, "hits": 0, "rechecked": 0, "struck": [], "restored": [], "marks": 0, "emptied": []}
     with tx(con):

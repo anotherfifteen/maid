@@ -162,6 +162,10 @@ def test_fingerprint_covers_the_checkers_and_not_the_run_machinery():
     rk.fingerprint.cache_clear()
     fp = rk.fingerprint()
     assert fp.startswith("code:") and fp == rk.fingerprint()
+    mods = rk.code_modules()
+    assert {"validator", "claimcheck", "claimcheck2", "symex", "tracecheck", "verify"} <= set(mods)
+    assert {"vm", "cfg"} <= set(mods)  # imported inside claimcheck's functions
+    assert not {"worker", "coordinator", "tools", "report", "cli", "llm"} & set(mods)
 
 
 def test_cli_recheck(done_run, capsys):

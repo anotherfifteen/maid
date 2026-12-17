@@ -1848,9 +1848,10 @@ one of those changes.
   its claims fail rule 1b on the re-check.
 - **Checker version.** `claimcheck.VERSION` was never bumped across many shape changes, so a
   hand-kept version would go stale. The fingerprint hashes maid's version and the source of
-  validator.py, claimcheck.py, tracecheck.py and recheck.py and every maid module they import when
-  they load (25 modules today), plus verify.py itself without its imports (they pull in the whole
-  run machinery: tools, emulation, every format). An edit to any of them re-checks everything once;
+  validator.py, claimcheck.py, tracecheck.py and recheck.py and every maid module they import, also
+  inside functions (claimcheck imports vm.py there), 27 modules today, plus verify.py itself without
+  its imports. The function-level imports of the file parsers, the tracer and recheck.py are not
+  followed: they reach the whole run machinery (tools, emulation, the board). An edit to any of them re-checks everything once;
   an edit elsewhere (the report, prompts, the CLI) re-checks nothing.
 - **Where.** Review (verify.py) looks each claim up before validating and before the computed check,
   and stores what it found, so a run fills the cache as it goes. `maid recheck` walks done tasks.
