@@ -134,4 +134,4 @@ judge-disputed claims (the -11.6 row's difference) still appear in the report, m
 
 Next: incremental re-checking. Every check is a function of (claim, its cited evidence records,
 checker version), and evidence IDs are content hashes, so a verdict can be stored keyed on those
-and re-run only when one changes.
+and re-run only when one changes. Done 2026-12-17: `maid recheck` (docs/USAGE.md, DECISIONS.md).

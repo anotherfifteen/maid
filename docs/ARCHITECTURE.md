@@ -560,6 +560,7 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | roles.py | roles, task kinds, evidence per kind |
 | worker.py | workers, outage handling |
 | verify.py | review and judging |
+| recheck.py | incremental re-checking: code verdicts keyed on cited evidence content and checking code; `maid recheck` |
 | symex.py | symbolic execution of one function in Python: values as expressions over its inputs, path conditions |
 | claimcheck.py | reads claims for value, branch and pointer statements and checks them with symex.py |
 | risk.py | the risky-or-unknown switch (on by default), the user's trusted-file list, malware signals that override it |

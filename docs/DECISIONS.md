@@ -1833,3 +1833,37 @@ judge kept as a label rather than a delete:
 
 After the cuts the same replay keeps 88.4% true (84.9-91.6), against 89.1% before. Next:
 incremental re-checking keyed on evidence content hashes and the checker version.
+
+## Incremental re-checking (2026-12-17)
+
+Approved with the cut list: after the cuts every code check is a function of the claim, the records
+it cites, the binary, the task and the checking code, so its verdict can be stored and reused until
+one of those changes.
+
+- **Key.** sha256 over: the binary's sha256; a code fingerprint; which checkers ran (none, symbolic,
+  trace with a hash of the trace, and the SMT backend with its version when memory safety is off); the stage (validator or computed check); the task's kind, key and
+  range; the claim without review's marks; whether the rules made it; and the content hash of each
+  cited record as stored now (tool, version, args, range, text, result). The content hash is read
+  from the record, not taken from its ID, so a record edited in the database keys differently and
+  its claims fail rule 1b on the re-check.
+- **Checker version.** `claimcheck.VERSION` was never bumped across many shape changes, so a
+  hand-kept version would go stale. The fingerprint hashes maid's version and the source of
+  validator.py, claimcheck.py, tracecheck.py and recheck.py and every maid module they import, also
+  inside functions (claimcheck imports vm.py there), 27 modules today, plus verify.py itself without
+  its imports. The function-level imports of the file parsers, the tracer and recheck.py are not
+  followed: they reach the whole run machinery (tools, emulation, the board). An edit to any of them re-checks everything once;
+  an edit elsewhere (the report, prompts, the CLI) re-checks nothing.
+- **Where.** Review (verify.py) looks each claim up before validating and before the computed check,
+  and stores what it found, so a run fills the cache as it goes. `maid recheck` walks done tasks.
+  A check that raised is not stored.
+- **What a recheck may change.** It strikes (a `disputed` post by "recheck"), restores (`restored`)
+  only claims code struck, and updates marks (`recheck`): the report reads these in thread order.
+  A claim citing the note of a claim struck here is struck too, and a claim citing the note of a
+  claim today's validator lowered is validated against the note read lowered (the record itself is
+  not rewritten), repeated until nothing changes.
+  The judge is a model and is not re-asked; its labels stay. A task left with no kept claim stays
+  done and is listed; `maid run --resume` does not reopen it.
+- **Not done (kept lean, feature freeze):** carrying verdicts across builds (diff mode) where the
+  evidence text is identical but the binary differs; re-running tools to regenerate evidence with
+  today's tool code; the grading tools (accuracy, evaluate) read the thread's `disputed` posts
+  directly and do not apply `restored`.

@@ -29,6 +29,13 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- Incremental re-checking (`maid recheck`, src/maid/recheck.py). Review stores each claim's code
+  verdict (validator, computed checks) under a key of the claim, the content hashes of the evidence
+  it cites, the binary, the task and a hash of the checking code's source. `maid recheck` re-checks a
+  finished run with today's code and re-runs only the claims whose key changed; it strikes claims
+  that now fail (and claims citing their notes), restores claims code struck before that now pass,
+  and updates check marks. The judge is not re-asked. The verdicts are in a new `checks` table of the run database.
+
 - Anti-analysis rules, scored on VX-API (bench/vxapi, 621 functions of VX-API compiled with MinGW,
   static): NtQueryInformationProcess and NtSetInformationThread are called debugger checks only with a
   debugger information class (7, 0x1E, 0x1F; 0x11), also when the API is resolved by name; heap

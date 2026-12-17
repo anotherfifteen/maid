@@ -19,6 +19,7 @@ from .db import connect, tx
 from .evidence import EvidenceStore
 from .heuristic import HeuristicModel
 from .llm import ModelUnavailable
+from .recheck import Cache
 from .roles import ROLES, make_context
 from .tools import VERSION as TOOLS_VERSION, Tools
 from .validator import INTERPRETIVE, Validator
@@ -322,9 +323,11 @@ class Worker(threading.Thread):
         judge = (self.judge_model or self.model) if self.judge_mode != "off" else None
         if judge is not None and self.outage.skip_model():
             judge = None
+        checker = self.checker()
+        cache = Cache(board.con, self.binary.sha256, checker)  # incremental re-checking (recheck.py)
         try:
             ok, reasons, claims, disputed = review(task, board.thread(task["id"]), store, validator, judge,
-                                                   self.judge_mode, self.checker())
+                                                   self.judge_mode, checker, cache)
             if judge is not None:
                 self.outage.ok()
         except ModelUnavailable:
@@ -333,7 +336,7 @@ class Worker(threading.Thread):
                 raise
             judge = None
             ok, reasons, claims, disputed = review(task, board.thread(task["id"]), store, validator, None, "off",
-                                                   self.checker())
+                                                   checker, cache)
         # What review decided goes to the thread only while this reviewer still holds the task, as one
         # transaction: a reviewer whose lease ran out used to post its disputes and an approval before
         # `approve` found the task taken.

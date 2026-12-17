@@ -215,6 +215,28 @@ maid evidence --db out/maid.db ev:1a2b3c4d5e6f
 maid report --db out/maid.db --out out      # rewrite report.md, report.json and story.md
 ```
 
+## maid recheck
+
+Re-checks a finished run's claims with this maid's validator and computed checks, without the
+model. Every code verdict is stored in the run (table `checks`) under a key made of the claim, the
+content of each evidence record it cites, the binary, the task, and the checking code (maid's
+version plus a hash of the source of the validator, the computed checks and every module they
+import). Review stores verdicts as it goes, so a recheck re-runs only the claims whose key is new:
+after an upgrade that changed the checks, all of them; after one that did not, none; after an
+edited or regenerated record, only the claims citing it.
+
+What changed is recorded on the board and the report shows it: a kept claim that now fails is
+struck (`struck_by: recheck`), and so is every claim that cites the note of a claim struck here; a
+claim that code struck before and that now passes is restored; a kept claim whose check result
+changed gets the new marks. The judge's labels are left as they were: recheck asks no model.
+
+```bash
+maid recheck --db out/maid.db              # re-check what changed; then `maid report` to rewrite the report
+maid recheck --db out/maid.db --dry-run    # say what would change, write nothing
+maid recheck --db out/maid.db --force      # check every claim again, ignoring stored verdicts
+maid recheck --db out/maid.db --symbolic off --binary path/to/file
+```
+
 ## maid story
 
 Tells a run as a timeline: from the entry point down through the verified calls, each step one

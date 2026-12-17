@@ -37,11 +37,29 @@ def collect(con: sqlite3.Connection) -> dict:
         shown = [m["body"] for m in th if m["kind"] == "comment" and "shown" in m["body"]
                  and m["body"].get("attempt") == t["attempts"]]
         why_blocked = [m["body"]["blocked"] for m in th if m["kind"] == "comment" and m["body"].get("blocked")]
-        disputed = [dict(m["body"]["claim"], **({"struck_by": m["body"]["by"]} if m["body"].get("by") else {}))
-                    for m in th if m["kind"] == "disputed" and m["body"].get("attempt") == t["attempts"]]
+        # `maid recheck` (recheck.py) can strike a kept claim later ("disputed" by recheck), give back
+        # one code struck ("restored"), or change a kept claim's check marks ("recheck"): in thread order
+        struck_now: dict[str, dict] = {}
+        for m in th:
+            if m["body"].get("attempt") != t["attempts"]:
+                continue
+            if m["kind"] == "disputed":
+                struck_now[m["body"]["claim"]["claim"]] = m["body"]
+            elif m["kind"] == "restored":
+                struck_now.pop(m["body"]["claim"]["claim"], None)
+        disputed = [dict(b["claim"], **({"struck_by": b["by"]} if b.get("by") else {})) for b in struck_now.values()]
         if t["state"] == "done":
             approved = [r for r in reviews if r.get("approved") and r.get("attempt") == t["attempts"]]
-            mk = (approved[-1].get("marks") or {}) if approved else {}
+            mk = dict((approved[-1].get("marks") or {}) if approved else {})
+            for m in th:
+                if m["kind"] in ("recheck", "restored") and m["body"].get("attempt") == t["attempts"]:
+                    if m["kind"] == "recheck":
+                        mk.update(m["body"].get("marks") or {})
+                    else:
+                        # code's fields come from the restored claim; the judge's label it had stays
+                        c = m["body"]["claim"]
+                        keep = {k: v for k, v in mk.get(c["claim"], {}).items() if k in ("judge", "judge_reason")}
+                        mk[c["claim"]] = {**keep, **{k: c[k] for k in ("check", "kind", "confidence") if k in c}}
             claims = [dict(c, **mk[c["claim"]]) if c["claim"] in mk else c for c in claims]
             gone = {d["claim"] for d in disputed}
             claims = [c for c in claims if c["claim"] not in gone]
@@ -50,6 +68,9 @@ def collect(con: sqlite3.Connection) -> dict:
                        and isinstance(m["body"].get("downgraded"), dict)}
             claims = [dict(c, kind=lowered[c["claim"]]["kind"], confidence=lowered[c["claim"]]["confidence"])
                       if c["claim"] in lowered else c for c in claims]
+            # a recheck's kind and confidence (today's validator) come after review's downgrades
+            claims = [dict(c, **{k: mk[c["claim"]][k] for k in ("kind", "confidence") if k in mk[c["claim"]]})
+                      if c["claim"] in mk else c for c in claims]
             claims, disputed = feedback.annotate(con, {**t, "name": t["payload"].get("name")}, claims, disputed,
                                                   verdicts, sha)
         out.append({"id": t["id"], "kind": t["kind"], "key": t["key"], "state": t["state"],
