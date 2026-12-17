@@ -209,3 +209,29 @@ def test_the_smt_backend_is_part_of_the_checker_identity(monkeypatch):
     fake = types.SimpleNamespace(__file__=rk.__file__)
     monkeypatch.setattr(symex, "_smt", lambda: fake)
     assert rk.checker_id(Checker()).startswith("Checker+smt:z3-")
+
+
+def test_a_lowered_claims_note_is_read_lowered_by_its_citers(done_run, monkeypatch):
+    b, con, _ = done_run
+    store = EvidenceStore(con, b.sha256)
+    data = collect(con)
+    notes = {ev: (t["id"], store.get(ev)["args"]["claim"]) for t in Board(con).tasks(state="done")
+             for ev in store.notes_for_task(t["id"])}
+    citer = next(((t["id"], c["claim"], ci["ev"]) for t in data["tasks"] for c in t["claims"]
+                  for ci in c["cites"] if ci["ev"] in notes), None)
+    if citer is None:
+        pytest.skip("no claim in this run cites another task's note")
+    src = notes[citer[2]]
+    real, seen = rk.validate, []
+
+    def lower(validator, task, claim, rules, st, cache):
+        ok, errors, out = real(validator, task, claim, rules, st, cache)
+        if (task.get("id"), claim["claim"]) == src:
+            out = dict(out, kind="hypothesis", confidence="low")
+        if (task.get("id"), claim["claim"]) == citer[:2]:
+            seen.append(st.get(citer[2])["result"].get("kind"))
+        return ok, errors, out
+
+    monkeypatch.setattr(rk, "validate", lower)
+    rk.recheck(con, b, symbolic=False)
+    assert seen[-1] == "hypothesis"  # the citer was checked again against the lowered note

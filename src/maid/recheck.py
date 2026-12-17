@@ -274,18 +274,21 @@ def _recheck(con: Any, binary: Any, symbolic: bool, force: bool, dry_run: bool) 
     from .verify import symbolic as run_symbolic
 
     board = Board(con)
-    store = EvidenceStore(con, binary.sha256)
+    real = EvidenceStore(con, binary.sha256)
+    store = _View(real)  # notes as today's verdicts would write them (kind, confidence)
     validator = Validator(store, binary.known_names())
     checker = _checker(con, binary) if symbolic else _checker(con, binary, symbolic=False)
     cache = Cache(con, binary.sha256, checker, read=not force)
     tasks = sorted(board.tasks(state="done"), key=lambda t: t["id"])
     states = {t["id"]: _state(board, t) for t in tasks}
-    note_of: dict[str, str] = {}  # note ev -> the claim text it records
+    notes: dict[int, dict[str, dict]] = {}  # task -> note ev -> its record's claim (args.claim, result)
     for t in tasks:
-        for ev in store.notes_for_task(t["id"]):
-            rec = store.get(ev)
+        notes[t["id"]] = {}
+        for ev in real.notes_for_task(t["id"]):
+            rec = real.get(ev)
             if rec:
-                note_of[ev] = (rec["args"] or {}).get("claim", "")
+                notes[t["id"]][ev] = {"claim": (rec["args"] or {}).get("claim", ""),
+                                      "result": rec["result"] if isinstance(rec["result"], dict) else {}}
     memo: dict[tuple, tuple] = {}
     fresh: set[tuple] = set()  # claims some check of which ran again (not found in the cache)
 
@@ -295,7 +298,8 @@ def _recheck(con: Any, binary: Any, symbolic: bool, force: bool, dry_run: bool) 
         if bad:
             fresh.add((t["id"], c["claim"]))
             return "struck", c, f"cites {', '.join(bad)}, the note of a claim struck by recheck"
-        k = (t["id"], c["claim"])
+        # a cited note whose claim today's validator lowered is read as lowered: part of the memo key
+        k = (t["id"], c["claim"], canon([store.over.get(ci.get("ev")) for ci in c.get("cites") or []]))
         if k not in memo:
             before = cache.misses
             ok, errors, v = validate(validator, t, c, rules, store, cache)
@@ -311,11 +315,12 @@ def _recheck(con: Any, binary: Any, symbolic: bool, force: bool, dry_run: bool) 
                 else:
                     memo[k] = ("kept", kept[0], "")
             if cache.misses > before:
-                fresh.add(k)
+                fresh.add((t["id"], c["claim"]))
         return memo[k]
 
     dead: set[str] = set()
-    while True:  # a struck claim's note strikes the claims citing it: settle the chain (dead only grows)
+    seen_states: set[str] = set()
+    while True:  # settle the note chain: a struck claim strikes its citers, a lowered one is read lowered
         verdicts: dict[int, list] = {}
         for t in tasks:
             claims, rules, struck, marks = states[t["id"]]
@@ -326,11 +331,24 @@ def _recheck(con: Any, binary: Any, symbolic: bool, force: bool, dry_run: bool) 
                     continue  # the judge's label stays; recheck does not re-ask a model
                 out.append((c, post, judge_one(t, c, c["claim"] in rules, dead)))
             verdicts[t["id"]] = out
-        now_dead = {ev for t in tasks for ev in store.notes_for_task(t["id"])
-                    if any(c["claim"] == note_of.get(ev) and v[0] == "struck" for c, _, v in verdicts[t["id"]])}
-        if now_dead <= dead:
+        now_dead, over = set(dead), {}
+        for t in tasks:
+            by_text = {c["claim"]: v for c, _, v in verdicts[t["id"]]}
+            for ev, n in notes[t["id"]].items():
+                v = by_text.get(n["claim"])
+                if v is None:
+                    continue
+                if v[0] == "struck":
+                    now_dead.add(ev)
+                    continue
+                low = {f: v[1].get(f) for f in ("kind", "confidence")}
+                if any(low[f] is not None and low[f] != n["result"].get(f) for f in low):
+                    over[ev] = {f: x for f, x in low.items() if x is not None}
+        state = canon([sorted(now_dead), over])
+        if now_dead == dead and over == store.over or state in seen_states:
             break
-        dead |= now_dead
+        seen_states.add(state)
+        dead, store.over = now_dead, over
 
     summary = {"claims": 0, "hits": 0, "rechecked": 0, "struck": [], "restored": [], "marks": 0, "emptied": []}
     with tx(con):
@@ -373,6 +391,25 @@ def _recheck(con: Any, binary: Any, symbolic: bool, force: bool, dry_run: bool) 
             set_meta(con, "recheck", canon({"code": fingerprint(), "checker": checker_id(checker), "at": time.time(),
                                             "struck": len(summary["struck"]), "restored": len(summary["restored"])}))
     return summary
+
+
+class _View:
+    """The evidence store with some note records read as today's verdicts would write them: a note's
+    claim that today's validator lowered (kind, confidence) is read lowered by the claims citing it,
+    as the validator caps what a note can support by the note's kind. Everything else, writes
+    included, goes to the store."""
+
+    def __init__(self, store: Any):
+        self._store, self.over = store, {}
+
+    def get(self, ev_id: str) -> dict | None:
+        rec = self._store.get(ev_id)
+        if rec is not None and ev_id in self.over and isinstance(rec.get("result"), dict):
+            rec = dict(rec, result={**rec["result"], **self.over[ev_id]})
+        return rec
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._store, name)
 
 
 def _checker(con: Any, binary: Any, symbolic: bool = True) -> Any:

@@ -1858,7 +1858,9 @@ one of those changes.
   A check that raised is not stored.
 - **What a recheck may change.** It strikes (a `disputed` post by "recheck"), restores (`restored`)
   only claims code struck, and updates marks (`recheck`): the report reads these in thread order.
-  A claim citing the note of a claim struck here is struck too, repeated until nothing changes.
+  A claim citing the note of a claim struck here is struck too, and a claim citing the note of a
+  claim today's validator lowered is validated against the note read lowered (the record itself is
+  not rewritten), repeated until nothing changes.
   The judge is a model and is not re-asked; its labels stay. A task left with no kept claim stays
   done and is listed; `maid run --resume` does not reopen it.
 - **Not done (kept lean, feature freeze):** carrying verdicts across builds (diff mode) where the
