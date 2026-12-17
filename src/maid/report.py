@@ -56,9 +56,10 @@ def collect(con: sqlite3.Connection) -> dict:
                     if m["kind"] == "recheck":
                         mk.update(m["body"].get("marks") or {})
                     else:
+                        # code's fields come from the restored claim; the judge's label it had stays
                         c = m["body"]["claim"]
-                        mk[c["claim"]] = {k: c[k] for k in ("check", "judge", "judge_reason", "kind", "confidence")
-                                          if k in c}
+                        keep = {k: v for k, v in mk.get(c["claim"], {}).items() if k in ("judge", "judge_reason")}
+                        mk[c["claim"]] = {**keep, **{k: c[k] for k in ("check", "kind", "confidence") if k in c}}
             claims = [dict(c, **mk[c["claim"]]) if c["claim"] in mk else c for c in claims]
             gone = {d["claim"] for d in disputed}
             claims = [c for c in claims if c["claim"] not in gone]

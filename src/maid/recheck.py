@@ -191,7 +191,9 @@ def _state(board: Any, task: dict) -> tuple[list[dict], set[str], dict[str, dict
             struck[b["claim"]["claim"]] = b
         elif m["kind"] == "restored":
             struck.pop(b["claim"]["claim"], None)
-            marks[b["claim"]["claim"]] = {k: b["claim"][k] for k in FIELDS if k in b["claim"]}
+            keep = {k: v for k, v in marks.get(b["claim"]["claim"], {}).items() if k in ("judge", "judge_reason")}
+            marks[b["claim"]["claim"]] = {**keep, **{k: b["claim"][k] for k in ("check", "kind", "confidence")
+                                                     if k in b["claim"]}}
         elif m["kind"] == "recheck":
             marks.update(b.get("marks") or {})
         elif m["kind"] == "comment" and isinstance(b.get("downgraded"), dict):  # review's own downgrade

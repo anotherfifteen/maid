@@ -173,3 +173,21 @@ def test_cli_recheck(done_run, capsys):
     assert " 0 re-checked" not in capsys.readouterr().out
     assert cli(["report", "--db", db, "--out", db + ".out"]) == 0
     assert json.load(open(db + ".out/report.json"))
+
+
+def test_restoring_a_claim_keeps_its_judge_label(done_run):
+    b, con, _ = done_run
+    ev, citing = _cited(con, b)
+    tid, text = sorted(citing)[0]
+    board = Board(con)
+    t = board.get(tid)
+    board.post(tid, "test", "recheck", {"attempt": t["attempts"], "marks": {text: {"judge": "unjudged",
+                                                                                 "judge_reason": "no verdict"}}})
+    old = con.execute("SELECT text FROM evidence WHERE ev_id=?", (ev,)).fetchone()[0]
+    con.execute("UPDATE evidence SET text=? WHERE ev_id=?", (old + " x", ev))
+    rk.recheck(con, b)
+    con.execute("UPDATE evidence SET text=? WHERE ev_id=?", (old, ev))
+    assert (tid, text) in {(x["task"], x["claim"]) for x in rk.recheck(con, b)["restored"]}
+    c = next(c for t in collect(con)["tasks"] if t["id"] == tid for c in t["claims"] if c["claim"] == text)
+    assert c.get("judge") == "unjudged"
+    assert rk.recheck(con, b)["marks"] == 0
