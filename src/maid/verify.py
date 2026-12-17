@@ -68,6 +68,9 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
         disputed += refuted
         if refuted and not checked:
             reasons.append("a symbolic check refuted every claim")
+    # the task's own requirements below are checked on what passed the code checks: the judge's
+    # verdict is a label (docs/ABLATION.md), so disputing a claim must not fail its task
+    accepted = list(checked)
     if judge is not None and judge_mode != "off" and not reasons:
         kept, ask = [], []
         for c in checked:
@@ -94,8 +97,8 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
         disputed += by_judge  # labelled in the report; a task whose every claim is disputed still passes
     # The model must say what a function does. The rules may know only where it is: a function they
     # can say nothing more about passes on its layout facts, as "accounted for" (review R4)
-    if task["kind"] == "func" and checked and all(c["kind"] == "data" for c in checked) and any(
-            c["claim"] not in by_rules for c in checked):
+    if task["kind"] == "func" and accepted and all(c["kind"] == "data" for c in accepted) and any(
+            c["claim"] not in by_rules for c in accepted):
         reasons.append("a function needs at least one behavior, relation, identity or hypothesis claim, "
                        "not only layout facts")
     parts = [c for c in (task.get("payload") or {}).get("chunks") or []
@@ -104,13 +107,13 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
         lo, hi = task["lo"], task["hi"]
         in_scope = any(
             ci.get("addr") and lo <= int(ci["addr"], 16) < hi and _confirms(store.get(ci["ev"]), int(ci["addr"], 16))
-            for c in checked for ci in c["cites"]
+            for c in accepted for ci in c["cites"]
         ) or parts and any(  # a function read in parts: its parts' notes are its own code's
             (rec := store.get(ci["ev"])) and rec["tool"] == "note.write" and (rec["args"] or {}).get("task") in parts
-            for c in checked for ci in c["cites"]
+            for c in accepted for ci in c["cites"]
         ) or any(
             (rec := store.get(ci["ev"])) and rec["lo"] is not None and rec["lo"] < hi and rec["hi"] > lo
-            for c in checked for ci in c["cites"]
+            for c in accepted for ci in c["cites"]
         )
         if not in_scope:
             reasons.append(f"no claim cites evidence inside [{lo:#x}, {hi:#x})")

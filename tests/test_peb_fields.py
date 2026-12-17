@@ -63,7 +63,7 @@ def test_cites_cover_load_and_field_read():
 
 
 def test_peb_claims_pass_the_validator():
-    from tests.test_fable_review import _rules_on
+    from test_fable_review import _rules_on
     for label, text in BANK:
         if "gs:[0x30]" in text:
             continue  # via the TEB: purpose.py's debugger gate wants gs:[0x60] quoted, so it drops this claim

@@ -183,6 +183,14 @@ class Board:
                                        "rework": 0}, "retried after restart")
                     out["blocked"] += 1
                 self._restore_released_deps()
+            # specialist tasks were removed (docs/ABLATION.md): no role claims one any more, so an
+            # older run's unfinished ones would hold back its rollup forever
+            for row in self.con.execute("SELECT id FROM tasks WHERE kind='special' AND state != 'done'").fetchall():
+                self.con.execute("UPDATE tasks SET state='done', owner=NULL, reviewer=NULL, lease_until=NULL "
+                                 "WHERE id=?", (row["id"],))
+                self.post(row["id"], "coordinator", "comment",
+                          {"text": "retired: specialist tasks were removed from maid (docs/ABLATION.md)"})
+                out["retired"] = out.get("retired", 0) + 1
         return out
 
     def _restore_released_deps(self) -> None:
