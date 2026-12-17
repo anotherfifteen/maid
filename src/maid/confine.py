@@ -292,14 +292,19 @@ def _proxy_handler(up: _Upstream):
             except requests.RequestException as e:
                 self.send_error(502, str(e)[:200])
                 return
-            self.send_response(r.status_code)
-            for k, v in r.headers.items():
-                if k.lower() not in ("connection", "transfer-encoding", "keep-alive", "set-cookie"):
-                    self.send_header(k, v)
-            self.end_headers()
             try:
+                self.send_response(r.status_code)
+                for k, v in r.headers.items():
+                    if k.lower() not in ("connection", "transfer-encoding", "keep-alive", "set-cookie"):
+                        self.send_header(k, v)
+                self.end_headers()
                 while chunk := r.raw.read(65536, decode_content=False):
                     self.wfile.write(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                # the confined side hung up first: its run ended (a timeout) while a model call was open.
+                # Nothing to answer; closing the upstream lets the model server stop that request.
+                # It used to end the run's log with a BrokenPipeError traceback (rebuild bench, 2026-12-17)
+                self.close_connection = True
             finally:
                 r.close()
 

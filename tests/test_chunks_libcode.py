@@ -226,3 +226,31 @@ def test_main_loaded_through_the_got_is_never_library(tmp_path):
     funcs = [(f.lo, f.hi, f.name) for f in inventory(b) if f.kind == "func"]
     found = libcode.find(b, funcs, None)
     assert not [n for lo, _, n in funcs if lo in found and libcode.by_name(n) is None]
+
+
+def test_a_part_note_without_the_function_name_still_validates(tmp_path):
+    """The rules restate a part's note as "In sub_x: ...". A model's note seldom names sub_x, and the
+    validator wants every sub_ name grounded in what the claim cites: these were all rejected as rule
+    bugs (85 on one C++ program, rebuild bench job 97). They now also cite the references record."""
+    from maid.evidence import EvidenceStore
+    from maid.heuristic import HeuristicModel
+    from maid.validator import Validator
+
+    store = EvidenceStore(connect(str(tmp_path / "p.db")), "0" * 64)
+    refs = store.put("xrefs.to", "1", {"addr": "0x1080"}, "; references to 0x1080\n0x1200: call 0x1080 (in sub_1200)\n"
+                     "total references=1", [])
+    said = "If the input stream ends, the part prints the string \"error at load\" and returns"
+    note = store.put("note.write", "1", {"task": 7, "claim": said}, f"{said} [kind=behavior; cites ev1]", {})
+    named = store.put("note.write", "1", {"task": 8, "claim": "x"},
+                      "sub_1080 part 2/3 sets the error flag when the stream ends [kind=behavior; cites ev2]", {})
+    task = {"lo": 0x1080, "hi": 0x1400, "payload": {"chunks": [7, 8]}}
+    recs = [store.get(e) for e in (refs, note, named)]
+    out = HeuristicModel()._from_parts(task, recs)
+    v = Validator(store)
+    mine = [c for c in out if "error at load" in c["claim"] or "error flag" in c["claim"]]
+    assert len(mine) == 2 and all(c["claim"].startswith("In sub_1080: ") for c in mine)
+    for c in mine:
+        assert v.check(c).ok, (c, v.check(c).errors)
+    # with no references record, the claim says what the note says, without a name it cannot ground
+    out = HeuristicModel()._from_parts(task, recs[1:2])
+    assert out and out[0]["claim"] == said and v.check(out[0]).ok

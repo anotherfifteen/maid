@@ -332,3 +332,31 @@ def test_systemd_user_session(tmp_path, monkeypatch, elf_pair):
                        capture_output=True, text=True, env=dict(os.environ), timeout=600, stdin=subprocess.DEVNULL)
     assert p.returncode == 4 and "systemd-run" in p.stderr, p.stderr[-1500:]
     assert not (tmp_path / "w" / "out2" / "maid.db").exists()
+
+
+class _Slow(_Echo):
+    def do_POST(self):
+        import time
+        time.sleep(0.5)
+        super().do_POST()
+
+
+def test_relay_is_quiet_when_the_confined_side_hangs_up(tmp_path, capfd):
+    """A run that times out leaves model calls open; the relay used to end the log with a
+    BrokenPipeError traceback when it answered one (rebuild bench, roman, 2026-12-17)."""
+    import time
+    up = HTTPServer(("127.0.0.1", 0), _Slow)
+    threading.Thread(target=up.serve_forever, daemon=True).start()
+    sock = str(tmp_path / "m.sock")
+    srv = confine._serve_unix(sock, confine._proxy_handler(
+        confine._Upstream(f"http://127.0.0.1:{up.server_address[1]}", {})))
+    c = socket.socket(socket.AF_UNIX)
+    c.connect(sock)
+    c.sendall(b"POST /v1/chat/completions HTTP/1.0\r\nContent-Length: 2\r\n\r\n{}")
+    c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\x01\x00\x00\x00\x00\x00\x00\x00")
+    c.close()                                   # reset, as a killed process leaves it
+    time.sleep(1.2)
+    srv.shutdown()
+    up.shutdown()
+    err = capfd.readouterr().err
+    assert "Traceback" not in err and "BrokenPipe" not in err and "ConnectionReset" not in err
