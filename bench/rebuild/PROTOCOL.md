@@ -100,3 +100,14 @@ Each program has one task with a fixed answer (`behaviour.json`, "task"). Protoc
   to fit the server's context with the answer's full budget kept, a failed program is recorded
   (error.json) and left out of the pass rates rather than scored 0, and arm C is rerun at the
   current maid in a fresh folder (rebuild-v2). No metric, arm or decision rule changed.
+- 2026-12-18, before any claim was graded: job 97 gave 8,595 claims, too many to grade by hand.
+  M3 is measured on a fixed sample: 40 claims shown to the reader per arm and program (maid: kept;
+  A/B: all), drawn with seed 11 (`blind.py make --claims-per-arm 40`); every shown claim when there
+  are fewer. M1 (all facet rows) and M2 (all behaviour items) are graded in full. This changes the
+  precision of M3, not its definition. The rebuild pass rates with the 9B as rewriter are reported
+  as uninformative: with the original source the 9B passed every case on only 4 of 12 programs
+  (source arm mean 0.44), so the rewriter, not the material, limits every arm.
+- 2026-12-18: a separately labelled analysis (rule 4), approved by Heather with a $15 cap: the
+  rebuild arms rerun with Claude Sonnet 5.5 as the rewriter (`jobs/job-rebuild-v2-sonnet.sh`), same
+  material and cases as job 97, one fix round, 16,000 answer tokens. It is secondary, like the 9B
+  rebuild, and decides nothing under the rules above.

@@ -255,3 +255,59 @@ def test_baseline_survives_a_refused_call(monkeypatch):
     c("s", "x" * 1000, 10)
     with pytest.raises(SystemExit):
         c("s", "x" * 1000, 10)
+
+
+def test_blind_sheet_samples_shown_claims_per_arm(lru, tmp_path):
+    d, _full, _ = lru
+    for arm in ("C", "B"):
+        with open(tmp_path / f"{arm}.jsonl", "w") as f:
+            f.writelines(json.dumps({"n": n, "func": "sub_1189", "kept": n < 60,
+                                    "claim": {"claim": f"{arm} claim {n}", "cites": []}}) + "\n" for n in range(70))
+
+    def run(out):
+        blind.main(["make", "--arm", f"C={tmp_path}/C.jsonl", "--arm", f"B={tmp_path}/B.jsonl", "--programs", "lru",
+                    "--build", str(d), "--out", str(out), "--claims-per-arm", "40"])
+        key = json.loads((out / "key.json").read_text())["claims"]
+        return [json.loads(x)["claim"] for x in (out / "claims-to-grade.jsonl").read_text().splitlines()], key
+    a, key = run(tmp_path / "s1")
+    b, _ = run(tmp_path / "s2")
+    assert a == b and len(a) == 80                                  # seeded: the same sample every time
+    assert sum(v["arm"] == "C" for v in key.values()) == 40 and all(v["kept"] for v in key.values())
+
+
+def test_hosted_rewriter_keeps_to_its_cap(tmp_path, monkeypatch):
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    seen = []
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append((self.path, self.headers.get("x-api-key"), sorted(body)))
+            out = "```c\n" + Path(rebuild.src_of("lru")).read_text() + "```"
+            data = json.dumps({"content": [{"type": "text", "text": out}],
+                               "usage": {"input_tokens": 3000, "output_tokens": 2000}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(data)
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    monkeypatch.setattr(rebuild, "compile_rebuilt", lambda src, exe: None)
+    spend = tmp_path / "spend.json"
+    base = ["rebuild", "--arm", "source", "--endpoint", f"http://127.0.0.1:{srv.server_address[1]}/v1",
+            "--api", "anthropic", "--model-name", "claude-sonnet-5-5", "--out", str(tmp_path / "r"),
+            "--spend-file", str(spend), "--max-tokens", "8000"]
+    monkeypatch.setenv("REBUILD_ALLOW_ROOT", "1")
+    rebuild.main([*base, "--programs", "lru", "--max-dollars", "1"])
+    assert seen[0][0] == "/v1/messages" and seen[0][1] == "k" and "temperature" not in seen[0][2]
+    got = json.loads(spend.read_text())
+    assert got["calls"] == 1 and abs(got["dollars"] - (3000 * 2 + 2000 * 10) / 1e6) < 1e-9
+    # the worst case of the next call (prompt + 8000 answer tokens at $10/M) does not fit under $0.10
+    with pytest.raises(SystemExit) as e:
+        rebuild.main([*base, "--programs", "glob", "--max-dollars", "0.10"])
+    assert e.value.code == 4 and len(seen) == 1 and not (tmp_path / "r" / "source" / "glob" / "done.json").exists()

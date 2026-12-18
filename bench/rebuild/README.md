@@ -143,6 +143,13 @@ debug-build labels, the sheet grades and the blind grades, each apart. The deriv
 claims and mostly true ones, so read their AUROC with care. `fit` refuses any row about a held-out
 program (`heldout_guard.py`): these programs are for measuring, never for fitting.
 
+A hosted rewriter: `rebuild --api anthropic --model-name claude-sonnet-5-5 --allow-remote
+--max-dollars N --spend-file F` (key from `$ANTHROPIC_API_KEY` or `maid login anthropic`). Before
+each call the worst case (whole prompt plus the full answer budget, at maid's price table) must fit
+under the cap, so the run stops (exit 4) before it could go over; the spend file is shared by every
+arm and program of a run. `jobs/job-rebuild-v2-sonnet.sh` runs one program at a time across every
+arm, so a stop leaves whole programs to compare.
+
 ## Safety
 
 Rewrites are model-written code, compiled and run on the machine that runs the bench. Every compile
