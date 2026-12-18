@@ -551,7 +551,30 @@ def _http_error(e: Exception) -> str:
 
 
 def chat(endpoint: str, messages: list[dict], *, model: str | None, max_tokens: int, timeout: float,
-         key_env: str | None, seed: int) -> str:
+         key_env: str | None, seed: int, api: str = "openai") -> tuple[str, int, int]:
+    """One rewrite call: (text, prompt tokens, completion tokens) as the server counts them.
+    api "anthropic" is the Messages API (a hosted rewriter): no temperature or seed, which current
+    Claude models refuse, so a hosted run is not repeatable to the token."""
+    if api == "anthropic":
+        key = os.environ.get(key_env or "ANTHROPIC_API_KEY")
+        if not key:
+            try:
+                from maid.credentials import api_key
+                key = api_key("anthropic")[0]
+            except ImportError:
+                key = None
+        if not key:
+            raise SystemExit("no Anthropic key: set ANTHROPIC_API_KEY or run `maid login anthropic`")
+        body = {"model": model, "max_tokens": max_tokens,
+                "system": "\n\n".join(m["content"] for m in messages if m["role"] == "system"),
+                "messages": [m for m in messages if m["role"] != "system"]}
+        headers = {"content-type": "application/json", "anthropic-version": "2023-06-01", "x-api-key": key}
+        req = urllib.request.Request(endpoint.rstrip("/") + "/messages", json.dumps(body).encode(), headers)
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            doc = json.loads(r.read())
+        u = doc.get("usage") or {}
+        text = "".join(b.get("text", "") for b in doc.get("content", []) if b.get("type") == "text")
+        return text, int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0)
     body = {"messages": messages, "max_tokens": max_tokens, "temperature": 0, "seed": seed,
             "chat_template_kwargs": {"enable_thinking": False}}
     if model:
@@ -561,7 +584,65 @@ def chat(endpoint: str, messages: list[dict], *, model: str | None, max_tokens: 
         headers["Authorization"] = "Bearer " + os.environ[key_env]
     req = urllib.request.Request(endpoint.rstrip("/") + "/chat/completions", json.dumps(body).encode(), headers)
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read())["choices"][0]["message"]["content"] or ""
+        doc = json.loads(r.read())
+    u = doc.get("usage") or {}
+    return (doc["choices"][0]["message"]["content"] or "", int(u.get("prompt_tokens") or 0),
+            int(u.get("completion_tokens") or 0))
+
+
+def _price(model: str | None) -> tuple[float, float] | None:
+    """Dollars per million (input, output) tokens: maid's table, so a cap means what maid's does."""
+    try:
+        from maid.hosted import price_of
+        p = price_of(model or "")
+    except ImportError:
+        p = None
+    return (p[0], p[1]) if p else None
+
+
+class Spend:
+    """Dollars spent by hosted rewrites, kept in a file every rewrite of the run shares, so one cap
+    covers every arm and program. Before each call the worst case (the whole prompt, plus the most
+    the answer may cost) must fit under the cap; the run stops rather than go over it."""
+
+    def __init__(self, path: str | None, cap: float | None, model: str | None):
+        self.path, self.cap, self.price = path, cap, _price(model)
+        if cap is not None and self.price is None:
+            raise SystemExit(f"no price known for {model!r}: a cap cannot be kept (maid.hosted.PRICES)")
+
+    def spent(self) -> float:
+        if not self.path or not os.path.exists(self.path):
+            return 0.0
+        with open(self.path) as f:
+            return float(json.load(f).get("dollars", 0.0))
+
+    def check(self, prompt_tokens: int, max_tokens: int) -> None:
+        if self.cap is None:
+            return
+        worst = (prompt_tokens * self.price[0] + max_tokens * self.price[1]) / 1e6
+        if self.spent() + worst > self.cap:
+            raise BudgetReached(f"${self.spent():.2f} spent; the next call could cost up to ${worst:.2f}, "
+                                f"over the ${self.cap:.2f} cap")
+
+    def add(self, tin: int, tout: int) -> None:
+        if not self.path or self.price is None:
+            return
+        d = {"dollars": 0.0, "prompt_tokens": 0, "completion_tokens": 0, "calls": 0}
+        if os.path.exists(self.path):
+            with open(self.path) as f:
+                d.update(json.load(f))
+        d["dollars"] = round(d["dollars"] + (tin * self.price[0] + tout * self.price[1]) / 1e6, 6)
+        d["prompt_tokens"] += tin
+        d["completion_tokens"] += tout
+        d["calls"] += 1
+        tmp = self.path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(d, f)
+        os.replace(tmp, self.path)
+
+
+class BudgetReached(Exception):
+    pass
 
 
 BLOCK = re.compile(r"```(c|python|py|python3)\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
@@ -585,8 +666,12 @@ def do_rebuild(a) -> None:
         raise SystemExit("the endpoint is not on this machine: the material leaves it, and a hosted model "
                          "costs money. Pass --allow-remote to do that on purpose.")
     out = os.path.join(a.out, a.arm)
-    ctx = server_ctx(a.endpoint, a.ctx or 16384)    # the server's per-slot context, never more than --ctx
-    ctx = min(ctx, a.ctx) if a.ctx else ctx
+    if getattr(a, "api", "openai") == "anthropic":
+        ctx = a.ctx or 200000                    # no /props to ask; the job passes the model's window
+    else:
+        ctx = server_ctx(a.endpoint, a.ctx or 16384)    # the server's per-slot context, never more than --ctx
+        ctx = min(ctx, a.ctx) if a.ctx else ctx
+    a.spend = Spend(getattr(a, "spend_file", None), getattr(a, "max_dollars", None), a.model_name)
     failed = 0
     for p in a.programs or ALL:
         if a.arm == "source" and p in REAL:
@@ -598,6 +683,9 @@ def do_rebuild(a) -> None:
         os.makedirs(d, exist_ok=True)
         try:
             one_rebuild(a, p, d, ctx)
+        except BudgetReached as e:
+            print(f"{p}: not started: {e}", file=sys.stderr)
+            raise SystemExit(4) from None        # 4: the cap stopped the run; nothing half-written
         except (OSError, ValueError, KeyError, urllib.error.URLError) as e:
             # one program's failure (a missing report, a refused request) is that program's, not the arm's:
             # no done.json, so a rerun tries it again; compare counts it as not rebuilt
@@ -616,12 +704,21 @@ def one_rebuild(a, p: str, d: str, ctx: int) -> None:
     first = lambda chars: prompt(a.arm, p, run_dir=run_dir, code=code, baseline=base, chars=chars)
     log, t0 = [], time.time()
     got, follow = None, []          # follow: the last reply and what was wrong with it
+    api = getattr(a, "api", "openai")
+    # a hosted API has no /tokenize: count 2 characters a token, which overcounts (safe for a cap)
+    counter = (lambda _e, t: len(t) // 2 + 1) if api == "anthropic" else count_tokens
     for rnd in range(1 + a.fix_rounds):
         msgs, mt = fit(lambda chars, f=follow: first(chars) + f, a.prompt_chars, endpoint=a.endpoint, ctx=ctx,
-                       max_tokens=a.max_tokens)
-        reply = chat(a.endpoint, msgs, model=a.model_name, max_tokens=mt, timeout=a.timeout,
-                     key_env=a.key_env, seed=a.seed)
-        log.append({"round": rnd, "reply": reply, "material_chars": len(msgs[1]["content"]), "max_tokens": mt})
+                       max_tokens=a.max_tokens, counter=counter)
+        spend = getattr(a, "spend", None)
+        if spend:
+            spend.check(sum(counter(a.endpoint, m["content"]) + 8 for m in msgs), mt)
+        reply, tin, tout = chat(a.endpoint, msgs, model=a.model_name, max_tokens=mt, timeout=a.timeout,
+                                key_env=a.key_env, seed=a.seed, api=api)
+        if spend:
+            spend.add(tin, tout)
+        log.append({"round": rnd, "reply": reply, "material_chars": len(msgs[1]["content"]), "max_tokens": mt,
+                    "prompt_tokens": tin, "completion_tokens": tout})
         got = extract(reply)
         if not got:
             follow = [{"role": "assistant", "content": reply},
@@ -867,6 +964,10 @@ def main(argv=None) -> None:
     rb.add_argument("--ctx", type=int, help="tokens per request (default: ask the server, else 16384)")
     rb.add_argument("--key-env", help="environment variable holding an API key (hosted endpoints)")
     rb.add_argument("--allow-remote", action="store_true")
+    rb.add_argument("--api", choices=["openai", "anthropic"], default="openai",
+                    help="openai: a local llama-server (default); anthropic: the Messages API (paid)")
+    rb.add_argument("--max-dollars", type=float, help="stop before a call could take the run's spend past this")
+    rb.add_argument("--spend-file", help="where the run's spend is kept, shared by every arm and program")
     cp = sub.add_parser("compare"); cp.add_argument("--rebuilt", required=True)
     cp.add_argument("--cases", default=os.path.join(HERE, "build", "cases"))
     sc = sub.add_parser("score"); sc.add_argument("dirs", nargs="+")

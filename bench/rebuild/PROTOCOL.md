@@ -107,3 +107,7 @@ Each program has one task with a fixed answer (`behaviour.json`, "task"). Protoc
   precision of M3, not its definition. The rebuild pass rates with the 9B as rewriter are reported
   as uninformative: with the original source the 9B passed every case on only 4 of 12 programs
   (source arm mean 0.44), so the rewriter, not the material, limits every arm.
+- 2026-12-18: a separately labelled analysis (rule 4), approved by Heather with a $15 cap: the
+  rebuild arms rerun with Claude Sonnet 5.5 as the rewriter (`jobs/job-rebuild-v2-sonnet.sh`), same
+  material and cases as job 97, one fix round, 16,000 answer tokens. It is secondary, like the 9B
+  rebuild, and decides nothing under the rules above.
