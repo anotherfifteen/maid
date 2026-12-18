@@ -255,3 +255,21 @@ def test_baseline_survives_a_refused_call(monkeypatch):
     c("s", "x" * 1000, 10)
     with pytest.raises(SystemExit):
         c("s", "x" * 1000, 10)
+
+
+def test_blind_sheet_samples_shown_claims_per_arm(lru, tmp_path):
+    d, _full, _ = lru
+    for arm in ("C", "B"):
+        with open(tmp_path / f"{arm}.jsonl", "w") as f:
+            f.writelines(json.dumps({"n": n, "func": "sub_1189", "kept": n < 60,
+                                    "claim": {"claim": f"{arm} claim {n}", "cites": []}}) + "\n" for n in range(70))
+
+    def run(out):
+        blind.main(["make", "--arm", f"C={tmp_path}/C.jsonl", "--arm", f"B={tmp_path}/B.jsonl", "--programs", "lru",
+                    "--build", str(d), "--out", str(out), "--claims-per-arm", "40"])
+        key = json.loads((out / "key.json").read_text())["claims"]
+        return [json.loads(x)["claim"] for x in (out / "claims-to-grade.jsonl").read_text().splitlines()], key
+    a, key = run(tmp_path / "s1")
+    b, _ = run(tmp_path / "s2")
+    assert a == b and len(a) == 80                                  # seeded: the same sample every time
+    assert sum(v["arm"] == "C" for v in key.values()) == 40 and all(v["kept"] for v in key.values())

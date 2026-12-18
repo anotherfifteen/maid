@@ -159,6 +159,13 @@ def make(a) -> None:
                 continue
             beh.append({"program": p, "statements": [neutral(x) for x in stmts], "items": bkey[p]["behaviour"],
                         "_arm": arm})
+    if a.claims_per_arm:    # PROTOCOL.md Changes 2026-12-18: M3 on a fixed sample of the claims shown
+        groups: dict[tuple[str, str], list[dict]] = {}
+        for c in claims:
+            if c["_kept"]:
+                groups.setdefault((c["program"], c["_arm"]), []).append(c)
+        claims = [c for (p, arm), cs in sorted(groups.items())
+                  for c in random.Random(f"{p}:{arm}:{a.seed}").sample(cs, min(a.claims_per_arm, len(cs)))]
     rng = random.Random(a.seed)
     rng.shuffle(claims)
     rng.shuffle(beh)
@@ -257,6 +264,8 @@ def main(argv=None) -> None:
     m.add_argument("--out", required=True); m.add_argument("--programs", nargs="*")
     m.add_argument("--build", default=os.path.join(HERE, "build")); m.add_argument("--seed", type=int, default=11)
     m.add_argument("--facet-functions", type=int, default=25, help="functions sampled per real tool")
+    m.add_argument("--claims-per-arm", type=int, default=0,
+                   help="grade a seeded sample of this many shown claims per arm and program (0: every claim)")
     m.add_argument("--summary", action="append", help="NAME=PATH with {p}: a maid run folder or a summary.md")
     s = sub.add_parser("score"); s.add_argument("--dir", required=True)
     a = ap.parse_args(argv)
