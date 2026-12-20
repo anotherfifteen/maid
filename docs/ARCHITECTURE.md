@@ -561,6 +561,7 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | worker.py | workers, outage handling |
 | verify.py | review and judging |
 | recheck.py | incremental re-checking: code verdicts keyed on cited evidence content and checking code; `maid recheck` |
+| interface.py | the command-line interface by rules: getopt strings and tables, option-like strings, usage text, constant exit statuses (cli.interface evidence for the triage task) |
 | symex.py | symbolic execution of one function in Python: values as expressions over its inputs, path conditions |
 | claimcheck.py | reads claims for value, branch and pointer statements and checks them with symex.py |
 | risk.py | the risky-or-unknown switch (on by default), the user's trusted-file list, malware signals that override it |
