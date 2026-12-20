@@ -132,7 +132,19 @@ def import_note(name: str) -> str | None:
         return None
     bare = _SUFFIX_RE.sub("", name)
     text = IMPORTS.get(bare) or IMPORTS.get(bare.lstrip("_"))
+    if not text and bare.startswith("_Z"):  # a C++ import: the model read _ZdlPvm as malloc (2026-12-20)
+        from .demangle import demangle
+        d = demangle(bare)
+        if d:
+            what = CXX_IMPORTS.get(d.split("(")[0])
+            text = f"C++ {d[:160]}" + (f": {what}" if what else "")
     return f"{{{text}}}" if text else None
+
+
+CXX_IMPORTS = {"operator new": "allocates memory", "operator new[]": "allocates memory",
+               "operator delete": "frees memory allocated by operator new",
+               "operator delete[]": "frees memory allocated by operator new[]",
+               "__cxa_throw": "throws a C++ exception"}
 
 
 def idiom_note(text: str, imms: tuple[int, ...] = ()) -> str | None:

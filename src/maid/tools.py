@@ -443,6 +443,16 @@ class Tools:
         return self.store.put("cli.interface", VERSION, {}, "\n".join(lines) or "; command-line interface: none found",
                               {"lines": len(lines)})
 
+    def effects_map(self) -> str:
+        """What the program does to the outside, by the imports its functions call (effects.py)."""
+        from . import effects
+        try:
+            lines = effects.scan(self.b)[:effects.MAX_LINES]
+        except Exception as e:  # noqa: BLE001 - a rules pass must not cost the rollup
+            lines = [f"; effects: not read ({type(e).__name__})"]
+        return self.store.put("effects.map", VERSION, {}, "\n".join(lines) or "; effects: no calls to known imports",
+                              {"lines": len(lines)})
+
     def func_list(self) -> str:
         items = inventory(self.b)
         lines = []

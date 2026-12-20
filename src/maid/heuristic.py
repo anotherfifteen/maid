@@ -105,7 +105,7 @@ class HeuristicModel:
         recs = [r for r in recs if r]
         fn = getattr(self, "_" + ctx.task["kind"], None)
         claims = _guard(fn, ctx.task, recs) if fn else []
-        cap = MAX_CLAIMS + (INTERFACE_CLAIMS if ctx.task["kind"] == "triage" else 0)
+        cap = MAX_CLAIMS + (INTERFACE_CLAIMS if ctx.task["kind"] in ("triage", "rollup") else 0)
         return {"claims": claims[:cap], "next": "done"}
 
     def judge(self, claim: dict, evidence: list[str]) -> bool | None:
@@ -1035,6 +1035,11 @@ class HeuristicModel:
         return out
 
     def _rollup(self, task, recs):
+        from . import effects  # what the program does to the outside first: the call graph is wiring
+        fx = [c for r in recs if r["tool"] == "effects.map" for c in _guard(effects.claims, r, _claim, _cite)]
+        return fx[:INTERFACE_CLAIMS] + self._rollup_graph(task, recs)[:MAX_CLAIMS]
+
+    def _rollup_graph(self, task, recs):
         by_fn: dict[str, list[dict]] = {}
         for r in recs:
             if r["tool"] != "note.write":

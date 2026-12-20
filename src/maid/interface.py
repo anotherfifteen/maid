@@ -17,6 +17,7 @@ in the few instructions before it is left out, and the text says what each list 
 
 from __future__ import annotations
 
+import dataclasses
 import re
 
 from .glosses import call_args
@@ -71,7 +72,7 @@ def _import_sites(b, names) -> list[tuple[str, int, list, int]]:
     xr = b.xref_index()
     for t, name in targets.items():
         for ins in xr.get(t, []):
-            if ins.flow not in ("call", "jump"):
+            if ins.flow not in ("call", "jump", "icall", "ijump"):  # icall: through the GOT (-fno-plt, _start)
                 continue
             insns = _around(b, ins.addr)
             k = next((i for i, x in enumerate(insns) if x.addr == ins.addr), None)
@@ -100,6 +101,8 @@ def _args(insns: list, k: int, win64: bool) -> dict[int, str]:
     """Argument number (1-based) -> "address 0x..." or a constant, from glosses.call_args. An argument
     copied from a callee-saved register (an option string kept in r14 across a getopt loop) is followed
     back to the last `lea` of an address into that register, with no other write to it in between."""
+    if insns[k].flow != "call":  # a call through the import's GOT slot reads its arguments the same way
+        insns = [*insns[:k], dataclasses.replace(insns[k], flow="call")]
     text = call_args(insns, k, win64) or ""
     out = {int(m[1]): m[3] for m in _ARG_RE.finditer(text)}
     for m in _REG_ARG_RE.finditer(text):

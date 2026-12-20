@@ -40,6 +40,7 @@ from .inventory import inventory as _inventory
 
 MAX_RESTARTS = 2  # times a dead worker thread is started again (R2)
 WIND_DOWN = 0.15  # share of --timeout kept for the module summaries and the rollup, at least
+NEAR = 6  # call distance from main below which a function is read earlier, the nearer the sooner
 WIND_DOWN_KINDS = ("func", "chunk", "region", "data")  # not started once the run winds down
 
 
@@ -235,12 +236,22 @@ class Coordinator:
             chunked = getattr(self.model, "name", "heuristic") != "heuristic"
             from .limits import load as load_limits
             part_insns = load_limits(self.con).part_insns  # the run's part size (limits.py)
+            dist: dict[int, int] = {}
+
+            def order():  # read main and what it calls first: what a time limit leaves is the far end
+                main = bottomup.main_of(self.binary)
+                dist.update(bottomup.distances(main, edges, bottomup.ref_edges(sweep_ins, funcs)))
+                if main is not None:
+                    self.log(f"[coordinator] main at {main:#x}: {len(dist)} functions reached from it, "
+                             "read nearest first")
+            self._enrich(task, "reading order", order)
             for it in items:
                 if it["kind"] == "func" and it["lo"] in members:
                     continue
                 pri = 0
-                if it["kind"] == "func":  # functions before regions and data; the most-called first
-                    pri = 10 + (1 if calls_to.get(it["lo"], 0) > 1 else 0)
+                if it["kind"] == "func":  # functions before regions and data; nearest main, then most-called, first
+                    d = dist.get(it["lo"])
+                    pri = 10 + 2 * max(0, NEAR - d if d is not None else 0) + (1 if calls_to.get(it["lo"], 0) > 1 else 0)
                 payload = {"name": it["name"], "section": it["section"], "source": it["source"]}
                 deps: list[int] = []
                 if it["kind"] == "func" and chunked:  # too long for one prompt: read in parts (chunks.py)

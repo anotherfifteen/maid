@@ -10,6 +10,8 @@ import sqlite3
 from . import callgraph, feedback
 from . import status as grades
 from .board import TIME_LIMIT_NOTE
+from .bottomup import MECHANICAL
+from .effects import CLAIM_MARK as FX_MARK
 from .interface import CLAIM_MARKS
 from .board import Board
 from .coverage import compute
@@ -183,7 +185,7 @@ def _summary(data: dict) -> list[str]:
     anti = [(t, c) for t in data["tasks"] for c in t["claims"] if "; this looks like " in c["claim"]]
     model = [(t, c) for t in data["tasks"] if t["kind"] in ("func", "chunk", "module", "special", "rollup", "triage")
              for c in t["claims"] if c.get("by", "model") == "model" and c.get("kind") in grades.INTERPRETIVE
-             and c.get("judge") != "unjudged"]
+             and c.get("judge") != "unjudged" and not MECHANICAL.search(c["claim"])]  # wiring: in its function
     model.sort(key=lambda tc: (tc[0]["kind"] != "rollup", tc[1].get("confidence") != "high", tc[0]["lo"] or 0))
     k = (data.get("knowledge") or {}).get("functions") or {}
     out = ["## Summary", ""]
@@ -194,6 +196,11 @@ def _summary(data: dict) -> list[str]:
     if cli:  # interface.py: options, usage text and exit statuses, read from the code
         out += ["Command-line interface, as the code shows it:", ""]
         out += [f"- {_md(c['claim'])}{first_cite(c)}" for c in cli] + [""]
+    fx = [c for t in data["tasks"] if t["kind"] == "rollup" for c in t["claims"]
+          if c.get("by") == "rules" and c["claim"].startswith(FX_MARK) and ": it calls " in c["claim"]]
+    if fx:  # effects.py: what it reads, writes, opens, allocates, by the imports its code calls
+        out += ["What it does to the outside, by the library calls its code makes:", ""]
+        out += [f"- {_md(c['claim'])}{first_cite(c)}" for c in fx] + [""]
     if anti:
         out += ["Anti-analysis checks the rules found:", ""]
         out += [f"- {_md(c['claim'])}{first_cite(c)}" for _, c in anti[:8]]
