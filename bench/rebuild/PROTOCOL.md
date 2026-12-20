@@ -111,3 +111,10 @@ Each program has one task with a fixed answer (`behaviour.json`, "task"). Protoc
   rebuild arms rerun with Claude Sonnet 5.5 as the rewriter (`jobs/job-rebuild-v2-sonnet.sh`), same
   material and cases as job 97, one fix round, 16,000 answer tokens. It is secondary, like the 9B
   rebuild, and decides nothing under the rules above.
+- 2026-12-20, after the real-tools results were read (so these are changes to maid, not to the
+  protocol, and v3 is a separately labelled analysis): five report fixes (time-limit wind-down,
+  interface list, wiring claims out of the summary, nearest-main reading order, effects list).
+  `jobs/job-rebuild-v3-reports.sh` reruns maid with the same 9B, binaries and time limits and
+  compares report structure, options named and coverage with v2 (`reportcheck.py`, `options.py`).
+  `jobs/job-rebuild-v3-sonnet.sh` (paid, needs Heather's OK) pairs the Sonnet report arm on v2 and
+  v3 reports at 32,000 answer tokens. The arms A/B/C head-to-head stays on v2's runs.
