@@ -23,6 +23,7 @@ from typing import Any, Iterable
 from .db import from_db, to_db, tx
 
 BACKLOG, IN_PROGRESS, REVIEW, DONE, BLOCKED = "backlog", "in_progress", "review", "done", "blocked"
+TIME_LIMIT_NOTE = "time limit: not read before the run's time limit"
 STATES = (BACKLOG, IN_PROGRESS, REVIEW, DONE, BLOCKED)
 
 ALLOWED = {
@@ -176,6 +177,17 @@ class Board:
             out["review"] = self.con.execute(
                 "UPDATE tasks SET reviewer=NULL, lease_until=NULL WHERE state='review' AND reviewer IS NOT NULL"
             ).rowcount
+            # tasks the time limit stopped (wind_down) did not fail: a resumed run reads them
+            for row in self.con.execute("SELECT id, payload FROM tasks WHERE state='blocked'"
+                                        " AND json_extract(payload, '$.time_limit') IS NOT NULL").fetchall():
+                payload = json.loads(row["payload"] or "{}")
+                payload.pop("time_limit", None)
+                self._move_locked(row["id"], BLOCKED, BACKLOG, "coordinator", "1=1", (),
+                                  {"payload": json.dumps(payload), "owner": None, "lease_until": None},
+                                  "reopened after the time limit")
+                out["time_limit"] = out.get("time_limit", 0) + 1
+            if out.get("time_limit") and not retry_blocked:
+                self._restore_released_deps()
             if retry_blocked:
                 for row in self.con.execute("SELECT id FROM tasks WHERE state='blocked'").fetchall():
                     self._move_locked(row["id"], BLOCKED, BACKLOG, "coordinator", "1=1", (),
@@ -191,6 +203,30 @@ class Board:
                 self.post(row["id"], "coordinator", "comment",
                           {"text": "retired: specialist tasks were removed from maid (docs/ABLATION.md)"})
                 out["retired"] = out.get("retired", 0) + 1
+        return out
+
+    def wind_down(self, kinds: Iterable[str]) -> list[int]:
+        """Near the time limit: unclaimed Backlog tasks of these kinds will not be read in this run.
+        Block them with the time-limit note, so modules go on with the members that are Done and
+        the rollup can still run; claimed work finishes. A function read in parts whose parts are
+        all Done is kept: putting them together is one short step. --resume reopens them."""
+        kinds = tuple(kinds)
+        marks = ",".join("?" * len(kinds))
+        out = []
+        with tx(self.con):
+            rows = self.con.execute(
+                f"SELECT t.id, t.payload, (SELECT COUNT(*) FROM task_deps d JOIN tasks p ON p.id=d.dep_id"
+                f" WHERE d.task_id=t.id AND p.state != 'done') AS waiting FROM tasks t"
+                f" WHERE t.state='backlog' AND t.kind IN ({marks}) ORDER BY t.id", kinds).fetchall()
+            for row in rows:
+                payload = json.loads(row["payload"] or "{}")
+                if payload.get("chunks") and not row["waiting"]:
+                    continue
+                payload["time_limit"] = True
+                self._move_locked(row["id"], BACKLOG, BLOCKED, "coordinator", "1=1", (),
+                                  {"payload": json.dumps(payload)}, TIME_LIMIT_NOTE)
+                self.post(row["id"], "coordinator", "comment", {"blocked": TIME_LIMIT_NOTE})
+                out.append(row["id"])
         return out
 
     def _restore_released_deps(self) -> None:
@@ -244,9 +280,16 @@ class Board:
                     # a function read in parts (chunks.py) still has its own code: it reads it whole
                     if not left and "chunks" not in payload and (members is None
                                                                  or set(members) <= set(payload["missing"])):
+                        late = all(json.loads(r[0] or "{}").get("time_limit") for r in self.con.execute(
+                            f"SELECT payload FROM tasks WHERE id IN ({marks})", gone))
+                        if late:  # nothing failed: the time limit stopped its members; --resume reopens it
+                            payload["time_limit"] = True
                         self._move_locked(row["id"], BACKLOG, BLOCKED, "coordinator", "1=1", (),
                                           {"payload": json.dumps(payload)},
+                                          TIME_LIMIT_NOTE if late else
                                           f"every dependency is blocked: {', '.join(map(str, gone))}")
+                        if late:
+                            self.post(row["id"], "coordinator", "comment", {"blocked": TIME_LIMIT_NOTE})
                     else:
                         self.con.execute("UPDATE tasks SET payload=?, updated=? WHERE id=?",
                                          (json.dumps(payload), time.time(), row["id"]))

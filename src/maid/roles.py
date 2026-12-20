@@ -210,9 +210,10 @@ KINDS: dict[str, KindSpec] = {
     "triage": KindSpec(
         lambda t: ("State the file format, architecture and entry point (kind data), and any signature "
                    "matches. Judge packing from section entropy: ordinary code is about 5.0-6.8; above 7.2 "
-                   "suggests packed or encrypted code. Say not packed when entropy is ordinary."),
+                   "suggests packed or encrypted code. Say not packed when entropy is ordinary. If the evidence shows "
+                   "command-line options, usage text or exit statuses, say what the options do."),
         lambda tools, t: [tools.bin_info(), tools.file_layout(), tools.sig_match(), tools.payload_scan(),
-                          tools.config_extract()],
+                          tools.config_extract(), tools.cli_interface()],
         ("sig.match", "payload.scan", "config.extract"),
     ),
     "sweep": KindSpec(
@@ -298,7 +299,10 @@ KINDS: dict[str, KindSpec] = {
         (),
     ),
     "rollup": KindSpec(
-        lambda t: "Summarise the whole binary from the validated notes: main behaviours and the call graph.",
+        lambda t: "Summarise the whole binary from the validated notes: main behaviours, what it reads and writes, "
+                  "and the call graph." + (
+            f" {t['payload']['unread']} function(s) were not read before the time limit: say the summary does not "
+            "cover them." if t["payload"].get("unread") else ""),
         lambda tools, t: _rollup_gather(tools, t),
         (),
     ),
@@ -312,7 +316,7 @@ ROLLUP_NOTES = 48
 def _missing(t: dict) -> str:
     """The card's note on members whose analysis was blocked (docs/REVIEW.md R1)."""
     gone = t["payload"].get("missing") or []
-    return (f" {len(gone)} member task(s) ({', '.join(map(str, gone))}) were blocked and have no notes: say "
+    return (f" {len(gone)} member task(s) ({', '.join(map(str, gone))}) were blocked or not read before the time limit, and have no notes: say "
             "the summary does not cover them." if gone else "")
 
 
@@ -333,12 +337,13 @@ def _rollup_gather(tools: Tools, t: dict) -> list[str]:
     top = [r["id"] for r in con.execute(
         "SELECT id FROM tasks WHERE kind='module' AND id NOT IN"
         " (SELECT d.dep_id FROM task_deps d JOIN tasks p ON p.id=d.task_id WHERE p.kind='module') ORDER BY lo")]
+    fx = [tools.effects_map()] if hasattr(tools, "effects_map") else []  # what it does to the outside (effects.py)
     if not top:
-        return [r["ev_id"] for r in tools.store.by_tool("note.write")]
+        return fx + [r["ev_id"] for r in tools.store.by_tool("note.write")]
     whole = [r["id"] for r in con.execute(
         "SELECT id FROM tasks WHERE kind IN ('triage', 'strings', 'imports', 'flow', 'vm', 'special') ORDER BY id")]
     mods = bottomup.ranked(tools.store, _notes_of(tools, top), ROLLUP_NOTES // 2)
-    return mods + bottomup.ranked(tools.store, _notes_of(tools, whole), ROLLUP_NOTES - len(mods))
+    return fx + mods + bottomup.ranked(tools.store, _notes_of(tools, whole), ROLLUP_NOTES - len(mods))
 
 ROLES: dict[str, tuple[str, ...]] = {
     "triage": ("triage", "rollup"),

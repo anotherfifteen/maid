@@ -96,6 +96,52 @@ def modules(los: list[int], edges: dict[int, set[int]], lo_size: int | None = No
     return [[los[i] for i in p] for p in out]
 
 
+def main_of(b) -> int | None:
+    """main's address: the first argument of the __libc_start_main call (glibc start-up), or a
+    function named main; None when neither is found (a Windows or Go binary, a static start-up)."""
+    from . import interface
+    for _name, _site, insns, k in interface._import_sites(b, ("__libc_start_main",)):
+        a = interface._addr(interface._args(insns, k, False).get(1))
+        if a is not None:
+            return a
+    for addr, (n, _size) in getattr(b, "symbols", {}).items():
+        if n in ("main", "_main"):
+            return addr
+    return None
+
+
+def ref_edges(sweep: dict, funcs: list[tuple[int, int]]) -> dict[int, set[int]]:
+    """Function start -> functions whose address it takes (callbacks, tables built in code)."""
+    funcs = sorted(funcs)
+    los = [f[0] for f in funcs]
+    starts = set(los)
+    out: dict[int, set[int]] = {lo: set() for lo in los}
+    for insns in sweep.values():
+        for ins in insns:
+            if ins.flow == "call":
+                continue
+            for t in ins.refs:
+                if t in starts:
+                    i = bisect_right(los, ins.addr) - 1
+                    if i >= 0 and ins.addr < funcs[i][1] and funcs[i][0] != t:
+                        out[funcs[i][0]].add(t)
+    return out
+
+
+def distances(root: int | None, *graphs: dict[int, set[int]]) -> dict[int, int]:
+    """Calls (and address-takings) from root to each function it reaches: 0 for root itself."""
+    if root is None:
+        return {}
+    dist, todo = {root: 0}, [root]
+    for node in todo:
+        for g in graphs:
+            for n in g.get(node, ()):
+                if n not in dist:
+                    dist[n] = dist[node] + 1
+                    todo.append(n)
+    return dist
+
+
 def chunks(items: list, fan: int | None = None) -> list[list]:
     """Consecutive items, fan at a time: one level of modules of modules."""
     fan = fan or FAN
@@ -107,7 +153,12 @@ _RANK = {"identity": 0, "behavior": 1, "hypothesis": 2, "data": 3, "relation": 4
 # wired, not what it is for. They stay in the function's notes and are not carried upward.
 MECHANICAL = re.compile(r" it goes to 0x| treats \w+ as a pointer to a structure| with its \w+ in \w+\.|"
                         r" makes no direct calls| is probably the runtime stub | is alignment padding|"
-                        r" is zero-filled| holds \d+ instructions that no discovered")
+                        r" is zero-filled| holds \d+ instructions that no discovered|"
+                        # the same wiring in the model's words (real-tools bench 2026-12-20: 12-19% of
+                        # the 9B's claims): who calls it, the stack canary, a bare forwarding wrapper
+                        r"\bis (?:only )?called (?:by|from)\b|\bcalled by no\b|stack (?:canary|protector|guard)|"
+                        r"__stack_chk_fail|\bwrapper (?:that|which) (?:immediately |simply |only )?(?:jumps|calls|"
+                        r"forwards|tail-calls)\b[^,;]*?(?:\.|and returns\.)(?: \[|$)")
 
 
 def rank(text: str) -> tuple[int, int]:
