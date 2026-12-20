@@ -432,6 +432,17 @@ class Tools:
         return self.store.put("imports.list", VERSION, {}, "\n".join(lines),
                               {"imports": rows, "exports": sorted(b.exports)})
 
+    def cli_interface(self) -> str:
+        """The command-line interface the code shows: getopt strings and tables, option-like strings,
+        usage text, constant exit statuses (interface.py)."""
+        from . import interface
+        try:
+            lines = interface.scan(self.b)[:interface.MAX_LINES]
+        except Exception as e:  # noqa: BLE001 - a rules pass must not cost the triage task
+            lines = [f"; command-line interface: not read ({type(e).__name__})"]
+        return self.store.put("cli.interface", VERSION, {}, "\n".join(lines) or "; command-line interface: none found",
+                              {"lines": len(lines)})
+
     def func_list(self) -> str:
         items = inventory(self.b)
         lines = []

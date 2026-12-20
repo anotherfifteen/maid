@@ -163,7 +163,14 @@ class HeuristicModel:
                     else:
                         out.append(_claim(f"Executable section {name} has entropy {ent:.2f}, consistent with "
                                           "ordinary unpacked code.", "data", [_cite(r["ev_id"], line)], "medium"))
-        return out
+        # after the file facts: the triage task keeps MAX_CLAIMS rule claims
+        return out + _guard(self._interface, recs)[:max(0, MAX_CLAIMS - len(out))]
+
+    @staticmethod
+    def _interface(recs):
+        """The command-line interface from cli.interface (interface.py): options, usage, exit statuses."""
+        from . import interface
+        return [c for r in recs if r["tool"] == "cli.interface" for c in interface.claims(r, _claim, _cite)]
 
     @staticmethod
     def _layout(recs):

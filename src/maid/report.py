@@ -10,6 +10,7 @@ import sqlite3
 from . import callgraph, feedback
 from . import status as grades
 from .board import TIME_LIMIT_NOTE
+from .interface import CLAIM_MARKS
 from .board import Board
 from .coverage import compute
 from .demangle import demangle
@@ -188,6 +189,11 @@ def _summary(data: dict) -> list[str]:
     out = ["## Summary", ""]
     out += ["What it can do, by the functions it imports:", ""] + (
         [f"- {_md(c['claim'])}{first_cite(c)}" for c in caps] or ["- no capability-revealing imports"]) + [""]
+    cli = [c for t in data["tasks"] if t["kind"] == "triage" for c in t["claims"]
+           if c.get("by") == "rules" and any(mark in c["claim"] for mark in CLAIM_MARKS)]
+    if cli:  # interface.py: options, usage text and exit statuses, read from the code
+        out += ["Command-line interface, as the code shows it:", ""]
+        out += [f"- {_md(c['claim'])}{first_cite(c)}" for c in cli] + [""]
     if anti:
         out += ["Anti-analysis checks the rules found:", ""]
         out += [f"- {_md(c['claim'])}{first_cite(c)}" for _, c in anti[:8]]
