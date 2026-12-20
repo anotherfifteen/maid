@@ -14,6 +14,7 @@ from maid.board import TIME_LIMIT_NOTE, Board
 from maid.coordinator import Coordinator
 from maid.db import connect
 from maid.heuristic import HeuristicModel
+from maid.roles import SINGLE_AGENT
 from maid.report import collect, markdown
 
 
@@ -64,7 +65,8 @@ def test_timeout_still_writes_modules_and_rollup(tmp_path, monkeypatch):
                 time.sleep(0.4)
             return super().act(messages, schema, ctx)
     monkeypatch.setattr(coordinator, "WIND_DOWN", 0.5)
-    c = Coordinator(str(tmp_path / "run.db"), Binary(exe), Slow(), log=lambda *_: None, timeout=12)
+    c = Coordinator(str(tmp_path / "run.db"), Binary(exe), Slow(), log=lambda *_: None, timeout=12,
+                    workers=dict(SINGLE_AGENT))  # one reader: ~19 s of reading, far past the wind-down
     t0 = time.time()
     res = c.run()
     assert time.time() - t0 < 14
