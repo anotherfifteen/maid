@@ -298,7 +298,9 @@ KINDS: dict[str, KindSpec] = {
         (),
     ),
     "rollup": KindSpec(
-        lambda t: "Summarise the whole binary from the validated notes: main behaviours and the call graph.",
+        lambda t: "Summarise the whole binary from the validated notes: main behaviours and the call graph." + (
+            f" {t['payload']['unread']} function(s) were not read before the time limit: say the summary does not "
+            "cover them." if t["payload"].get("unread") else ""),
         lambda tools, t: _rollup_gather(tools, t),
         (),
     ),
@@ -312,7 +314,7 @@ ROLLUP_NOTES = 48
 def _missing(t: dict) -> str:
     """The card's note on members whose analysis was blocked (docs/REVIEW.md R1)."""
     gone = t["payload"].get("missing") or []
-    return (f" {len(gone)} member task(s) ({', '.join(map(str, gone))}) were blocked and have no notes: say "
+    return (f" {len(gone)} member task(s) ({', '.join(map(str, gone))}) were blocked or not read before the time limit, and have no notes: say "
             "the summary does not cover them." if gone else "")
 
 

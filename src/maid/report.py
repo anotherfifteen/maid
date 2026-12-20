@@ -9,6 +9,7 @@ import sqlite3
 
 from . import callgraph, feedback
 from . import status as grades
+from .board import TIME_LIMIT_NOTE
 from .board import Board
 from .coverage import compute
 from .demangle import demangle
@@ -168,6 +169,7 @@ RULES_ONLY_KINDS = ("sweep", "strings", "imports", "data", "junk", "library")  #
 
 
 SUMMARY_CLAIMS = 12  # model claims on the summary page
+LATE_LISTED = 200  # names of functions the time limit left unread, listed in report.md
 
 
 def _summary(data: dict) -> list[str]:
@@ -202,8 +204,10 @@ def _summary(data: dict) -> list[str]:
     if k:
         gaps = [f"{k.get('unresolved', 0)} functions unresolved", f"{k.get('accounted for', 0)} with structural "
                 "facts only"] + ([f"{k['partly interpreted']} read only in part"] if k.get("partly interpreted") else [])
-        blocked = sum(1 for t in data["tasks"] if t["state"] == "blocked")
-        out += ["Not read: " + ", ".join(gaps) + (f", {blocked} tasks blocked" if blocked else "") + ".", ""]
+        late = sum(1 for t in data["tasks"] if t["state"] == "blocked" and t.get("blocked_reason") == TIME_LIMIT_NOTE)
+        blocked = sum(1 for t in data["tasks"] if t["state"] == "blocked") - late
+        out += ["Not read: " + ", ".join(gaps) + (f", {blocked} tasks blocked" if blocked else "")
+                + (f", {late} tasks not reached before the time limit" if late else "") + ".", ""]
     return out
 
 
@@ -341,10 +345,17 @@ def _callgraph(data: dict) -> list[str]:
 def _blocked_lines(data: dict) -> list[str]:
     """Which tasks were blocked, and which summaries went on without them (docs/REVIEW.md R1)."""
     by_id = {t["id"]: t for t in data["tasks"]}
-    blocked = [t for t in data["tasks"] if t["state"] == "blocked"]
-    if not blocked:
+    late = [t for t in data["tasks"] if t["state"] == "blocked" and t.get("blocked_reason") == TIME_LIMIT_NOTE]
+    blocked = [t for t in data["tasks"] if t["state"] == "blocked" and t not in late]
+    if not blocked and not late:
         return []
-    out = ["Blocked tasks (no verified claims after every attempt):", ""]
+    out = []
+    if late:  # the run wound down to write its summary (coordinator._wind_down); --resume reads them
+        out += [f"Not read before the time limit ({len(late)} tasks; `maid run --resume` reads them):", "",
+                ", ".join(f"{_code(t['name'] or t['key'])}" for t in late[:LATE_LISTED])
+                + (f" and {len(late) - LATE_LISTED} more" if len(late) > LATE_LISTED else ""), ""]
+    if blocked:
+        out += ["Blocked tasks (no verified claims after every attempt):", ""]
     for t in blocked:
         rng = f" [{t['lo']:#x}, {t['hi']:#x})" if t["lo"] is not None else ""
         why = t.get("blocked_reason") or "; ".join((t.get("last_review") or {}).get("reasons", []))

@@ -418,7 +418,8 @@ def cmd_run(args) -> int:
         back = Board(con).recover(retry_blocked=args.retry_blocked)
         con.close()
         log(f"resumed: {back['in_progress']} claimed tasks and {back['review']} reviews given back"
-            + (f", {back['blocked']} blocked tasks retried" if back["blocked"] else ""))
+            + (f", {back['blocked']} blocked tasks retried" if back["blocked"] else "")
+            + (f", {back['time_limit']} tasks the time limit stopped reopened" if back.get("time_limit") else ""))
     try:
         procs = _procs(args, db)
     except ValueError as e:

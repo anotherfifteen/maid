@@ -39,6 +39,8 @@ from .inventory import inventory as _inventory
 
 
 MAX_RESTARTS = 2  # times a dead worker thread is started again (R2)
+WIND_DOWN = 0.15  # share of --timeout kept for the module summaries and the rollup, at least
+WIND_DOWN_KINDS = ("func", "chunk", "region", "data")  # not started once the run winds down
 
 
 @dataclass
@@ -70,6 +72,8 @@ class Coordinator:
         self.lease = lease
         self.poll = poll
         self.timeout = timeout
+        self._reserve, self._reserve_at = 0.0, 0.0
+        self.winding = False  # past the wind-down point: no new function reading, finish the summary
         self.strict = strict
         self.log = log
         self.con = connect(db_path)
@@ -335,6 +339,42 @@ class Coordinator:
             level = nxt
         self.log(f"[coordinator] {first} modules over {len(funcs)} functions, {depth} level(s)")
 
+    def _wind_down(self, elapsed: float) -> bool:
+        """Near the time limit, stop starting function reading so the modules and the rollup still
+        run before it: a report with no whole-program summary is the worst outcome of a long run
+        (real-tools bench, 2026-12-20: three of five tools timed out with none). The point leaves
+        WIND_DOWN of the limit, or the time the open summaries took so far, if that is longer."""
+        if not self.winding:
+            if time.monotonic() >= self._reserve_at:  # the estimate reads the transitions: not every turn
+                self._reserve, self._reserve_at = self._summary_reserve(), time.monotonic() + 10.0
+            if elapsed < self.timeout - self._reserve:
+                return False
+        if not self.winding:
+            self.winding = True
+            self.log(f"[coordinator] {elapsed:.0f} s of {self.timeout:.0f} s: no new function reading, "
+                     "finishing the summaries")
+        if self.board.wind_down(WIND_DOWN_KINDS):  # again each turn: the sweep may still add tasks
+            for tid, gone in self.board.release_blocked_deps():
+                self.log(f"[coordinator] task {tid} goes on without {len(gone)} unread task(s)")
+        return True
+
+    def _summary_reserve(self) -> float:
+        """Seconds to keep for the work already started (claimed or waiting for review), the open
+        module tasks and the rollup: their count times the median time a model task took from claim
+        to done so far, over the workers, with room to spare; at least WIND_DOWN of the limit, at
+        most half of it."""
+        left = self.con.execute(
+            "SELECT COUNT(*) FROM tasks WHERE (kind='module' AND state='backlog')"
+            " OR (kind IN ('func', 'chunk', 'module') AND state IN ('in_progress', 'review'))").fetchone()[0] + 1
+        took = sorted(r[0] for r in self.con.execute(
+            "SELECT MAX(d.ts) - MAX(c.ts) FROM transitions c JOIN transitions d ON d.task_id=c.task_id"
+            " JOIN tasks t ON t.id=c.task_id WHERE t.kind IN ('func', 'module') AND c.dst='in_progress'"
+            " AND d.dst='done' GROUP BY c.task_id ORDER BY c.task_id DESC LIMIT 50")
+            if r[0] is not None and r[0] > 0)
+        hands = max(1, sum(1 for w in self.workers if "module" in ROLES.get(w.role, ())))
+        need = left * (took[len(took) // 2] if took else 0.0) * 1.5 / hands
+        return min(max(WIND_DOWN * self.timeout, need), 0.5 * self.timeout)
+
     def run(self) -> RunResult:
         start = time.time()
         self.seed()
@@ -370,6 +410,15 @@ class Coordinator:
                 else:  # idle: back off to at most 1 s, so the loop does not compete with the workers
                     pause = min(1.0, pause * 2)
                 last_counts = counts
+                if self.timeout and self._wind_down(time.time() - start):
+                    cov = compute(self.con)
+                    if cov.open_tasks == 0 and cov.catalog_done.get("sweep") and cov.exec_bytes \
+                            and not self.board.unprocessed_done() and self.board.find("rollup", "all") is None:
+                        unread = sum(1 for t in self.board.tasks("blocked") if t["kind"] == "func"
+                                     and (t["payload"] or {}).get("time_limit"))
+                        self.board.add("rollup", "all", priority=100, payload={"unread": unread} if unread else None)
+                        self.log(f"[coordinator] time limit near: summarising now, {unread} function(s) unread")
+                        cov = compute(self.con)
                 if cov.ready_for_rollup and self.board.find("rollup", "all") is None:
                     self.board.add("rollup", "all", priority=100)
                     cov = compute(self.con)
@@ -387,6 +436,9 @@ class Coordinator:
                     last = snap
                 if cov.complete:
                     status = "complete"
+                    break
+                if cov.open_tasks == 0 and not self.board.unprocessed_done() and self.winding:
+                    status = "timeout"  # the summary is written; the time limit left functions unread
                     break
                 if cov.open_tasks == 0 and not self.board.unprocessed_done():
                     # only Blocked work remains, or nothing left to open; a file in which no executable
