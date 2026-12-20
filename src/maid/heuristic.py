@@ -25,6 +25,7 @@ STACK_RE = re.compile(r'\{stack string "((?:[^"\\]|\\.)*)"\}')
 CALL_TARGET_RE = re.compile(r"^call 0x[0-9a-f]+$")
 HEADER_RE = re.compile(r"^; (function|region) (.+?) \[(0x[0-9a-f]+), (0x[0-9a-f]+)\)")
 MAX_CLAIMS = 24
+INTERFACE_CLAIMS = 16  # the triage task's command-line interface claims (interface.py), on top
 
 
 # Go standard-library functions, by the package path Go's own symbol table gives them
@@ -104,7 +105,8 @@ class HeuristicModel:
         recs = [r for r in recs if r]
         fn = getattr(self, "_" + ctx.task["kind"], None)
         claims = _guard(fn, ctx.task, recs) if fn else []
-        return {"claims": claims[:MAX_CLAIMS], "next": "done"}
+        cap = MAX_CLAIMS + (INTERFACE_CLAIMS if ctx.task["kind"] == "triage" else 0)
+        return {"claims": claims[:cap], "next": "done"}
 
     def judge(self, claim: dict, evidence: list[str]) -> bool | None:
         return None  # no opinion; the validator already ran
@@ -163,8 +165,8 @@ class HeuristicModel:
                     else:
                         out.append(_claim(f"Executable section {name} has entropy {ent:.2f}, consistent with "
                                           "ordinary unpacked code.", "data", [_cite(r["ev_id"], line)], "medium"))
-        # after the file facts: the triage task keeps MAX_CLAIMS rule claims
-        return out + _guard(self._interface, recs)[:max(0, MAX_CLAIMS - len(out))]
+        # the interface has its own budget: sixteen signature hits must not crowd out the options
+        return out[:MAX_CLAIMS] + _guard(self._interface, recs)[:INTERFACE_CLAIMS]
 
     @staticmethod
     def _interface(recs):
