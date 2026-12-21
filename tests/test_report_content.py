@@ -88,3 +88,13 @@ def test_effects_scan_and_claims_in_a_run(prog, tmp_path):
     assert any(k.startswith("The program writes output: it calls ") and "from main, " in k for k in kept), kept
     md = markdown(collect(c.con))
     assert "What it does to the outside, by the library calls its code makes:" in md
+
+
+def test_a_tail_call_leads_on_from_main():
+    """xxhsum's main is `jmp` to the real one (nerv, 2026-12-21): the reading order must follow it."""
+    from maid.binary import Insn
+    sweep = {".text": [Insn(0x10, 5, "jmp 0x40", "jmp", "jump", target=0x40),
+                       Insn(0x40, 5, "call 0x80", "call", "call", target=0x80)]}
+    funcs = [(0x10, 0x20), (0x40, 0x50), (0x80, 0x90)]
+    d = bottomup.distances(0x10, bottomup.call_edges(sweep, funcs), bottomup.ref_edges(sweep, funcs))
+    assert d == {0x10: 0, 0x40: 1, 0x80: 2}
