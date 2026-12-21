@@ -1825,7 +1825,12 @@ def main(argv: list[str] | None = None) -> int:
     where = sv.add_mutually_exclusive_group()
     where.add_argument("--gpu", dest="gpu", action="store_true", default=True, help="all layers on the GPU (default)")
     where.add_argument("--cpu", dest="gpu", action="store_false", help="weights in system RAM")
-    sv.add_argument("--ctx", type=int, default=16384)
+    sv.add_argument("--ctx", type=int, default=16384, help="context per slot")
+    sv.add_argument("--parallel", type=int, default=1,
+                    help="llama-server slots (-np); each keeps --ctx, so the KV cache grows with it. More "
+                         "tokens a second in total when maid's workers send requests together")
+    sv.add_argument("--kv-type", choices=["f16", "q8_0"], default="f16",
+                    help="KV cache type: q8_0 takes about half the memory (room for more --parallel slots)")
     sv.add_argument("--cache-ram", type=int, default=512, help="llama-server prompt cache in MiB (its default is 8192)")
     sv.add_argument("--server", help="llama-server binary (or MAID_LLAMA_SERVER)")
     sv.add_argument("--allow-second", action="store_true",
@@ -1833,7 +1838,8 @@ def main(argv: list[str] | None = None) -> int:
     sv.add_argument("--dry-run", action="store_true", help="print the plan and command, start nothing")
     sv.add_argument("extra", nargs="*", help="more llama-server arguments, after --")
     sv.set_defaults(fn=lambda a: __import__("maid.serve").serve.serve(
-        a.model, a.port, a.gpu, a.ctx, a.cache_ram, a.server, a.allow_second, a.dry_run, a.extra, a.engine))
+        a.model, a.port, a.gpu, a.ctx, a.cache_ram, a.server, a.allow_second, a.dry_run, a.extra, a.engine,
+        a.parallel, a.kv_type))
 
     tr = sub.add_parser("trust", help="mark a program you know as trusted, so --no-risky may run it confined")
     tr.add_argument("action", choices=["add", "list", "remove", "check"])

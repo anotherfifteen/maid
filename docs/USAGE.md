@@ -455,8 +455,8 @@ Starts a model server only if it fits in memory, and caps it so a runaway server
 process the kernel can kill. See [MODELS.md](MODELS.md).
 
 ```bash
-maid serve MODEL.gguf [--port 8080] [--gpu | --cpu] [--ctx 16384] [--cache-ram 512]
-                      [--server PATH] [--allow-second] [--dry-run] [-- extra llama-server args]
+maid serve MODEL.gguf [--port 8080] [--gpu | --cpu] [--ctx 16384] [--parallel 1] [--kv-type f16]
+                      [--cache-ram 512] [--server PATH] [--allow-second] [--dry-run] [-- extra llama-server args]
 maid serve MODEL_DIR --engine mlx [--port 8080] [--ctx 16384] [--allow-second] [--dry-run]
 ```
 
@@ -465,7 +465,9 @@ maid serve MODEL_DIR --engine mlx [--port 8080] [--ctx 16384] [--allow-second] [
 | `--engine llama\|mlx` | `llama` (default): llama.cpp's llama-server with a GGUF file. `mlx`: maid's own MLX server (`python -m maidmlx`) with an MLX model folder, on Apple Silicon only; it enforces the JSON schema like llama-server (`pip install 'maid[mlx]'`) |
 | `--gpu` (default) | all layers on the GPU (`-ngl 99`) |
 | `--cpu` | weights in system RAM (`-ngl 0`), counted against the budget |
-| `--ctx N` | context size (default 16384; maid's prompts are about 8K tokens) |
+| `--ctx N` | context size per slot (default 16384; maid's prompts are about 8K tokens) |
+| `--parallel N` | server slots (default 1). Each keeps `--ctx`, so the server gets ctx × N and the KV cache grows with it. maid's workers send requests together, and generation is bound by memory bandwidth, so slots decoded together give more tokens a second in total (RX 7600, 9B: 46 → 146 with 4) while each request runs a little slower |
+| `--kv-type f16\|q8_0` | KV cache type; `q8_0` takes about half the memory (room for more slots) at no measured speed cost |
 | `--cache-ram MiB` | llama-server's host prompt cache (default 512; llama-server's own default is 8192) |
 | `--server PATH` | the llama-server binary (or `$MAID_LLAMA_SERVER`, or the one on PATH) |
 | `--allow-second` | allow a CPU model while another llama-server holds one in RAM |
