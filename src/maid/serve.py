@@ -49,6 +49,7 @@ OVERHEAD = 1 * GiB  # runtime, buffers, compute graph on the host
 CACHE_RAM_MIB = 512  # llama-server's own default is 8192
 
 
+KV_TYPES = {"f16": 1.0, "q8_0": 34 / 64}  # llama.cpp cache types maid serve offers, and their size vs f16
 VRAM_OVERHEAD = 512 * MiB  # compute buffers on the card
 DESKTOP_VRAM = 768 * MiB  # what a compositor and browser keep on the card
 
@@ -206,11 +207,21 @@ def plain_extra(extra: list[str] | None) -> bool:
 def plan(model: str, port: int, gpu: bool, ctx: int = 16384, cache_ram_mib: int = CACHE_RAM_MIB,
          server: str = "llama-server", allow_second: bool = False, extra: list[str] | None = None,
          mem: dict[str, int] | None = None, others: list[str] | None = None, platform: str | None = None,
-         gpu_mem: dict[str, int] | None | bool = False) -> Plan:
-    """gpu_mem: VRAM {"total", "used"} for tests; False means read it (Linux), None means unknown."""
+         gpu_mem: dict[str, int] | None | bool = False, parallel: int = 1, kv_type: str = "f16") -> Plan:
+    """gpu_mem: VRAM {"total", "used"} for tests; False means read it (Linux), None means unknown.
+    parallel: llama-server slots (-np). Each slot keeps the full ctx, so the server gets ctx * parallel
+    and the KV cache grows with it. Generation is bound by memory bandwidth (every token reads all the
+    weights), so slots decoded together give more tokens a second in total when maid's workers send
+    requests at the same time. kv_type q8_0 stores the KV cache in about half the memory; on an
+    RX 7600 (Vulkan) it cost no measurable speed (docs/DECISIONS.md)."""
+    if parallel < 1:
+        raise ValueError("--parallel must be 1 or more")
+    if kv_type not in KV_TYPES:
+        raise ValueError(f"--kv-type must be one of {', '.join(KV_TYPES)}")
     platform = platform or sys.platform
     unified = platform == "darwin"  # Metal: weights and KV cache on the "GPU" are system RAM
-    size, card_weights, kv = model_bytes(model, ctx)
+    size, card_weights, kv = model_bytes(model, ctx * parallel)
+    kv = int(kv * KV_TYPES[kv_type])
     mem = mem if mem is not None else meminfo()
     others = others if others is not None else ram_models(platform=platform)
     total, avail = mem.get("MemTotal", 0), mem.get("MemAvailable", 0)
@@ -218,8 +229,9 @@ def plan(model: str, port: int, gpu: bool, ctx: int = 16384, cache_ram_mib: int 
     need = OVERHEAD + cache_ram_mib * MiB + (weights if unified or not gpu else 0)
     headroom = max(2 * GiB, total * 15 // 100)  # the desktop and its apps keep this much
     cap = need + need // 4
-    argv = [server, "-m", model, "--host", "127.0.0.1", "--port", str(port), "-c", str(ctx), "-np", "1",
-            "--cache-ram", str(cache_ram_mib), "-ngl", "99" if gpu else "0", *(extra or [])]
+    argv = [server, "-m", model, "--host", "127.0.0.1", "--port", str(port), "-c", str(ctx * parallel), "-np", str(parallel),
+            "--cache-ram", str(cache_ram_mib), "-ngl", "99" if gpu else "0",
+            *(["-ctk", kv_type, "-ctv", kv_type] if kv_type != "f16" else []), *(extra or [])]
     if gpu and not unified:  # a discrete card: the weights, KV cache and compute buffers must fit in VRAM
         card = vram() if gpu_mem is False else gpu_mem
         if card:
@@ -398,10 +410,10 @@ def capped(argv: list[str], cap: int, name: str) -> list[str]:
 
 def serve(model: str, port: int, gpu: bool, ctx: int = 16384, cache_ram_mib: int = CACHE_RAM_MIB,
           server: str | None = None, allow_second: bool = False, dry_run: bool = False,
-          extra: list[str] | None = None, engine: str = "llama") -> int:
+          extra: list[str] | None = None, engine: str = "llama", parallel: int = 1, kv_type: str = "f16") -> int:
     if engine == "mlx":
-        if server or extra or not gpu:
-            print("refused: --engine mlx takes no --server, --cpu or extra arguments", flush=True)
+        if server or extra or not gpu or parallel != 1 or kv_type != "f16":
+            print("refused: --engine mlx takes no --server, --cpu, --parallel, --kv-type or extra arguments", flush=True)
             return 2
         try:
             p = plan_mlx(model, port, ctx, cache_ram_mib, allow_second)
@@ -412,7 +424,12 @@ def serve(model: str, port: int, gpu: bool, ctx: int = 16384, cache_ram_mib: int
     else:
         default = shutil.which("llama-server") or "llama-server"
         server = server or os.environ.get("MAID_LLAMA_SERVER") or default
-        p = plan(model, port, gpu, ctx, cache_ram_mib, server, allow_second, extra)
+        try:
+            p = plan(model, port, gpu, ctx, cache_ram_mib, server, allow_second, extra, parallel=parallel,
+                     kv_type=kv_type)
+        except ValueError as e:
+            print(f"refused: {e}", flush=True)
+            return 2
     print(f"memory: need {p.need / GiB:.1f} GiB, available {p.available / GiB:.1f} GiB, "
           f"headroom {p.headroom / GiB:.1f} GiB, cap {p.cap / GiB:.1f} GiB", flush=True)
     if not p.ok:

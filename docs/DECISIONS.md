@@ -1879,3 +1879,16 @@ supervisor asks for them once before launch (`_allow_remote`) and the broker ans
 that. The big-model pass now works the same way: `cli._allow_synth` asks once per process in the
 supervisor, before the launch, and the broker answers the child's request from it. The grant itself is
 unchanged (one use, 15 minutes, typed by the user); `maid mcp` still answers only from grants.
+
+## Parallel slots in maid serve (2026-12-21)
+
+On nerv (RX 7600 8 GB, Vulkan llama.cpp b12977) the 9B spent 74% of the GPU's time generating and
+24% reading prompts, with maid's concurrent workers queued behind one server slot. Generation reads
+every weight once per step whatever the number of sequences, so decoding several requests together
+is almost free. llama-batched-bench, 2,500-token prompt and 400 generated tokens per request, total
+generated tokens a second (per request): 1 slot 46.2 (46.2), 2 slots 85.7 (42.9), 3 slots 119.2 (39.7),
+4 slots 145.8 (36.4), 6 slots 171 (28.5). Prompt reading stayed at about 1,050 tokens a second. A q8_0
+KV cache cost nothing measurable and saved 0.45 GB at 32K tokens. `maid serve --parallel N` gives N
+slots that each keep --ctx (not llama-server's --kv-unified, whose shared pool can run out when every
+slot is long), and `--kv-type q8_0` halves the cache; the VRAM check counts both. The default stays
+one slot. More power (130 → 145 W) gave about +1% and is not a maid setting.

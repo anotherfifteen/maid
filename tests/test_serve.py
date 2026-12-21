@@ -206,3 +206,29 @@ def test_a_huge_layer_count_falls_back_instead_of_allocating(tmp_path):
     assert gguf.kv_per_token(meta) is None
     p = gguf_file(tmp_path / "huge.gguf", meta, [("blk.0.w", 1000)])
     assert plan(p, 8081, gpu=True, mem=MEM16, others=[], platform="linux", gpu_mem=None).ok
+
+
+def test_parallel_slots_keep_the_context_per_slot_and_count_their_kv(tmp_path):
+    import pytest
+    m = model(tmp_path, 5.5)
+    one = plan(m, 8081, gpu=True, ctx=12288, mem=MEM16, others=[], platform="linux", gpu_mem=None)
+    two = plan(m, 8081, gpu=True, ctx=12288, mem=MEM16, others=[], platform="linux", gpu_mem=None, parallel=2)
+    assert one.argv[one.argv.index("-np") + 1] == "1" and one.argv[one.argv.index("-c") + 1] == "12288"
+    assert two.argv[two.argv.index("-np") + 1] == "2" and two.argv[two.argv.index("-c") + 1] == "24576"
+    card = {"total": 8 * GiB, "used": 0}  # the KV cache for two slots must still fit on the card
+    small = plan(m, 8081, gpu=True, ctx=12288, mem=MEM16, others=[], platform="linux", gpu_mem=card)
+    many = plan(m, 8081, gpu=True, ctx=12288, mem=MEM16, others=[], platform="linux", gpu_mem=card, parallel=8)
+    assert small.ok and not many.ok and "VRAM" in many.reason
+    with pytest.raises(ValueError):
+        plan(m, 8081, gpu=True, mem=MEM16, others=[], platform="linux", gpu_mem=None, parallel=0)
+
+
+def test_q8_kv_cache_halves_its_size_and_is_passed_to_the_server(tmp_path):
+    m = model(tmp_path, 5.5)
+    card = {"total": 8 * GiB, "used": 0}
+    f16 = plan(m, 8081, gpu=True, ctx=12288, mem=MEM16, others=[], platform="linux", gpu_mem=card, parallel=2)
+    q8 = plan(m, 8081, gpu=True, ctx=12288, mem=MEM16, others=[], platform="linux", gpu_mem=card, parallel=2,
+              kv_type="q8_0")
+    assert not f16.ok and q8.ok
+    assert q8.argv[q8.argv.index("-ctk") + 1] == "q8_0" and q8.argv[q8.argv.index("-ctv") + 1] == "q8_0"
+    assert "-ctk" not in f16.argv
