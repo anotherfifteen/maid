@@ -39,9 +39,12 @@ from .inventory import inventory as _inventory
 
 
 MAX_RESTARTS = 2  # times a dead worker thread is started again (R2)
-WIND_DOWN = 0.15  # share of --timeout kept for the module summaries and the rollup, at least
+WIND_DOWN = 0.10  # share of --timeout kept for the work in flight and the rollup, at least
+WIND_DOWN_MAX = 0.25  # and at most
 NEAR = 6  # call distance from main below which a function is read earlier, the nearer the sooner
-WIND_DOWN_KINDS = ("func", "chunk", "region", "data")  # not started once the run winds down
+# not started once the run winds down; modules too: on xxhsum (job 99zz, 2026-12-21) its 12 module
+# summaries took ~50 min of a 2 h limit, as long as 55 functions; the rollup reads function notes instead
+WIND_DOWN_KINDS = ("func", "chunk", "region", "data", "module")
 
 
 @dataclass
@@ -370,21 +373,20 @@ class Coordinator:
         return True
 
     def _summary_reserve(self) -> float:
-        """Seconds to keep for the work already started (claimed or waiting for review), the open
-        module tasks and the rollup: their count times the median time a model task took from claim
-        to done so far, over the workers, with room to spare; at least WIND_DOWN of the limit, at
-        most half of it."""
+        """Seconds to keep for the work already started (claimed or waiting for review) and the
+        rollup: their count times the median time a function task took from claim to done so far,
+        over the workers, with room to spare; between WIND_DOWN and WIND_DOWN_MAX of the limit."""
         left = self.con.execute(
-            "SELECT COUNT(*) FROM tasks WHERE (kind='module' AND state='backlog')"
-            " OR (kind IN ('func', 'chunk', 'module') AND state IN ('in_progress', 'review'))").fetchone()[0] + 1
+            "SELECT COUNT(*) FROM tasks WHERE kind IN ('func', 'chunk', 'module')"
+            " AND state IN ('in_progress', 'review')").fetchone()[0] + 1
         took = sorted(r[0] for r in self.con.execute(
             "SELECT MAX(d.ts) - MAX(c.ts) FROM transitions c JOIN transitions d ON d.task_id=c.task_id"
-            " JOIN tasks t ON t.id=c.task_id WHERE t.kind IN ('func', 'module') AND c.dst='in_progress'"
+            " JOIN tasks t ON t.id=c.task_id WHERE t.kind='func' AND c.dst='in_progress'"
             " AND d.dst='done' GROUP BY c.task_id ORDER BY c.task_id DESC LIMIT 50")
             if r[0] is not None and r[0] > 0)
-        hands = max(1, sum(1 for w in self.workers if "module" in ROLES.get(w.role, ())))
+        hands = max(1, sum(1 for w in self.workers if "func" in ROLES.get(w.role, ())))
         need = left * (took[len(took) // 2] if took else 0.0) * 1.5 / hands
-        return min(max(WIND_DOWN * self.timeout, need), 0.5 * self.timeout)
+        return min(max(WIND_DOWN * self.timeout, need), WIND_DOWN_MAX * self.timeout)
 
     def run(self) -> RunResult:
         start = time.time()
@@ -427,7 +429,7 @@ class Coordinator:
                             and not self.board.unprocessed_done() and self.board.find("rollup", "all") is None:
                         unread = sum(1 for t in self.board.tasks("blocked") if t["kind"] == "func"
                                      and (t["payload"] or {}).get("time_limit"))
-                        self.board.add("rollup", "all", priority=100, payload={"unread": unread} if unread else None)
+                        self.board.add("rollup", "all", priority=100, payload={"unread": unread, "wound_down": True})
                         self.log(f"[coordinator] time limit near: summarising now, {unread} function(s) unread")
                         cov = compute(self.con)
                 if cov.ready_for_rollup and self.board.find("rollup", "all") is None:

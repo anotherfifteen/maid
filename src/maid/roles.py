@@ -342,6 +342,15 @@ def _rollup_gather(tools: Tools, t: dict) -> list[str]:
         return fx + [r["ev_id"] for r in tools.store.by_tool("note.write")]
     whole = [r["id"] for r in con.execute(
         "SELECT id FROM tasks WHERE kind IN ('triage', 'strings', 'imports', 'flow', 'vm', 'special') ORDER BY id")]
+    if t["payload"].get("wound_down"):  # the time limit stopped the modules (coordinator._wind_down): the
+        # summaries that were written, then the read functions' own notes, then the whole-binary tasks
+        done = [r["id"] for r in con.execute("SELECT id FROM tasks WHERE kind='module' AND state='done'"
+                                             " ORDER BY json_extract(payload, '$.level') DESC, lo")]
+        funcs = [r["id"] for r in con.execute("SELECT id FROM tasks WHERE kind='func' AND state='done' ORDER BY lo")]
+        third = ROLLUP_NOTES // 3
+        mods = bottomup.ranked(tools.store, _notes_of(tools, done), third) if done else []
+        mods += bottomup.ranked(tools.store, _notes_of(tools, funcs), 2 * third - len(mods)) if funcs else []
+        return fx + mods + bottomup.ranked(tools.store, _notes_of(tools, whole), ROLLUP_NOTES - len(mods))
     mods = bottomup.ranked(tools.store, _notes_of(tools, top), ROLLUP_NOTES // 2)
     return fx + mods + bottomup.ranked(tools.store, _notes_of(tools, whole), ROLLUP_NOTES - len(mods))
 
