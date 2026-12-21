@@ -31,7 +31,7 @@ def test_wind_down_blocks_unstarted_reading_and_resume_reopens_it(tmp_path):
     bd.approve(part, "r")
     t = bd.claim(["func"], "w1", 10)  # a is in progress: it finishes
     assert t["id"] == a
-    assert bd.wind_down(coordinator.WIND_DOWN_KINDS) == [b]
+    assert bd.wind_down(("func", "chunk", "region", "data")) == [b]  # the board's part; modules below
     assert bd.get(b)["payload"]["time_limit"] and bd.get(whole)["state"] == "backlog"
     assert dict(bd.release_blocked_deps()) == {m: [b]}
     assert bd.get(m)["state"] == "backlog" and bd.get(m)["payload"]["missing"] == [b]
@@ -39,6 +39,19 @@ def test_wind_down_blocks_unstarted_reading_and_resume_reopens_it(tmp_path):
     assert back["time_limit"] == 1 and bd.get(b)["state"] == "backlog"
     assert "time_limit" not in bd.get(b)["payload"]
     assert bd.get(m)["payload"].get("missing") is None  # the module waits for b again
+
+
+def test_modules_wait_with_their_members_and_reopen_together(tmp_path):
+    """The coordinator winds modules down too (their summaries cost as much time as functions):
+    the rollup reads the function notes instead, and --resume reopens both."""
+    bd = Board(connect(str(tmp_path / "b.db")))
+    a = bd.add("func", "a")
+    m = bd.add("module", "m", payload={"members": [a]}, deps=[a])
+    assert "module" in coordinator.WIND_DOWN_KINDS
+    assert bd.wind_down(coordinator.WIND_DOWN_KINDS) == [a, m]
+    assert bd.recover()["time_limit"] == 2
+    assert bd.get(m)["state"] == "backlog" and bd.get(a)["state"] == "backlog"
+    assert bd.claim(["module"], "w", 10) is None  # still waits for its member
 
 
 def test_failed_tasks_stay_blocked_on_plain_resume(tmp_path):
@@ -78,7 +91,9 @@ def test_timeout_still_writes_modules_and_rollup(tmp_path, monkeypatch):
     assert late and len(late) == len(bd.tasks("blocked"))
     assert roll["payload"]["unread"] == sum(1 for t in late if t["kind"] == "func")
     assert all(t["state"] in ("done", "blocked") for t in bd.tasks(kind="module"))
-    assert any(t["state"] == "done" for t in bd.tasks(kind="module"))
+    # the rollup read the functions' own notes, not only module summaries the time limit stopped
+    th = bd.thread(roll["id"])
+    assert any(m["kind"] == "claim" for m in th), th
     md = markdown(collect(c.con))
     assert "Not read before the time limit" in md and "Blocked tasks" not in md, md[:3000]
     assert TIME_LIMIT_NOTE
