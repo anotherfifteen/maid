@@ -39,8 +39,9 @@ from .inventory import inventory as _inventory
 
 
 MAX_RESTARTS = 2  # times a dead worker thread is started again (R2)
-WIND_DOWN = 0.10  # share of --timeout kept for the work in flight and the rollup, at least
-WIND_DOWN_MAX = 0.25  # and at most
+WIND_DOWN = 0.05  # share of --timeout kept for the work in flight and the rollup, at least
+WIND_DOWN_MAX = 0.15  # and at most (xxhsum, 2026-12-21: 25% cost it about 20 functions)
+GRACE = 900.0  # seconds past --timeout a rollup already under way may take (and at most 10% of it)
 NEAR = 6  # call distance from main below which a function is read earlier, the nearer the sooner
 # not started once the run winds down; modules too: on xxhsum (job 99zz, 2026-12-21) its 12 module
 # summaries took ~50 min of a 2 h limit, as long as 55 functions; the rollup reads function notes instead
@@ -425,7 +426,8 @@ class Coordinator:
                 last_counts = counts
                 if self.timeout and self._wind_down(time.time() - start):
                     cov = compute(self.con)
-                    if cov.open_tasks == 0 and cov.catalog_done.get("sweep") and cov.exec_bytes \
+                    late = time.time() - start > self.timeout  # in-flight work ran past the limit: summarise now
+                    if (cov.open_tasks == 0 or late) and cov.catalog_done.get("sweep") and cov.exec_bytes \
                             and not self.board.unprocessed_done() and self.board.find("rollup", "all") is None:
                         unread = sum(1 for t in self.board.tasks("blocked") if t["kind"] == "func"
                                      and (t["payload"] or {}).get("time_limit"))
@@ -461,8 +463,13 @@ class Coordinator:
                         self.log("[coordinator] unreadable: no executable bytes found")
                     break
                 if self.timeout and time.time() - start > self.timeout:
-                    status = "timeout"
-                    break
+                    roll = self.board.find("rollup", "all")
+                    # the one exception to the limit: a summary already under way gets GRACE to finish,
+                    # since a report without one is the worst outcome of a long run
+                    if not (self.winding and roll and roll["state"] != "done"
+                            and time.time() - start < self.timeout + min(GRACE, 0.1 * self.timeout)):
+                        status = "timeout"
+                        break
                 time.sleep(pause)
         except KeyboardInterrupt:  # Ctrl-C: stop the workers and still return, so the report is written
             status = "interrupted"

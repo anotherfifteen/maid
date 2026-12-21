@@ -111,7 +111,7 @@ def main_of(b) -> int | None:
 
 
 def ref_edges(sweep: dict, funcs: list[tuple[int, int]]) -> dict[int, set[int]]:
-    """Function start -> functions whose address it takes (callbacks, tables built in code)."""
+    """Function start -> functions it tail-calls or whose address it takes (callbacks, tables)."""
     funcs = sorted(funcs)
     los = [f[0] for f in funcs]
     starts = set(los)
@@ -120,7 +120,9 @@ def ref_edges(sweep: dict, funcs: list[tuple[int, int]]) -> dict[int, set[int]]:
         for ins in insns:
             if ins.flow == "call":
                 continue
-            for t in ins.refs:
+            # a direct jump to another function's start is a tail call (xxhsum's main is `jmp` to
+            # the real one), and an address taken is a callback: both lead on from this function
+            for t in ([ins.target] if ins.flow == "jump" and ins.target is not None else []) + list(ins.refs):
                 if t in starts:
                     i = bisect_right(los, ins.addr) - 1
                     if i >= 0 and ins.addr < funcs[i][1] and funcs[i][0] != t:
