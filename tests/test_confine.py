@@ -360,3 +360,28 @@ def test_relay_is_quiet_when_the_confined_side_hangs_up(tmp_path, capfd):
     up.shutdown()
     err = capfd.readouterr().err
     assert "Traceback" not in err and "BrokenPipe" not in err and "ConnectionReset" not in err
+
+
+def test_one_big_model_pass_grant_covers_every_confined_run(monkeypatch, tmp_path):
+    """maid frontier runs each program as its own confined child: the supervisor asks for the big-model
+    pass once (cli._allow_synth), and the broker then answers the children without a second grant."""
+    import argparse
+    import re
+
+    from maid import authority, cli
+
+    class User(authority.Terminal):
+        def ask(self, prompt):
+            return re.search(r"Type (\d{6})", prompt)[1]
+
+    monkeypatch.setenv("MAID_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(cli, "_SYNTH_ALLOWED", set())
+    authority.grant("big-model-pass", User())
+    args = argparse.Namespace(synth_provider="anthropic", synth_endpoint=None, synth_model_name="m", model_name="x")
+    for _ in range(4):  # four programs, one grant
+        assert cli._allow_synth(args)
+    assert authority.grants_left("big-model-pass", None) == 0
+    ask = {"op": "require_user", "action": "big-model-pass", "detail": "d"}
+    assert confine.broker_answer(ask, set(), terminal=False, synth_ok=True) == {"ok": True}
+    assert "refused" in confine.broker_answer(ask, set(), terminal=False)  # not asked in the supervisor
+    assert not cli._allow_synth(argparse.Namespace(synth_provider=None, synth_endpoint=None))

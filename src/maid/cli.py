@@ -171,18 +171,31 @@ def _judge_model(args):
                              effort=getattr(args, "effort", None) or "medium"), args)
 
 
+def _allow_synth(args) -> bool:
+    """Ask for the big-model pass once per process for each synth endpoint and model, like
+    _allow_remote. False when the run has no big-model pass. A confined analysis is asked here, in
+    the supervisor, so one grant covers every run of `maid frontier` (each run is its own child)."""
+    from .hosted import default_endpoint
+    ep = getattr(args, "synth_endpoint", None)
+    if not ep and getattr(args, "synth_provider", None) not in (None, "local"):
+        ep = default_endpoint(args.synth_provider)
+    if not ep:
+        return False
+    from .authority import require_user
+    what = f"--synth-endpoint {ep} --synth-model-name {args.synth_model_name or args.model_name}"
+    if what not in _SYNTH_ALLOWED:  # once per process, like _ALLOWED (maid frontier runs several)
+        require_user("big-model-pass", what)
+        _SYNTH_ALLOWED.add(what)
+    return True
+
+
 def _synth_model(args):
     """The optional big-model pass for the rollup: off unless named, and the user must allow it."""
     from .hosted import default_endpoint
     if getattr(args, "synth_provider", None) and args.synth_provider != "local" and not args.synth_endpoint:
         args.synth_endpoint = default_endpoint(args.synth_provider)
-    if not getattr(args, "synth_endpoint", None):
+    if not _allow_synth(args):
         return None
-    from .authority import require_user
-    what = f"--synth-endpoint {args.synth_endpoint} --synth-model-name {args.synth_model_name or args.model_name}"
-    if what not in _SYNTH_ALLOWED:  # once per process, like _ALLOWED (maid frontier runs several)
-        require_user("big-model-pass", what)
-        _SYNTH_ALLOWED.add(what)
     from .hosted import make_model
     sp = getattr(args, "synth_provider", None) or "local"
     return make_model(sp, args.synth_model_name or (args.model_name if sp == getattr(args, "provider", "local")

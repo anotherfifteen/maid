@@ -1867,3 +1867,15 @@ one of those changes.
   evidence text is identical but the binary differs; re-running tools to regenerate evidence with
   today's tool code; the grading tools (accuracy, evaluate) read the thread's `disputed` posts
   directly and do not apply `restored`.
+
+## One big-model-pass grant covers a confined `maid frontier` again (2026-12-21)
+
+The paid hybrid run on nerv (job 99z) used Heather's single `maid grant big-model-pass` on its first
+program, kvstore ($0.50), and the other three stopped before any paid call asking for another grant.
+The design (above) is one grant per `maid frontier` command, since its runs share one process; but since
+analysis is confined, each run's big-model pass was asked by the confined child through the broker, and
+every child is a new process, so each one spent a grant. Remote endpoints never had this problem: the
+supervisor asks for them once before launch (`_allow_remote`) and the broker answers the child from
+that. The big-model pass now works the same way: `cli._allow_synth` asks once per process in the
+supervisor, before the launch, and the broker answers the child's request from it. The grant itself is
+unchanged (one use, 15 minutes, typed by the user); `maid mcp` still answers only from grants.

@@ -345,9 +345,10 @@ def _clean(text: object, n: int = 300) -> str:
     return "".join(c if c.isprintable() else "?" for c in s)
 
 
-def broker_answer(req: dict, approved: set[str], terminal: bool = True) -> dict:
+def broker_answer(req: dict, approved: set[str], terminal: bool = True, synth_ok: bool = False) -> dict:
     """One request from the confined process, answered with the supervisor's own authority module.
-    The confined side picks only the action from a fixed list and a detail line (cleaned, marked)."""
+    The confined side picks only the action from a fixed list and a detail line (cleaned, marked).
+    synth_ok: the supervisor already asked for this run's big-model pass (cli._allow_synth)."""
     from . import authority
     op = req.get("op")
     try:
@@ -366,6 +367,8 @@ def broker_answer(req: dict, approved: set[str], terminal: bool = True) -> dict:
         if op == "require_user":
             if action == "remote-endpoint":  # the supervisor already asked for every endpoint it relays
                 return {"ok": True} if for_ in approved else {"refused": "endpoint not relayed"}
+            if action == "big-model-pass" and synth_ok:  # asked once in the supervisor, before the launch
+                return {"ok": True}
             authority.require_user(action, "[asked by the confined analysis] " + _clean(req.get("detail")),
                                    None if terminal else authority.NoTerminal(), for_=for_)
             return {"ok": True}
@@ -376,7 +379,7 @@ def broker_answer(req: dict, approved: set[str], terminal: bool = True) -> dict:
     return {"refused": "unknown request"}
 
 
-def _broker_handler(approved: set[str], lock: threading.Lock, terminal: bool):
+def _broker_handler(approved: set[str], lock: threading.Lock, terminal: bool, synth_ok: bool = False):
     from socketserver import StreamRequestHandler
 
     class B(StreamRequestHandler):
@@ -389,7 +392,7 @@ def _broker_handler(approved: set[str], lock: threading.Lock, terminal: bool):
             except ValueError:
                 return
             with lock:  # one terminal prompt at a time
-                ans = broker_answer(req, approved, terminal)
+                ans = broker_answer(req, approved, terminal, synth_ok)
             self.wfile.write(json.dumps(ans).encode() + b"\n")
 
     return B
@@ -616,7 +619,7 @@ def _child_env(cfg: dict) -> dict[str, str]:
 def launch(args, argv: list[str]) -> int:
     """Run `maid ARGV` confined and wait for it. Returns its exit code; 4 if confinement failed."""
     from . import procs
-    from .cli import _allow_remote
+    from .cli import _allow_remote, _allow_synth
     try:
         tool, why = find_tool()
         if not tool:
@@ -626,6 +629,7 @@ def launch(args, argv: list[str]) -> int:
         for k in ("endpoint", "fallback_endpoint", "judge_endpoint", "synth_endpoint"):  # ask here, once
             if k != "endpoint" or getattr(args, "model", None) != "heuristic":
                 _allow_remote(k.replace("_", "-"), getattr(args, k, None))
+        synth_ok = args.cmd != "mcp" and _allow_synth(args)
         relays, rewrites, hosted, approved = _relays(args)
     except ConfineError as e:
         print(f"maid: cannot confine the analysis: {e}\n"
@@ -661,7 +665,7 @@ def launch(args, argv: list[str]) -> int:
                 servers.append(_serve_unix(sock, h))
                 cfg["relays"].append({"host": r["host"], "port": r["port"], "sock": f"/run/maid/io/m{i}.sock"})
         # maid mcp: the client's model may have read the sample, so only grants count, never a prompt
-        bh = _broker_handler(approved, lock, terminal=args.cmd != "mcp")
+        bh = _broker_handler(approved, lock, terminal=args.cmd != "mcp", synth_ok=synth_ok)
         if mac:
             srv, bport = _serve_tcp(bh)
             cfg["broker_port"] = bport
