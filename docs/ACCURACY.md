@@ -710,6 +710,49 @@ same local 9B with a good prompt, at equal token budgets (and a hosted-model arm
 `bench/rebuild/calib.py` checks the keep score's calibration on these unseen programs against labels
 from their debug builds (ECE, reliability table).
 
+## Iteration 9: conditions, and saying "unsure" (2026-12-22)
+
+No training, no new model calls: only what code can check, and what the report says.
+
+**What the kept false claims are.** About 35 distinct false claims survive the gate on the development
+banks (combo and self-play). About 14 give code a role or purpose it does not have, 12 get data flow
+wrong (which value reaches which call), 6 have a condition backwards, and the rest are units and
+odds. Claims with a condition were true 70% of the time (80 of 115) against about 86% for the rest.
+Claims of 15 words or fewer were true 97% of the time, claims over 25 words about 69%.
+
+**Changes.**
+
+1. `claimcheck3.py` reads conditional claims and computes the branch's direction. On the development
+   banks it refutes 4 false claims (2 of them kept until now) and no true one. High precision, low
+   recall: most conditions name something it does not read, and those stay unknown.
+2. Rule 8 asks more of two roles: "exfiltration" needs a call that sends data, "command injection" a
+   call that runs a command. The self-play banks where these came from were not replayed (their run
+   databases are gone); on the combo banks no true claim is newly struck.
+3. The report marks a claim **unsure** when the judge disputes it, gave no verdict, or it is longer than
+   25 words (`unsure.py`). Nothing is deleted. The word limit was chosen on the development banks.
+
+**Results.** "Stated" is what the report asserts without the mark.
+
+| claims | all after the checks | stated | unsure |
+|---|---|---|---|
+| development, 671 distinct (in-sample, mostly 4B) | 562/671 (84%) | 300/315 (95%) | 262/356 (74%) |
+| held-out four programs, 9B | | 40/48 (83%); judge alone 43/55 (78%) | |
+| held-out four programs, 4B | | 25/27 (93%); judge alone 27/34 (79%) | |
+| **ten diverse programs, stripped, 9B, blind** | **109/170 (64%, 52-75)** | **69/88 (78%, 66-88)** | **40/82 (49%, 38-59)** |
+
+The last row is the honest one. The rule was fixed before the claims were drawn (up to 18 per program,
+seed 20261222), and they were graded against source and disassembly without looking at the judge's
+verdict or the mark. Intervals resample programs. Stated claims are true more often than unsure ones by
+29 points (19-39). There, the judge alone gives 79/104 (76%): the length rule adds
+two points, inside the noise, against 3.3 on the development banks.
+
+**Limits.** One grader, the same model family that wrote this code; two claims could not be graded.
+About half the unsure claims are true, so the mark means "check this", not "wrong". A stated claim is
+still wrong about one time in five on a stripped program built with a runtime maid has not seen: many of
+the claims are about compiler runtime code (MinGW, Rust core), and the errors left are mostly purpose
+words and reversed or invented detail that no check here reads. These ten programs' claims have now
+been read, so a later change that is written from them needs new ones.
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader

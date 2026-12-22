@@ -1892,3 +1892,20 @@ KV cache cost nothing measurable and saved 0.45 GB at 32K tokens. `maid serve --
 slots that each keep --ctx (not llama-server's --kv-unified, whose shared pool can run out when every
 slot is long), and `--kv-type q8_0` halves the cache; the VRAM check counts both. The default stays
 one slot. More power (130 → 145 W) gave about +1% and is not a maid setting.
+
+## Say "unsure" in the report, delete nothing (2026-12-22)
+
+Heather asked for accuracy without more training of the 9B, and for maid to say when it is unsure.
+
+- **A label, not a filter.** About half the claims marked unsure are true (40 of 82 on ten unseen
+  programs), so deleting them would lose as much as it removes. This extends the choice made for the
+  judge ([ABLATION.md](ABLATION.md)).
+- **Two signals, one limit.** The judge's dispute and the claim's length each predict errors, and are
+  already stored. Clause counts, fact counts and a word limit from 18 to 30 were tried on the
+  development banks; the plain rule (judge, or more than 25 words) did as well as the finer ones.
+- **At report time.** `unsure.py` reads what the run stored, so old runs get the mark, `maid status`
+  grades do not change, and there is no setting.
+- **Conditions refute only one way.** A conditional claim is struck when the code does the thing on the
+  other side of the branch and never on the side claimed, under every reading of the wording.
+- **Not done:** the judge's own probability as a signal (needs logprobs from the server), and splitting
+  a long claim into single facts that are judged one by one.

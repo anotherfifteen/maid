@@ -108,3 +108,24 @@ def test_a_callee_role_is_grounded_in_the_callee_or_a_note(tmp_path):
 def test_prompt_lists_every_role():
     text = purpose.prompt_list()
     assert all(f"- {r.id}:" in text for r in purpose.ROLES)
+
+
+def test_a_connection_alone_is_not_exfiltration_nor_a_copy_a_command_injection(tmp_path):
+    store = EvidenceStore(connect(str(tmp_path / "q.db")), "sha")
+    ev = {}
+    for at, name in ((0x1400, "connect"), (0x1500, "send"), (0x1600, "strcpy"), (0x1700, "system")):
+        text = f"; function sub_{at:x} [{at:#x}, {at + 16:#x}) page 1/1\n{at:#x}: call 0x10c0  ; <{name}@plt>\n{at + 5:#x}: ret"
+        ev[name] = store.put("disasm.range", "test", {"n": name}, text, {}, at, at + 16), at
+    v = Validator(store, {"connect@plt", "send@plt", "strcpy@plt", "system@plt"})
+
+    def verdict(name, text):
+        rec, at = ev[name]
+        return v.check(_claim(f"sub_{at:x} {text}", [{"ev": rec, "addr": f"{at:#x}", "quote": f"{at:#x}: call 0x10c0"}],
+                              "hypothesis"))
+
+    r = verdict("connect", "exfiltrates the collected data.")
+    assert not r.ok and "exfiltration" in r.errors[0], r.errors
+    assert verdict("send", "exfiltrates the collected data.").ok
+    r = verdict("strcpy", "allows command injection through its argument.")
+    assert not r.ok and "command-injection" in r.errors[0], r.errors
+    assert verdict("system", "allows command injection through its argument.").ok
