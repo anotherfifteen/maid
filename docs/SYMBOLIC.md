@@ -41,6 +41,7 @@ Arithmetic, linear sums and the low bits of a sum are simplified exactly, so `le
 | returns | "returns -1 if rsi is zero", "returns the first argument" | the values the paths that condition allows return; the register a path returns |
 | swapped | "comparing each against the input string in rsi" | at the compare call, whether that register holds a value from the function's own arguments; refuted only when it does not and the other argument does |
 | same buffer | "copies HOME into the same stack buffer" | the copy's destination against the frame offsets earlier calls on the path filled |
+| cond | "returns 1 if edi is greater than 5", "exits only when sub_1290 returns non-zero" | the condition as a predicate, evaluated with what each path does; refuted only when the consequence never happens where the condition holds and does happen where it fails (or, for "exits", nothing the function calls exits). Branchless code (`setcc`, `sbb`) is often left unknown |
 | range, cases | "the index is within [0, 6)", "a switch with 12 cases" | the size of the function's one jump table, when an argument indexes it from 0 (the table's size or one more for the default holds as a count) |
 
 The threshold shape and claimcheck2's loop-bound shape were removed (2026-12-16): neither decided

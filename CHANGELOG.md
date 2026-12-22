@@ -29,6 +29,16 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- The reports say when maid is **unsure** of a claim, and why: the entailment judge disputes it or gave
+  no verdict, or it packs more than 25 words into one statement. Nothing is deleted; unsure claims come
+  last in the summary, and the head of the report counts them. On 170 of the 9B's claims about ten
+  stripped programs it was not tuned on, graded without sight of the mark, 78% of the stated claims
+  were true and 49% of the unsure ones (docs/ACCURACY.md, iteration 9).
+- Conditional claims are checked by computation (claimcheck3.py): a claim with the branch backwards
+  ("returns 1 if they differ") is struck.
+- Rule 8: "exfiltration" needs a call that sends data, not only a connection; "command injection" needs
+  a call that runs a command.
+
 - Incremental re-checking (`maid recheck`, src/maid/recheck.py). Review stores each claim's code
   verdict (validator, computed checks) under a key of the claim, the content hashes of the evidence
   it cites, the binary, the task and a hash of the checking code's source. `maid recheck` re-checks a

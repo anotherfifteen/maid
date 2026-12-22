@@ -215,6 +215,10 @@ maid evidence --db out/maid.db ev:1a2b3c4d5e6f
 maid report --db out/maid.db --out out      # rewrite report.md, report.json and story.md
 ```
 
+A claim marked **unsure** in the reports is one to check against the code first: the judge disputed it or
+gave no verdict, or it says many things at once. The reason follows the mark
+([ACCURACY.md](ACCURACY.md), iteration 9).
+
 ## maid recheck
 
 Re-checks a finished run's claims with this maid's validator and computed checks, without the

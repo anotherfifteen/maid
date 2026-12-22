@@ -18,7 +18,9 @@ shapes and asks symex.py about each:
 - shift:     the shift amount of the instruction the claim describes;
 - returns:   a value or argument a function is said to return ("returns -1 if ...", "returns rdi
              unchanged"), refuted only when every path's return value is known and none can be it,
-             or when no path writes rax at all (the function returns nothing).
+             or when no path writes rax at all (the function returns nothing);
+- cond:      whether what a claim says happens "if", "when" or "unless" something holds does happen
+             there, or only on the other side of the branch (claimcheck3.py).
 
 Each statement found gets a verdict: "held" (the code agrees on every sampled input), "refuted"
 (a counterexample or a contradicting constant, quoted with its instruction addresses), or
@@ -39,6 +41,7 @@ from dataclasses import dataclass, field
 from . import symex as sx
 from .inventory import function_at, function_starting
 from .claimcheck2 import ArithShapes, FlowShapes, LoopShapes, MoreShapes, StoreShapes, possible
+from .claimcheck3 import CondShapes
 from .symex import C, S, X
 
 VERSION = "claimcheck-1"
@@ -84,6 +87,7 @@ class Fact:
     addrs: list[int] = field(default_factory=list)
     span: tuple[int, int] = (0, 0)
     source: str = "symbolic"  # or "trace": a run of the program (tracecheck.py)
+    neg_ok: bool = False  # the shape reads "not" and "unless" itself (claimcheck3.py)
 
     def line(self) -> str:
         at = ", ".join(f"{a:#x}" for a in self.addrs[:6])
@@ -134,7 +138,7 @@ def num(s: str) -> int:
     return int(s, 16) if s.lower().startswith("0x") else int(s)
 
 
-class Checker(MoreShapes, LoopShapes, ArithShapes, FlowShapes, StoreShapes):
+class Checker(MoreShapes, LoopShapes, ArithShapes, FlowShapes, StoreShapes, CondShapes):
     """Checks for one binary; function paths are computed once and reused."""
 
     def __init__(self, binary):
@@ -212,7 +216,7 @@ class Checker(MoreShapes, LoopShapes, ArithShapes, FlowShapes, StoreShapes):
                    self._index_range, self._case_count, self._callarg, self._void,
                    self._string, self._cmpstr, self._call_count, self._length,
                    self._alloc_verb, self._arith,
-                   self._flow, self._result_of, self._store):
+                   self._flow, self._result_of, self._store, self._cond):
             try:
                 facts += fn(text, task)
             except RecursionError:
@@ -221,7 +225,7 @@ class Checker(MoreShapes, LoopShapes, ArithShapes, FlowShapes, StoreShapes):
             return Check("unknown", [])
         for f in facts:  # the shapes read statements, not their negations: "never sleeps for 600 seconds"
             # was proved by the sleep(600) it denies, and "does not exit with status 3" refuted by exit(2)
-            if f.result != "unknown" and _negated(text, f.span):
+            if f.result != "unknown" and not f.neg_ok and _negated(text, f.span):
                 f.found = f"the claim negates this statement, which is not a shape this checks ({f.result} as a " \
                           f"plain statement: {f.found})"
                 f.result = "unknown"

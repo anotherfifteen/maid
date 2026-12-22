@@ -43,6 +43,8 @@ _PRINT = (r"\b(?:printf|puts|putchar|fprintf|fputs|fputc|fwrite|write|WriteFile|
           r"syslog|vprintf|vfprintf|dprintf|__printf_chk|__fprintf_chk|__vfprintf_chk|perror|MessageBox\w*|wprintf)\b")
 _NET = (r"\b(?:socket|connect|bind|listen|accept|send|sendto|recv|recvfrom|WSA\w+|Internet\w+|Http\w+|WinHttp\w+|"
         r"URLDownload\w+|getaddrinfo|gethostbyname|curl_\w+|https?)\b")
+_SEND = (r"\b(?:send|sendto|sendmsg|sendfile|SSL_write|WSASend\w*|HttpSendRequest\w*|WinHttpSendRequest|WinHttpWriteData|"
+         r"InternetWriteFile|FtpPutFile\w*|curl_easy_perform)\b")
 _EXEC = (r"\b(?:system|popen|exec[lv]\w*|execve|posix_spawn\w*|fork|vfork|CreateProcess\w*|WinExec|"
          r"ShellExecute\w*)\b")
 _FILE = (r"\b(?:fopen\w*|open|openat|creat|read|pread\w*|fread|fgets|getline|fwrite|fputs|CreateFile\w*|ReadFile|"
@@ -109,7 +111,8 @@ ROLES: tuple[Role, ...] = (
                         r"(?:a |the )?(?:remote )?(?:server|network|socket|host|C2)|http request)\b"),
          _rx(_NET), "a cited call to a network function (socket, connect, send, InternetOpen)"),
     Role("exfiltration", _rx(r"\b(?:exfiltrat\w*|leaks?|leaking|steals?|stealing|harvest\w*)\b"),
-         _rx(_NET + "|" + _CRED), "a cited network call (or credential-store access) that carries the data out"),
+         _rx(_SEND + "|" + _CRED), "a cited call that sends data (send, sendto, HttpSendRequest) or credential-store "
+                                   "access: a connection alone carries nothing out"),
     Role("cipher", _rx(r"\b(?:encrypt\w*|decrypt\w*|cipher\w*|obfuscat\w*|deobfuscat\w*|scrambl\w*|unscrambl\w*)\b"),
          _rx(_CIPHER_OP), "a cipher signature, a crypto API call, or a cited xor of two different operands, "
                           "rotate or S-box line inside a loop", loop=True),
@@ -134,6 +137,9 @@ ROLES: tuple[Role, ...] = (
                          r"process(?:es)?|payload|binary)|runs? (?:a |the |shell |external )*(?:commands?|programs?|"
                          r"process(?:es)?|payload)|launch\w*|spawns?|payload executor)\b"),
          _rx(_EXEC), "a cited call that runs a program (system, popen, execve, CreateProcess)"),
+    # a copy without a bound overflows a buffer; only a call that runs a command can have one injected
+    Role("command-injection", _rx(r"\b(?:command|shell|os command) injection\b(?!\s+or\b)"),
+         _rx(_EXEC), "a cited call that runs a command (system, popen, exec)"),
     Role("anti-debug", _rx(r"\b(?:anti-?debug\w*|debugger (?:check|detection)|detects? (?:a |the |an attached )?debugger|"
                            r"(?:being|is being) debugged)\b"),
          _rx(_DEBUG), "a cited debugger check (ptrace, IsDebuggerPresent, PEB BeingDebugged, rdtsc)"),
@@ -142,7 +148,7 @@ ROLES: tuple[Role, ...] = (
          _rx(_VM), "a cited cpuid, timing, sleep or VM-artifact line"),
     Role("anti-analysis", _rx(r"\b(?:anti-?analysis|evasion|evades?|hostile environment)\b"),
          _rx(_VM + "|" + _DEBUG), "a cited debugger, cpuid, timing or VM-artifact check"),
-    Role("timing", _rx(r"\b(?:timeouts?|timing (?:check|loop|attack)|time check|delays? (?:execution|for|by)|sleeps?|waits? for \d)\b"),
+    Role("timing", _rx(r"\b(?:timeouts?|timing (?:check|loop|attack|anomal\w*)|time check|delays? (?:execution|for|by)|sleeps?|waits? for \d)\b"),
          _rx(_TIME), "a cited clock, rdtsc or sleep call"),
     Role("file", _rx(r"\b(?:reads? (?:a |the |from (?:a |the )?)?(?:file|config(?:uration)? file)|writes? (?:a |the |to (?:a |the )?)?file|"
                      r"opens? (?:a |the )?file|file (?:access|i/o|io|handling|operations?)|drops? (?:a |the )?file|"
