@@ -44,8 +44,9 @@ __attribute__((noinline)) int formats(int x) {
     else printf("got %d %s", x, "treasure");
     return x + 6;
 }
+__attribute__((noinline)) long wide(int x) { return x == 5 ? 0x100000001L : 2; }
 
 int main(int argc, char **argv) {
     guard(argc);
-    return big(argc) + same(argv[0]) + plain(argc) + looks(argv[0], argc) + helper(argc) + fails(argc) + hidden(argc) + formats(argc);
+    return big(argc) + same(argv[0]) + plain(argc) + looks(argv[0], argc) + helper(argc) + fails(argc) + hidden(argc) + formats(argc) + (int)wide(argc);
 }

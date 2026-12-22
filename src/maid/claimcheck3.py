@@ -197,7 +197,9 @@ class CondShapes:
                 return None
             y = S(reg + "0")
             tested = {(a, sg) for a, _, sg in self._branch_atoms(f) if a in (y, sx.trunc(y, 32), sx.trunc(y, 8))}
-            if not tested:
+            # a named register keeps its width: a test of edi says nothing certain about rdi. argc is an int
+            w = (64 if re.fullmatch(r"r[a-ds][xip]|r[89]", m.group(1), re.I) else 32) if m else None
+            if not tested or w and any((a.w == 64) != (w == 64) for a, _ in tested):
                 return None
             ps = []
             for a, sg in tested:
@@ -324,9 +326,12 @@ class CondShapes:
             if p.end != "ret" or p.ret is None or p.ret.opaque or p.ret.has(S("rax0")):
                 return None
             r = sx.ev(p.ret, e)
-            if isinstance(v, int):
-                return (r & 0xffffffff) == (v & 0xffffffff)
-            lo, d = (r & 0xff) != 0, (r & 0xffffffff) != 0
+            lo, d, hi = (r & 0xff) != 0, (r & 0xffffffff) != 0, r >> 32
+            if isinstance(v, int):  # as an int or as 64 bits; where the two disagree the width is unknown
+                same = (r & 0xffffffff) == (v & 0xffffffff)
+                return None if same and r not in (v & 0xffffffff, v & sx.mask(64)) else same
+            if not d and hi:
+                return None
             if v in ("zero", "null"):
                 return not d
             return None if lo != d else d == (v == "true")

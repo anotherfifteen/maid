@@ -32,7 +32,7 @@ def build(request, tmp_path_factory):
 
 def _check(build, fn, text):
     ck, syms, _ = build
-    names = {k: f"sub_{syms[k]:x}" for k in ("big", "same", "ready", "guard", "plain", "looks", "helper", "fails", "hidden", "formats")}
+    names = {k: f"sub_{syms[k]:x}" for k in ("big", "same", "ready", "guard", "plain", "looks", "helper", "fails", "hidden", "formats", "wide")}
     text = text.format(**names)
     return ck.check({"claim": text, "kind": "behavior"}, {"kind": "func", "lo": syms[fn]}), text
 
@@ -127,6 +127,11 @@ def test_only_a_percent_s_argument_is_printed(build):
     if build[2] == "-O1":
         assert "held" in _facts(build, "formats", '{formats} prints "treasure" if edi is not equal to 5.')
         assert "refuted" in _facts(build, "formats", '{formats} prints "treasure" if edi is equal to 5.')
+
+
+def test_widths_that_disagree_are_unknown(build):
+    assert not _facts(build, "wide", "{wide} returns 1 if edi is equal to 5.")
+    assert not _facts(build, "big", "{big} returns 1 if rdi is greater than 1000.")
 
 
 def test_a_string_passed_to_a_compare_is_not_printed(build):
