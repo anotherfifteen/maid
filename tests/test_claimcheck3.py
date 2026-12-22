@@ -32,7 +32,7 @@ def build(request, tmp_path_factory):
 
 def _check(build, fn, text):
     ck, syms, _ = build
-    names = {k: f"sub_{syms[k]:x}" for k in ("big", "same", "ready", "guard", "plain", "looks", "helper", "fails", "hidden")}
+    names = {k: f"sub_{syms[k]:x}" for k in ("big", "same", "ready", "guard", "plain", "looks", "helper", "fails", "hidden", "formats")}
     text = text.format(**names)
     return ck.check({"claim": text, "kind": "behavior"}, {"kind": "func", "lo": syms[fn]}), text
 
@@ -119,6 +119,14 @@ def test_a_second_consequence_is_not_a_second_condition(build):
 
 def test_what_a_helper_prints_is_unknown(build):
     assert "refuted" not in _facts(build, "hidden", '{hidden} prints "five" if edi is equal to 5.')
+
+
+def test_only_a_percent_s_argument_is_printed(build):
+    assert not _facts(build, "formats", '{formats} prints "secret" if edi is equal to 5.')
+    assert "refuted" not in _facts(build, "formats", '{formats} prints "treasure" if edi is not equal to 5.')
+    if build[2] == "-O1":
+        assert "held" in _facts(build, "formats", '{formats} prints "treasure" if edi is not equal to 5.')
+        assert "refuted" in _facts(build, "formats", '{formats} prints "treasure" if edi is equal to 5.')
 
 
 def test_a_string_passed_to_a_compare_is_not_printed(build):

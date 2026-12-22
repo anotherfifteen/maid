@@ -53,10 +53,11 @@ EXITS = {"exit", "_exit", "_Exit", "quick_exit", "abort", "ExitProcess", "__stac
          "__assert_fail", "TerminateProcess", "err", "errx", "verr", "verrx"}
 STATUS = {"exit", "_exit", "_Exit", "quick_exit", "ExitProcess", "err", "errx", "verr", "verrx"}  # status first
 MAY_EXIT = EXITS | {"error", "longjmp", "siglongjmp", "__cxa_throw", "pthread_exit", "ExitThread", "raise", "kill", "__cxa_rethrow"}
-PRINTS = {  # output calls -> the arguments whose text they write
-    "puts": (0,), "fputs": (0,), "perror": (0,), "fwrite": (0,), "write": (1,), "printf": range(0, 6), "wprintf": range(0, 6),
-    "fprintf": range(1, 6), "dprintf": range(1, 6), "__printf_chk": range(1, 6), "__fprintf_chk": range(2, 6),
-    "syslog": range(1, 6), "MessageBoxA": (1, 2), "MessageBoxW": (1, 2), "OutputDebugStringA": (0,)}
+PRINTS = {  # output calls -> the arguments written as they are
+    "puts": (0,), "fputs": (0,), "perror": (0,), "fwrite": (0,), "write": (1,), "MessageBoxA": (1, 2), "OutputDebugStringA": (0,),
+    "wprintf": (), "MessageBoxW": ()}  # wide text is not read
+FORMATS = {"printf": 0, "fprintf": 1, "dprintf": 1, "__printf_chk": 1, "__fprintf_chk": 2, "syslog": 1}  # -> the format
+_DIRECTIVE = re.compile(r"%(?:%|[-+ #0']*\d*(\.\d+)?(?:hh|h|ll|l|j|z|t|L|q)?([diouxXcspnfFeEgGaAm]))")
 _IF = re.compile(r"\b(only\s+if|only\s+when|if|when|unless)\b\s+(so\b|not\b(?=\s*,)|)", re.IGNORECASE)
 _BREAK = re.compile(r"[;.](?=\s|$)|,\s+(?:and\s+)?(?=if\b|when\b)|:\s")
 # the condition goes on after the part that was read ("or zero", "and esi is 3", ", 7 or 9"); a second
@@ -299,19 +300,13 @@ class CondShapes:
                 return None
 
             def hit(p):
-                from .claimcheck2 import _cstr
                 got = None if self._prints_inside(p.calls) else False
                 for c in p.calls:
-                    out = PRINTS.get((c.name or "").split("@")[0], ())
-                    for i, a in enumerate(c.args[:6]):
-                        if i in out and (a.const is None or "%s" in (_cstr(self.b, a.const)[0] or "%s")):
-                            got = None  # text this path does not show
-                        if a.const is not None and self.is_addr(a.const):
-                            t = _cstr(self.b, a.const)[0]
-                            if isinstance(t, str) and " ".join(t.split()).startswith(want):
-                                if i in out:
-                                    return True
-                                got = None  # strcmp, fopen, a local function: it may or may not print it
+                    texts = self._printed(c)
+                    if any(t is not None and " ".join(t.split()).startswith(want) for t in texts):
+                        return True
+                    if None in texts or any(want in " ".join((self._text(a) or "").split()) for a in c.args[:6]):
+                        got = None  # text not shown here, or handed to a call (strcmp, "%p") that may not print it
                 return got
 
         def f(p, e):
@@ -423,6 +418,41 @@ class CondShapes:
                 return True
         return False
 
+    def _text(self, a: X) -> str | None:
+        from .claimcheck2 import _cstr
+        t = _cstr(self.b, a.const)[0] if a.const is not None and self.is_addr(a.const) else None
+        return t if isinstance(t, str) else None
+
+    def _printed(self, c) -> list[str | None]:
+        """The texts an output call writes, None for one that cannot be read; [] for any other call. A
+        formatted call's argument counts only under a plain %s: "%p" prints an address."""
+        nm, args = (c.name or "").split("@")[0], c.args[:6]
+        if nm in PRINTS:
+            out = [self._text(args[i]) if i < len(args) else None for i in PRINTS[nm]] or [None]
+            n = {"write": lambda: args[2].const, "fwrite": lambda: None if None in (args[1].const, args[2].const)
+                 else args[1].const * args[2].const}.get(nm)
+            if n is not None:
+                size = n() if len(args) > 2 else None
+                out = [t[:size] if t is not None and size is not None else None for t in out]
+            return out
+        if nm not in FORMATS:
+            return []
+        at = FORMATS[nm]
+        fmt = self._text(args[at]) if at < len(args) else None
+        if fmt is None:
+            return [None]
+        out, bare = [fmt], _DIRECTIVE.sub("", fmt)
+        if "%" in bare:
+            return [fmt, None]  # "%*d", "%2$s": which argument goes where is not read
+        i = at
+        for m in _DIRECTIVE.finditer(fmt):
+            if m.group(2) is None:
+                continue
+            i += 1
+            if m.group(2) == "s":
+                out.append(self._text(args[i]) if i < len(args) and not m.group(1) else None)
+        return out
+
     def _prints_inside(self, calls, depth: int = 3) -> bool:
         """Whether a call into code of this binary, or one of unknown target, may print: what a helper
         prints is not among its caller's arguments."""
@@ -430,7 +460,7 @@ class CondShapes:
             nm, t = (c.name or "").split("@")[0], c.target
             sec = self.b.section_for(t) if t is not None and t not in self.ex._plt else None
             if sec is None or not sec.exec:
-                if t is None and not nm or depth < 3 and (nm in PRINTS or nm in MAY_EXIT):
+                if t is None and not nm or depth < 3 and (nm in PRINTS or nm in FORMATS or nm in MAY_EXIT):
                     return True
                 continue  # an import; the caller reads the arguments of its own prints
             f = self.func(t)

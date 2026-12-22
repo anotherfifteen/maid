@@ -39,8 +39,13 @@ __attribute__((noinline)) int hidden(int x) {
     else puts("five");
     return x + 4;
 }
+__attribute__((noinline)) int formats(int x) {
+    if (x == 5) printf("at %p", (void *)"secret");
+    else printf("got %d %s", x, "treasure");
+    return x + 6;
+}
 
 int main(int argc, char **argv) {
     guard(argc);
-    return big(argc) + same(argv[0]) + plain(argc) + looks(argv[0], argc) + helper(argc) + fails(argc) + hidden(argc);
+    return big(argc) + same(argv[0]) + plain(argc) + looks(argv[0], argc) + helper(argc) + fails(argc) + hidden(argc) + formats(argc);
 }

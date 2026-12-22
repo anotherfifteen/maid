@@ -723,7 +723,7 @@ Claims of 15 words or fewer were true 97% of the time, claims over 25 words abou
 **Changes.**
 
 1. `claimcheck3.py` reads conditional claims and computes the branch's direction. On the development
-   banks it refutes 4 false claims (2 of them kept until now) and no true one. High precision, low
+   banks it refutes 3 false claims and no true one. High precision, low
    recall: most conditions name something it does not read, and those stay unknown.
 2. Rule 8 asks more of two roles: "exfiltration" needs a call that sends data, "command injection" a
    call that runs a command. The self-play banks where these came from were not replayed (their run
