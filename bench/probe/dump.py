@@ -47,6 +47,7 @@ from maid.verify import judge_claims  # noqa: E402
 
 class Recorder(OpenAICompatModel):
     """A judge that sends nothing: it keeps the request review would send and answers 'no verdict'."""
+    judge_style = "cited"  # the request recorded is the first judge\'s (a reason and a verdict per claim)
 
     def __init__(self):
         super().__init__("http://127.0.0.1:9/v1")

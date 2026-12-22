@@ -21,6 +21,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+from . import codejudge
 from .evidence import EvidenceStore
 from .tools import VERSION
 from .validator import HEX_RE, INTERPRETIVE, Validator, norm
@@ -87,7 +88,13 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
                 ask.append(c)
         proven = [e for b in latest(thread, "evidence", attempt) for e in b["ev"]
                   if (rec := store.get(e)) and rec["tool"] == "rules.proven"]
-        verdicts, reasons_by = judge_claims(store, judge, ask, proven)
+        scores: list = []
+        verdicts, reasons_by = judge_claims(store, judge, ask, proven, task=task, scores=scores)
+        if scores:  # how sure the judge is stays with the claim: the report states or doubts it by this
+            sure = {id(c): s for c, s in zip(ask, scores) if s is not None}
+            swap = {id(c): dict(c, sure=sure[id(c)]) for c in ask if id(c) in sure}
+            ask = [swap.get(id(c), c) for c in ask]
+            checked = [swap.get(id(c), c) for c in checked]
         struck_by_judge = {id(c): dict(c, judge_reason=r, judge_line=ln) if (r or ln) else c
                            for c, v, (r, ln) in zip(ask, verdicts, reasons_by) if v is False}
         gone = set(struck_by_judge)
@@ -193,7 +200,8 @@ def symbolic(task: dict, claims: list[dict], by_rules: set[str], store: Evidence
 
 
 def judge_claims(store: EvidenceStore, judge: Any, ask: list[dict],
-                 context: list[str] | None = None, tally: list | None = None) -> tuple[list, list[tuple[str, str]]]:
+                 context: list[str] | None = None, tally: list | None = None, task: dict | None = None,
+                 scores: list | None = None) -> tuple[list, list[tuple[str, str]]]:
     """The judge's verdict on each claim (True, False, or None for no answer) and its (reason, line).
     Review and `maid accuracy replay` both judge through here, so a replay measures what a run does.
 
@@ -205,9 +213,23 @@ def judge_claims(store: EvidenceStore, judge: Any, ask: list[dict],
     single 4B verdict disputed 28 of 72 true claims.
     tally: a list to fill with [votes that support, votes that answered] per claim, in the order of
     `ask` (a graded score for measuring a judge: `maid accuracy replay` stores it). The verdicts are
-    the same with or without it."""
+    the same with or without it.
+    task, scores: a judge that can say how sure it is reads the task's whole code instead (codejudge.py);
+    scores is then filled with its score per claim, and stays empty for any other judge."""
     if not ask:
         return [], []
+    if codejudge.usable(judge):
+        try:
+            out = codejudge.judge(store, judge, ask, task, list(dict.fromkeys(context or [])))
+        except codejudge.NoProbabilities as e:
+            if e.always:
+                judge.judge_style = "cited"  # do not ask this server again in this run
+        else:
+            if tally is not None:
+                tally[:] = [[s, 1] if s is not None else [0, 0] for _, _, s in out]
+            if scores is not None:
+                scores[:] = [s for _, _, s in out]
+            return [v for v, _, _ in out], [(why, "") for _, why, _ in out]
     texts = cited_lines(store, ask)  # the cited lines in context, never a prefix that cuts them off (M2.5)
     cited = {ci.get("ev") for c in ask for ci in c.get("cites", [])}
     extra = [ev for ev in dict.fromkeys(context or []) if ev not in cited and store.get(ev)]
@@ -359,7 +381,7 @@ def _window(lines: list[str], hits: set[int], around: int) -> list[str]:
     return body
 
 
-MARKS = ("check", "judge", "judge_reason")
+MARKS = ("check", "judge", "judge_reason", "sure")
 
 
 def marks(claims: list[dict]) -> dict[str, dict]:

@@ -29,6 +29,10 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- The judge reads the whole function and is scored by how sure it is (`codejudge.py`, `--judge-style`).
+  On ten unseen programs the claims a report states went from 69/88 true to 82/93, with the same
+  untrained 9B (docs/ACCURACY.md, iteration 10).
+
 - The reports say when maid is **unsure** of a claim, and why: the entailment judge disputes it or gave
   no verdict, or it packs more than 25 words into one statement. Nothing is deleted; unsure claims come
   last in the summary, and the head of the report counts them. On 170 of the 9B's claims about ten

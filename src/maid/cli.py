@@ -107,6 +107,11 @@ def _votes(model, args):
         if abstain in ("on", "off"):  # the judging model answers, so the setting sits on it and on each
             for m in (model, *getattr(model, "models", ())):  # model a fallback wrapper holds
                 m.judge_abstain = abstain == "on"
+        style = getattr(args, "judge_style", None)
+        if style in ("code", "cited"):
+            for m in (model, *getattr(model, "models", ())):
+                if style == "cited" or getattr(m, "judge_style", "code") == "code":  # a hosted model stays "cited"
+                    m.judge_style = style
         lim = _limits(args)
         if not lim.default:  # the size limits that live on the model: the judge's evidence, the reply's room
             for m in (model, *getattr(model, "models", ())):
@@ -230,7 +235,7 @@ def _workers(spec: str | None) -> dict[str, int]:
 # model options a worker process takes over from `maid run --procs`; the big-model pass is not one
 # of them (it is the rollup's, run in this process, and needs the user's confirmation once)
 _PROC_OPTS = ("model", "provider", "endpoint", "model_name", "model_seed", "judge", "symbolic", "judge_votes",
-              "judge_abstain",
+              "judge_abstain", "judge_style",
               "author_votes", "judge_endpoint",
               "judge_model_name",
               "fallback_endpoint", "fallback_model_name", "model_wait", "lease")
@@ -1565,6 +1570,11 @@ def main(argv: list[str] | None = None) -> int:
                              "run; name a judge with --judge-endpoint, --judge-model-name or --judge-provider, "
                              "or turn the judge off. A model shares its blind spots with itself whatever its "
                              "size. $MAID_JUDGE_SELF")
+        sp.add_argument("--judge-style", choices=["code", "cited"],
+                        default="cited" if os.environ.get("MAID_JUDGE_STYLE", "").strip().lower() == "cited" else "code",
+                        help="code (default): the judge reads the whole function and maid uses how sure it is, when "
+                             "the server returns token probabilities. cited: it reads the cited lines and writes a "
+                             "reason and a verdict, as before (docs/ACCURACY.md, iteration 10; $MAID_JUDGE_STYLE)")
         sp.add_argument("--judge-abstain", choices=["on", "off"],
                         default={"1": "on", "true": "on", "yes": "on", "on": "on"}.get(
                             os.environ.get("MAID_JUDGE_ABSTAIN", "").strip().lower(), "off"),

@@ -152,6 +152,7 @@ def replay(rows: list[dict], con: sqlite3.Connection, judge: Any = None, known_n
     and a proved one is kept without asking the judge.
     Every row that reaches the judge step gets "signals" (calibrate.signals: what the gate learned) and,
     with gate (calibrate.KeepGate), "score" and the calibrated keep decision in "replay_kept"."""
+    from . import codejudge
     from .verify import judge_claims
 
     store = EvidenceStore(con, get_meta(con, "sha256") or "")
@@ -194,7 +195,8 @@ def replay(rows: list[dict], con: sqlite3.Connection, judge: Any = None, known_n
         ask.setdefault(r["task"], []).append((r, v.claim))
     for task, group in sorted(ask.items()):
         tally: list = []
-        verdicts, reasons = judge_claims(store, judge, [c for _, c in group], proven_ids(con, store.sha, task), tally)
+        verdicts, reasons = judge_claims(store, judge, [c for _, c in group], proven_ids(con, store.sha, task), tally,
+                                         task=codejudge.task_of(store, task))
         for (r, _), v, (why, line), t in zip(group, verdicts, reasons, tally or [None] * len(group)):
             if t is not None and t[1]:  # the share of the judge's answers that support it: a graded score
                 r["replay_judge_support"] = round(t[0] / t[1], 4)
