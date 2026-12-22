@@ -77,7 +77,8 @@ def collect(con: sqlite3.Connection) -> dict:
                       if c["claim"] in mk else c for c in claims]
             claims, disputed = feedback.annotate(con, {**t, "name": t["payload"].get("name")}, claims, disputed,
                                                   verdicts, sha)
-            claims = [dict(c, unsure=why) if (why := unsure.reason(c)) else c for c in claims]
+            claims = [dict(c, unsure=why) if (why := unsure.reason(c)) else dict(c, is_sure=True) if unsure.is_sure(c)
+                      else c for c in claims]
         out.append({"id": t["id"], "kind": t["kind"], "key": t["key"], "state": t["state"],
                     "name": t["payload"].get("name"), "lo": t["lo"], "hi": t["hi"], "attempts": t["attempts"],
                     "rework": t["rework"], "claims": claims, "disputed": disputed,
@@ -187,7 +188,8 @@ def _summary(data: dict) -> list[str]:
     model = [(t, c) for t in data["tasks"] if t["kind"] in ("func", "chunk", "module", "special", "rollup", "triage")
              for c in t["claims"] if c.get("by", "model") == "model" and c.get("kind") in grades.INTERPRETIVE
              and c.get("judge") != "unjudged" and not MECHANICAL.search(c["claim"])]  # wiring: in its function
-    model.sort(key=lambda tc: ("unsure" in tc[1], tc[0]["kind"] != "rollup", tc[1].get("confidence") != "high", tc[0]["lo"] or 0))
+    model.sort(key=lambda tc: ("unsure" in tc[1], tc[0]["kind"] != "rollup", not tc[1].get("is_sure"),
+                               tc[1].get("confidence") != "high", tc[0]["lo"] or 0))
     k = (data.get("knowledge") or {}).get("functions") or {}
     out = ["## Summary", ""]
     out += ["What it can do, by the functions it imports:", ""] + (
@@ -209,7 +211,7 @@ def _summary(data: dict) -> list[str]:
     if model:
         out += ["The model's readings (interpretations that passed review; see each function below):", ""]
         out += [f"- {_md(c['claim'])} _({c['kind']}, {c.get('confidence', 'medium')}"
-                f"{', **unsure**' if c.get('unsure') else ''})_{first_cite(c)}" for _, c in model[:SUMMARY_CLAIMS]]
+                f"{', **unsure**' if c.get('unsure') else ', **sure**' if c.get('is_sure') else ''})_{first_cite(c)}" for _, c in model[:SUMMARY_CLAIMS]]
         out += ([f"- and {len(model) - SUMMARY_CLAIMS} more in report-model.md"] if len(model) > SUMMARY_CLAIMS
                 else []) + [""]
     else:
@@ -238,7 +240,7 @@ def model_only(data: dict) -> str:
         lines += ["", f"## {t['kind']} {_md(t['name'] or t['key'])}{rng} · {t.get('grade', t['state'])}"]
         for c in mine:
             n += 1
-            mark = f", **unsure**: {_md(c['unsure'])}" if c.get("unsure") else ""
+            mark = f", **unsure**: {_md(c['unsure'])}" if c.get("unsure") else ", **sure**" if c.get("is_sure") else ""
             lines.append(f"- **{_md(c['claim'])}** _({c['kind']}, {c.get('confidence', 'medium')}{mark})_")
             lines += [f"  - {_cite(ci)}" for ci in c["cites"]]
         for c in gone:
@@ -301,6 +303,10 @@ def _model_lines(data: dict) -> list[str]:
     if n:
         out.append(f"- **unsure of {n} of the model's {len(mine)} claims**: they are marked **unsure** below, with "
                    "the reason. Check those against the code before relying on them")
+    n = sum(1 for c in mine if c.get("is_sure"))
+    if n:
+        out.append(f"- **sure of {n} of the model's {len(mine)} claims**: they are marked **sure**. That is a high score "
+                   "from the model's second look at the whole code, not a proof")
     n = unjudged(data)
     if n:
         out.append(f"- **{n} claim{'s' if n != 1 else ''} unjudged**: the entailment check gave no verdict; "
@@ -507,7 +513,8 @@ def markdown(data: dict) -> str:
                        ", verified by symbolic execution") if chk.get("result") == "proved" else "")
             ok = ", confirmed by the analyst" if c.get("analyst") == "right" else ""
             nj = (f", **unsure**, unjudged: the entailment check gave no verdict ({_md(c.get('judge_reason') or '')})"
-                  if c.get("judge") == "unjudged" else f", **unsure**: {_md(c['unsure'])}" if c.get("unsure") else "")
+                  if c.get("judge") == "unjudged" else f", **unsure**: {_md(c['unsure'])}" if c.get("unsure")
+                  else ", **sure**" if c.get("is_sure") else "")
             lines.append(f"- **{_md(c['claim'])}** _({c['kind']}, {c.get('confidence', 'medium')}, "
                          f"by {c.get('by', 'model')}{proved}{ok}{nj})_" + (f" `{c['id']}`" if c.get("id") else ""))
             for ci in c["cites"]:

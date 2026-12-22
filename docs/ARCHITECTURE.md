@@ -224,7 +224,8 @@ for the reader rather than a filter.
 The reports mark a claim **unsure**, with the reason, when the judge disputes it, when the judge gave
 no verdict, or, where only the first judge read it, when it packs more than 25 words into one statement (`unsure.py`). A claim code proved
 or the analyst confirmed is never unsure. The mark is worked out when the report is written, deletes
-nothing and costs no model call ([ACCURACY.md](ACCURACY.md), iteration 9).
+nothing and costs no model call ([ACCURACY.md](ACCURACY.md), iteration 9). A kept claim the whole-code judge
+scored 0.85 or more is marked **sure** the same way (iteration 11).
 
 Approved claims become `note.write` evidence. Modules and the rollup cite them.
 
@@ -585,7 +586,7 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | tracecheck.py | checks claims against a trace (`by: "trace"`), and combines its verdict with the symbolic checks' |
 | claimcheck2.py | more claim shapes for claimcheck.py: call arguments, values claimed for functions that return none, strings at addresses, the strings a compare call gets, call counts, length arguments, alloc/free verbs, one-operation arithmetic, registers and values reaching a call, results of callees, stores through pointers across one call level |
 | claimcheck3.py | conditional claims ("returns 1 if ..., 0 otherwise", "exits when sub_x returns non-zero"): the branch's direction, computed |
-| unsure.py | which of the model's claims the reports state and which they mark unsure, and why |
+| unsure.py | which of the model's claims the reports state and which they mark unsure, and why; which they mark sure |
 | calibrate.py | the combined claim score and its keep threshold (claims or functions mode): a measurement tool for `maid accuracy`, not used in runs |
 | accuracy.py | truth rate of kept claims: graded claim banks, replay of the gate ([ACCURACY.md](ACCURACY.md)) |
 | accstats.py | how sure the accuracy numbers are: intervals that resample functions, paired and unpaired comparisons, AUROC of a per-claim score, splits without leaks, sample sizes, grader agreement |
