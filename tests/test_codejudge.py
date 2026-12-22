@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from maid import codejudge, unsure
-from maid.db import connect
+from maid.db import connect, to_db
 from maid.evidence import EvidenceStore
 from maid.llm import FallbackModel, OpenAICompatModel
 from maid.verify import judge_claims, marks
@@ -109,6 +109,25 @@ def test_it_reads_the_function_and_the_functions_the_claim_names(serve, board):
     code = text.split("whole code of sub_1000")[1].split("whole code of")[0]
     assert "0x1020:" not in code  # past the function's end
     assert text.index("whole code") < text.index("CLAIM:")
+
+
+def test_code_edited_after_it_was_stored_is_not_read(board):
+    st, task, ids = board
+    st.con.execute("UPDATE evidence SET text = replace(text, 'eax, 0x7', 'eax, 0x99') WHERE ev_id = ?", (ids["a"],))
+    out = codejudge.whole_code(st, task, "sub_1000 calls sub_2000.")
+    assert len(out) == 1 and "sub_2000" in out[0]
+
+
+def test_code_at_a_kernel_address_is_read(board):
+    st, _, _ = board
+    lo = 0xffff800000001000
+    st.con.execute("INSERT INTO tasks(kind, key, state, lo, hi, payload, created, updated) VALUES('func', 'k', 'review', ?, ?, '{}', 0, 0)",
+                   (to_db(lo), to_db(lo + 8)))
+    st.put("disasm.range", "1", {"start": hex(lo)}, f"{lo:#x}: nop\n{lo + 8:#x}: ret", {}, lo, lo + 9)
+    task = codejudge.task_of(st, st.con.execute("SELECT id FROM tasks WHERE key = 'k'").fetchone()[0])
+    want = [f"; whole code of sub_{lo:x}\n{lo:#x}: nop"]
+    assert task["lo"] == lo and codejudge.whole_code(st, task, "x") == want
+    assert codejudge.whole_code(st, None, f"sub_{lo:x} returns, sub_{'f' * 20} does not exist") == want
 
 
 def test_a_server_without_probabilities_gets_the_first_judge_from_then_on(serve, board):

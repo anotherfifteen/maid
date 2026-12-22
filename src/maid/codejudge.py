@@ -21,6 +21,8 @@ import math
 import re
 from typing import Any
 
+from .db import from_db, to_db
+
 KEEP = 0.70
 CODE_CHARS = 14000  # evidence in one question, at most; less when the server's context is smaller
 
@@ -77,22 +79,23 @@ def _abstains(judge: Any) -> bool:
 
 def whole_code(store: Any, task: dict | None, claim: str) -> list[str]:
     """The disassembly the run read of the task's function and of each function the claim names, one text
-    per function, in address order. A record's text is used only if it is unchanged (store.get)."""
+    per function, in address order. A record is used only if it still hashes to its ID: no claim
+    has to cite it, so the validator may not have checked it."""
     spans = []
     if task and task.get("lo") is not None and task.get("hi") is not None:
         spans.append((task["lo"], task["hi"]))
     for a in dict.fromkeys(int(x, 16) for x in _SUB.findall(claim)):
-        if a < 1 << 63 and (r := store.con.execute("SELECT lo, hi FROM tasks WHERE kind = 'func' AND lo = ?", (a,)).fetchone()):
-            spans.append((r["lo"], r["hi"]))
+        if a < 1 << 64 and (r := store.con.execute("SELECT lo, hi FROM tasks WHERE kind = 'func' AND lo = ?", (to_db(a),)).fetchone()):
+            spans.append((from_db(r["lo"]), from_db(r["hi"])))
     out, seen = [], set()
     for lo, hi in spans:
         if lo in seen:
             continue
         lines: dict[int, str] = {}
-        for e in store.con.execute("SELECT ev_id FROM evidence WHERE tool = 'disasm.range' AND sha = ? AND lo < ? AND hi > ? "
-                                   "ORDER BY lo", (store.sha, hi, lo)):
+        for e in store.con.execute("SELECT ev_id FROM evidence WHERE tool = 'disasm.range' AND sha = ? AND lo <= ? AND hi > ? "
+                                   "ORDER BY lo", (store.sha, to_db(hi - 1), to_db(lo))):
             rec = store.get(e["ev_id"])
-            for ln in (rec["text"] if rec else "").splitlines():
+            for ln in (rec["text"] if rec and store.intact(rec) else "").splitlines():
                 m = _INSN.match(ln)
                 if m and lo <= int(m[1], 16) < hi:
                     lines[int(m[1], 16)] = ln
@@ -131,4 +134,4 @@ def judge(store: Any, model: Any, ask: list[dict], task: dict | None,
 
 def task_of(store: Any, task_id: int) -> dict | None:
     r = store.con.execute("SELECT id, kind, lo, hi, payload FROM tasks WHERE id = ?", (task_id,)).fetchone()
-    return dict(r, payload=json.loads(r["payload"] or "{}")) if r else None
+    return dict(r, lo=from_db(r["lo"]), hi=from_db(r["hi"]), payload=json.loads(r["payload"] or "{}")) if r else None
