@@ -404,6 +404,42 @@ class OpenAICompatModel:
         record("act-reason", msgs, {}, text, {"model": self.model, "seed": self.seed, **(meta or {})})
         return text
 
+    def _first_token(self, messages: list[dict]) -> dict:
+        """One answered token with the probabilities of the likeliest ones (codejudge.py)."""
+        body = {"model": self.model, "messages": messages, "temperature": 0, "max_tokens": 1, "seed": self.seed,
+                "logprobs": True, "top_logprobs": 20, "cache_prompt": True,
+                "chat_template_kwargs": {"enable_thinking": False}}
+        for k in getattr(self, "_refused", ()):
+            body.pop(k, None)
+        try:
+            t0 = time.monotonic()
+            reply = self._post_tolerant(body).json()
+        except (requests.RequestException, ValueError) as e:
+            raise ModelError(f"model call failed: {e}") from e
+        if not isinstance(reply, dict):
+            raise ModelError("model reply is not a JSON object")
+        self._count("judge", reply, time.monotonic() - t0)
+        record("judge-code", messages, {}, reply, {"model": self.model, "seed": self.seed})
+        return reply
+
+    def judge_sure(self, claim: str, evidence: Any) -> float | None:
+        """How sure the model is that the claim is right, 0 to 1, or None for no answer. evidence(n): the
+        evidence text within 1/n of the room; a prompt the server refuses is asked again at half."""
+        from . import codejudge
+        err: ModelError | None = None
+        for share in (1, 2):
+            text = evidence(share)
+            try:
+                right, wrong = (codejudge.yes_share(self._first_token(codejudge.messages(text, claim, ask)))
+                                for ask in (codejudge.RIGHT, codejudge.WRONG))
+            except ModelUnavailable:
+                raise
+            except ModelError as e:
+                err = e
+                continue
+            return None if right is None or wrong is None else (right + 1 - wrong) / 2
+        raise codejudge.NoProbabilities(str(err), always=False)  # the first judge has its own budget and retry
+
     def judge_explained(self, claims: list[dict], evidence: list[str]) -> list[tuple[bool | None, str, str]]:
         """(verdict, reason, the evidence line it relied on) per claim, in one call (M2.6): a few
         tokens more than a bare boolean, and a dispute can be read and checked afterwards."""
@@ -556,6 +592,12 @@ class FallbackModel:
 
     def judge_all(self, claims: list[dict], evidence: list[str]) -> list[bool | None]:
         return self._call("judge_all", claims, evidence)
+
+    def judge_sure(self, claim: str, evidence: Any) -> float | None:
+        from .codejudge import NoProbabilities, usable
+        if not all(usable(m) for m in self.models):
+            raise NoProbabilities("a model of the pair cannot be asked this way")
+        return self._call("judge_sure", claim, evidence)
 
     def judge_chars(self, out_tokens: int, claim_chars: int) -> int:
         """The smallest evidence budget among the models that state one: whichever answers must fit it."""

@@ -201,19 +201,28 @@ recomputes each cited record's ID, so a record edited after the fact fails); a f
 task cites evidence inside its range and its disassembly covers every byte of it; and the
 judge does not dispute it.
 
-The judge is an entailment check: given a claim and its cited evidence, does the evidence
+The judge reads the whole disassembly of the task's function and of each function the claim names, with
+the cited lines and the facts proven by code, and answers two one-word questions: is every part of the
+claim correct, is any part wrong (`codejudge.py`). The score is how sure the model is of its answers, from
+the token probabilities; a claim is stated from 0.70 up. On unseen programs this separated true claims
+from false ones far better than a written verdict ([ACCURACY.md](ACCURACY.md), iteration 10).
+
+A server that returns no probabilities, a hosted provider and `--judge-style cited` get the first judge,
+an entailment check: given a claim and its cited evidence, does the evidence
 support it? It sees each short cited record whole (40 lines or fewer), and around the
 quoted lines and the lines the claim names otherwise; each claim is listed with the records it
-cites, and it writes its reason before its verdict. By default (`--judge interpretive`) it reads only the model's interpretive claims,
-since the rules' claims are derived by code from the lines they cite. All of a task's claims
-go to the judge in one call. With `--judge-endpoint` a second model judges, so the author
+cites, and it writes its reason before its verdict. All of a task's claims go to it in one call.
+
+By default (`--judge interpretive`) it reads only the model's interpretive claims,
+since the rules' claims are derived by code from the lines they cite. With `--judge-endpoint` a second model judges, so the author
 never grades itself. A disputed claim is not deleted: it stays in the report marked
-"judge disputes" with the judge's reason, and never becomes a note. The judge strikes about
-three true claims for every two false ones it catches (docs/ABLATION.md), so its verdict is a label
+"judge disputes" with the judge's reason, and never becomes a note. The first judge disputes about
+three true claims for every two false ones it catches (docs/ABLATION.md), and about a third of what the
+new one doubts is true, so the verdict is a label
 for the reader rather than a filter.
 
 The reports mark a claim **unsure**, with the reason, when the judge disputes it, when the judge gave
-no verdict, or when it packs more than 25 words into one statement (`unsure.py`). A claim code proved
+no verdict, or, where only the first judge read it, when it packs more than 25 words into one statement (`unsure.py`). A claim code proved
 or the analyst confirmed is never unsure. The mark is worked out when the report is written, deletes
 nothing and costs no model call ([ACCURACY.md](ACCURACY.md), iteration 9).
 
@@ -550,6 +559,7 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | vm.py | bytecode interpreters and their handler tables |
 | samplezip.py | samples read out of password-protected ZIPs (WinZip AES, ZipCrypto) into memory |
 | bench.py | the static malware benchmark: family traits from write-ups, scoring |
+| codejudge.py | the judge that reads the whole function: two one-word questions, scored by token probabilities |
 | judgebench.py | the judge benchmark: validator-passing false claims planted next to true ones |
 | gatebench.py | the gate benchmark: one fact changed in each of the rules' true claims, counted by whether the validator and the symbolic checks still pass it |
 | replaymodel.py | a model that answers from a `--record-dir` recording, so a recorded run replays through the pipeline with no server |

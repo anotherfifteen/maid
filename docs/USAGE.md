@@ -115,6 +115,7 @@ These apply to `run`, `eval` and `worker`.
 | `--fallback-endpoint URL`, `--fallback-model-name NAME` | a server used while the main one is unavailable (for example a 4B on the CPU) |
 | `--record-dir DIR` | append every model request and reply to `DIR/<pid>.jsonl`; fine-tuning data ([FINETUNE.md](FINETUNE.md)). The files hold the sample's text |
 | `--replay-dir DIR` | answer every model request from the recording in `DIR` (made with `--record-dir`) instead of a server: a recorded run goes through today's validator, checks, review and report with no model. A request is matched by its messages, else by the same step of the same task; one the recording lacks counts as a bad reply (`replaymodel.py`) |
+| `--judge-style code\|cited` | `code` (default): the judge reads the whole function, answers yes or no, and maid uses how sure it is. Needs a local server that returns token probabilities, as llama-server does; with any other the judge falls back to `cited`: the cited lines, a written reason, a verdict. `--judge-abstain on` and `--judge-votes` above 1 are settings of `cited` and select it. `$MAID_JUDGE_STYLE` sets the default ([ACCURACY.md](ACCURACY.md), iteration 10) |
 | `--judge-abstain on\|off` | `on`: the judge answers supported, contradicted or not shown, and only a contradiction it can point to strikes a claim; "not shown" keeps it, marked unjudged. `off` (default): supported or not. The setting is recorded in the model pin. Default follows `$MAID_JUDGE_ABSTAIN` ([ACCURACY.md](ACCURACY.md), iteration 7) |
 | `--values on\|off` | `on`: each function task also gets a `values.view` record computed by symbolic execution: what each call receives and where the value comes from, which stack buffers are written, what the function returns (`values.py`). Default `off` until a graded run measures it |
 | `--limits small\|large` | The sizes that fit the model (`limits.py`). `small` (default) is what a 9B with 16K tokens of context holds: 16,000 characters of evidence a prompt, 4 model claims a task, long functions read in parts of 128 instructions, 16,000 characters of evidence a judge call. `large` is for a model served with 64K tokens of context or more: 96,000 characters, 8 claims, parts of 768 instructions, 96,000 characters. `large` is sized by arithmetic, not yet by a graded run. Stored on the board, so every worker uses the same values and `--resume` keeps them. `$MAID_LIMITS` sets the default |
@@ -216,7 +217,7 @@ maid report --db out/maid.db --out out      # rewrite report.md, report.json and
 ```
 
 A claim marked **unsure** in the reports is one to check against the code first: the judge disputed it or
-gave no verdict, or it says many things at once. The reason follows the mark
+gave no verdict, or, with `--judge-style cited`, it says many things at once. The reason follows the mark
 ([ACCURACY.md](ACCURACY.md), iteration 9).
 
 ## maid recheck

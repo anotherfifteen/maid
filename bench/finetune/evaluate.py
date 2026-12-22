@@ -64,6 +64,7 @@ def test_runs(data: str):
 
 def cmd_judge(a) -> int:
     judge = OpenAICompatModel(a.endpoint, a.model_name)
+    judge.judge_style = "cited"  # what data.py trains
     out = {"label": a.label, "endpoint": a.endpoint, "banks": {}}
     names = None
     try:

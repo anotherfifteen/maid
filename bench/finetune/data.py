@@ -178,6 +178,7 @@ def in_test(program: str, share: float, seed: int) -> bool:
 
 class Recorder(OpenAICompatModel):
     """A judge that sends nothing: it keeps the request review would send and answers 'no verdict'."""
+    judge_style = "cited"  # the request recorded is the first judge\'s (a reason and a verdict per claim)
 
     def __init__(self, ctx: int | None = None):
         super().__init__("http://127.0.0.1:9/v1")

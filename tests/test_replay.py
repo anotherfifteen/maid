@@ -31,8 +31,13 @@ def _scripted():
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            schema = body["response_format"]["json_schema"]["schema"]
             user = body["messages"][-1]["content"]
+            if body.get("logprobs"):  # the whole-code judge: one word, with its probability
+                seen["judge"] += 1
+                yes = ("certainly" in user.split("CLAIM:")[1]) == ("wrong" in user.rsplit("\n\n", 1)[1])
+                return self._send({"choices": [{"message": {"content": "Yes"}, "logprobs": {"content": [{"top_logprobs": [
+                    {"token": "Yes", "logprob": -0.1 if yes else -3.0}, {"token": "No", "logprob": -3.0 if yes else -0.1}]}]}}]})
+            schema = body["response_format"]["json_schema"]["schema"]
             if "verdicts" in schema.get("properties", {}):
                 seen["judge"] += 1
                 n = schema["properties"]["verdicts"]["minItems"]
@@ -53,8 +58,11 @@ def _scripted():
                         {"claim": f"The sequence shown certainly ends at {a2}.", "kind": "hypothesis",
                          "confidence": "low", "cites": [{"ev": m.group(1), "addr": a2, "quote": f"{a2}: {t2}"},
                                                         {"ev": m.group(1), "addr": a1, "quote": f"{a1}: {t1}"}]}]
-            data = json.dumps({"choices": [{"message": {"content": json.dumps(out)}, "finish_reason": "stop"}],
-                               "usage": {"prompt_tokens": 1, "completion_tokens": 1}}).encode()
+            self._send({"choices": [{"message": {"content": json.dumps(out)}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+
+        def _send(self, reply):
+            data = json.dumps(reply).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
@@ -84,12 +92,14 @@ ORDER = ["--agents", "multi", "--workers", "triage=1,disasm=1,strings=1,function
          "--quiet", "--timeout", "300"]
 
 
-def test_a_recorded_run_replays_to_the_same_claims(elf_pair, tmp_path, monkeypatch):
+@pytest.mark.parametrize("style", ["code", "cited"])
+def test_a_recorded_run_replays_to_the_same_claims(elf_pair, tmp_path, monkeypatch, style):
     srv, seen = _scripted()
     rec = tmp_path / "rec"
     try:
         assert cli(["run", elf_pair[1], "--db", str(tmp_path / "a.db"), "--out", str(tmp_path / "a"), "--model",
-                    "openai", "--endpoint", f"http://127.0.0.1:{srv.server_port}/v1", "--record-dir", str(rec), *ORDER]) == 0
+                    "openai", "--endpoint", f"http://127.0.0.1:{srv.server_port}/v1", "--record-dir", str(rec),
+                    "--judge-style", style, *ORDER]) == 0
     finally:
         srv.shutdown()
     monkeypatch.delenv("MAID_RECORD_DIR", raising=False)

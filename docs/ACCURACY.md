@@ -753,6 +753,48 @@ the claims are about compiler runtime code (MinGW, Rust core), and the errors le
 words and reversed or invented detail that no check here reads. These ten programs' claims have now
 been read, so a later change that is written from them needs new ones.
 
+## Iteration 10 (2026-12-22): the judge reads the whole function, and maid uses how sure it is
+
+**Question.** The judge is the weak stage: its verdict separates true claims from false ones with an
+AUROC of 0.66 to 0.68, and it disputes more true claims than false ones. Can the same 9B, untrained, do
+better if it is asked differently?
+
+**Test.** 839 graded claims, five ways to ask, no new claims written. The plan was written first: choose
+the way and the cut on the 669 development claims (combo), then score the 170 claims of iteration 9's
+ten unseen programs once.
+
+| how the 9B is asked | AUROC, development |
+|---|---|
+| today's judge: cited lines, a written reason, then a verdict | 0.679 |
+| one word on the cited lines, P(yes) | 0.789 |
+| the claim split into single facts, one word each, the lowest | 0.772 |
+| one word on the whole function: "is every part correct?" | 0.834 |
+| one word on the whole function: "is any part wrong?", reversed | 0.844 |
+| **mean of the last two (chosen, cut 0.70)** | **0.845** |
+
+A sixth, letting the model think at length first, was left out before the test because of its cost (half
+of the first answers ran past 3,000 tokens).
+
+| ten unseen programs, 170 claims | before (judge and length rule) | whole-code judge |
+|---|---|---|
+| AUROC | 0.66 | **0.87** |
+| stated claims that are true | 69/88 (78%) | **82/93 (88%)** |
+| unsure claims that are true | 40/82 (49%) | 27/77 (35%) |
+
+The stated rate rises by 10 points (interval 2 to 20, programs resampled, paired). Stating the same 88
+claims as before would give 80 true. By program the stated rate is higher or equal on eight of
+ten (ring 2/4 to 6/8, wordfreq 3/8 to 5/6) and a little lower on two (bits 5/6 to 8/10, sched 7/9 to 9/12).
+
+**What changed.** `codejudge.py` is the default judge with a local server that returns token
+probabilities. It replaces the 25-word rule for the claims it scores. `--judge-style cited` is the old
+one, and is what a server without probabilities and the hosted providers get. Rebuilt from the run
+databases, its prompts are identical to the measured ones on all 839 claims.
+
+**Limits.** One grader, 170 claims, and the interval's low end is 2 points. The scores were computed on
+finished runs: in a live run a function the claim names may not have been read yet, and the judge then
+sees only its own function. The score is a rank, not a probability of being right. A fresh run on
+programs nobody has read is owed.
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader

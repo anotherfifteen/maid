@@ -35,7 +35,7 @@ VERSION = "recheck-1"
 ROOTS = ("validator", "claimcheck", "tracecheck", "recheck")
 LEAVES = ("verify",)
 BOUNDARY = ("binary", "trace", "unsafe", "recheck")
-MARKS = ("check", "judge", "judge_reason", "judge_line")
+MARKS = ("check", "judge", "judge_reason", "judge_line", "sure")
 FIELDS = MARKS + ("kind", "confidence")  # what a recheck may change on a kept claim (the validator downgrades)
 # made when first used, not by db.connect: a schema bump would rewrite every run database a reader
 # opens (the committed bench databases among them)
@@ -231,7 +231,7 @@ def _state(board: Any, task: dict) -> tuple[list[dict], set[str], dict[str, dict
             struck[b["claim"]["claim"]] = b
         elif m["kind"] == "restored":
             struck.pop(b["claim"]["claim"], None)
-            keep = {k: v for k, v in marks.get(b["claim"]["claim"], {}).items() if k in ("judge", "judge_reason")}
+            keep = {k: v for k, v in marks.get(b["claim"]["claim"], {}).items() if k in ("judge", "judge_reason", "sure")}
             marks[b["claim"]["claim"]] = {**keep, **{k: b["claim"][k] for k in ("check", "kind", "confidence")
                                                      if k in b["claim"]}}
         elif m["kind"] == "recheck":

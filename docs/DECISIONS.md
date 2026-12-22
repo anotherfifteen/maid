@@ -1909,3 +1909,16 @@ Heather asked for accuracy without more training of the 9B, and for maid to say 
   other side of the branch and never on the side claimed, under every reading of the wording.
 - **Not done:** the judge's own probability as a signal (needs logprobs from the server), and splitting
   a long claim into single facts that are judged one by one.
+
+## Ask the judge one word about the whole function (2026-12-22)
+
+- **Certainty, not a verdict.** The 9B's written verdict was worth little (AUROC 0.66 on unseen programs);
+  the probability it gives to one word is worth 0.87 on the same claims. Nothing was trained.
+- **Whole code, both ways round.** Cited lines alone were worse (0.79 against 0.83 on development), and
+  so was splitting claims into facts. Asking "all correct?" and "anything wrong?" cancels a lean to yes.
+- **The cut is 0.70**, fixed on development claims before the unseen ones were scored. It is not a
+  setting: a cut moved by hand would no longer be the measured one.
+- **Prompts frozen.** The evidence is not wrapped in the usual fence, because the measured prompt was not;
+  the system prompt calls it untrusted program data. What a string in the program could win by steering the
+  judge is a missing "unsure" on a claim that passed the validator and the computed checks.
+- **Old judge kept** as `--judge-style cited`: hosted providers and servers without probabilities need it.

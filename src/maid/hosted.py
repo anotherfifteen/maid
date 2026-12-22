@@ -234,6 +234,7 @@ class HostedModel(OpenAICompatModel):
     judge's batching and halving, critique, votes, accounting) with the call itself replaced."""
 
     provider = ""
+    judge_style = "cited"  # no token probabilities to read, and the whole-code judge was measured on the 9B only
 
     def __init__(self, model: str | None = None, base_url: str | None = None, timeout: float = 600,
                  max_tokens: int = 2048, effort: str = DEFAULT_EFFORT, client: Any = None,

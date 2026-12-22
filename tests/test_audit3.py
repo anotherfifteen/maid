@@ -289,6 +289,8 @@ def test_a_transaction_inside_a_transaction_is_one(tmp_path):
 class _Recorder(llm.OpenAICompatModel):
     """A judge with a small context that records the prompt it would send."""
 
+    judge_style = "cited"  # the judge that writes reasons over the cited lines
+
     def __init__(self, n_ctx):
         super().__init__("http://127.0.0.1:9/v1")
         self._n_ctx, self.prompts = n_ctx, []
