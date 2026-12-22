@@ -42,3 +42,22 @@ def test_the_report_counts_unsure_claims_and_says_why():
     assert "**unsure**, judge disputes: nothing parses" in text
     assert "~~sub_1000 returns 2.~~" in text
     assert "unsure" not in "\n".join(report._model_lines(_data([_c()])))
+
+
+def test_sure_needs_a_high_score_and_no_doubt():
+    assert unsure.is_sure(_c(sure=unsure.SURE)) and unsure.is_sure(_c(LONG, sure=0.99))
+    assert not unsure.is_sure(_c(sure=0.84)) and not unsure.is_sure(_c())
+    assert not unsure.is_sure(_c(sure=0.99, by="rules"))
+    assert not unsure.is_sure(_c(sure=0.99, judge="unjudged"))
+    assert not unsure.is_sure(_c(sure=0.99, analyst="wrong"))
+
+
+def test_the_report_marks_and_counts_sure_claims():
+    data = _data([_c(sure=0.9, is_sure=True), _c("sub_1000 adds 2.", sure=0.75)])
+    assert "sure of 1 of the model's 2 claims" in "\n".join(report._model_lines(data))
+    text = report.model_only(data)
+    assert text.count("**sure**") == 1 and "**unsure**" not in text
+    summary = "\n".join(report._summary(dict(data, tasks=[dict(data["tasks"][0], claims=[
+        _c("sub_1000 hashes its input.", kind="hypothesis", sure=0.75),
+        _c("sub_1000 checks a password.", kind="hypothesis", sure=0.9, is_sure=True)])])))
+    assert summary.index("checks a password") < summary.index("hashes its input") and "**sure**" in summary

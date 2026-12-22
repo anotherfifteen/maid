@@ -813,6 +813,36 @@ Both runs pooled, which was not planned: 157/202 (78%) before and 170/203 (84%) 
 the gain as about 6 points, not yet certain. The whole-code judge stays the default, as it states as many
 claims and was not worse overall. The cut stays at 0.70: moving it now would fit it to these claims.
 
+## Iteration 11 (2026-12-22): a second mark, "sure"
+
+**Question.** The whole-code judge gives a score, and the reports used only one cut of it. On the 27 programs
+of iteration 10 the claims at 0.85 or more were 98/105 true and those from 0.70 to 0.85 only 72/98. That was
+noticed after reading them, so it was a guess to test, not a result.
+
+**Test.** The cut and the bar were written down first: at 0.85 or more at least 90% true, and at least 10
+points above the middle group. 18 generated programs (self-play seeds 9001-9018) whose claims nobody had read,
+707 judged claims, 120 drawn at random from the two groups, shuffled, and graded against source and
+disassembly without the score or the group.
+
+| 18 unread programs | true | 95% interval |
+|---|---|---|
+| scored 0.85 or more | **68/70 (97%)** | 90-99% |
+| scored 0.70 to 0.85 | 41/50 (82%) | 69-90% |
+
+The difference is 15 points (interval 3 to 30, programs resampled): it passes. Of all judged claims 41%
+score 0.85 or more, 24% are in the middle and 35% are unsure.
+
+**What changed.** The reports mark a claim at 0.85 or more **sure** and count them; the summary lists them
+before the unmarked ones. Nothing else moves: what is stated, unsure or struck is as before.
+
+**Limits.** One grader. Generated programs are easier than real tools: on the 5 real tools of iteration 10 it
+was 16/17, on claims the cut was noticed on. Many sure claims are plain facts (what calls what, what a short
+function computes), so the mark says a claim is likely true, not that it is important.
+
+**Tried and dropped: letting the 9B repair its doubtful claims.** It rewrote 298 development claims under 0.70
+from the whole function; 143 rewrites then scored 0.70 or more, and of 80 graded blind 70 were true (88%). The
+bar was 95%. It mended 21 of 23 false claims but broke 8 of 57 true ones, and the judge did not notice.
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader

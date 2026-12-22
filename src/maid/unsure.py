@@ -13,11 +13,16 @@ Such a claim stays in the report, with its citations, marked **unsure** and why.
 A claim whose every readable part code proved is never unsure, nor one the analyst confirmed, nor a
 rule's own fact. The mark is worked out from what the run stored, when the report is written: no
 model call, and it applies to older runs too.
+
+At the other end, a claim the whole-code judge scored SURE or more is marked **sure** (is_sure). That is a
+measured rate, not a proof: see iteration 11. A claim with neither mark passed, and is less certain.
 """
 
 from __future__ import annotations
 
 MAX_WORDS = 25
+# Fixed before the check that measured it (iteration 11): moving it needs that measurement again.
+SURE = 0.85
 
 
 def reason(c: dict) -> str | None:
@@ -34,3 +39,9 @@ def reason(c: dict) -> str | None:
     if n > MAX_WORDS:
         return f"it says many things at once ({n} words), and not every part was checked"
     return None
+
+
+def is_sure(c: dict) -> bool:
+    """Did the whole-code judge score this kept claim high enough to mark it sure?"""
+    return (c.get("by", "model") == "model" and c.get("judge") != "unjudged" and c.get("analyst") != "wrong"
+            and c.get("sure") is not None and c["sure"] >= SURE and reason(c) is None)

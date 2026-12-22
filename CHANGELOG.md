@@ -29,6 +29,9 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- The reports mark the claims maid is **sure** of: those the whole-code judge scores 0.85 or more. On 18
+  unread programs 68 of 70 such claims were true, against 41 of 50 just below (docs/ACCURACY.md, iteration 11).
+
 - The judge reads the whole function and is scored by how sure it is (`codejudge.py`, `--judge-style`).
   On ten unseen programs the claims a report states went from 69/88 true to 82/93, with the same
   untrained 9B. A second check on 17 fresh programs found less: 88/114 to 88/110. Pooled that is 78% to

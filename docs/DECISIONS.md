@@ -1923,3 +1923,11 @@ Heather asked for accuracy without more training of the 9B, and for maid to say 
   the system prompt calls it untrusted program data. What a string in the program could win by steering the
   judge is a missing "unsure" on a claim that passed the validator and the computed checks.
 - **Old judge kept** as `--judge-style cited`: hosted providers and servers without probabilities need it.
+
+## Mark the claims maid is sure of (2026-12-22)
+
+- **A second cut, not a higher first one.** Raising the "stated" cut to 0.85 would call about 60% of the judged
+  claims unsure, most of the middle group wrongly (41 of 50 true). A separate mark loses nothing.
+- **0.85 is fixed**, like 0.70: it was chosen before the claims that tested it were read. `unsure.py` holds it.
+- **No repair of doubtful claims.** The 9B's rewrites were 88% true and passed its own second look, so they would
+  have lowered the rate of the stated claims (ACCURACY.md, iteration 11).

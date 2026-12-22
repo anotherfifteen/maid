@@ -218,7 +218,9 @@ maid report --db out/maid.db --out out      # rewrite report.md, report.json and
 
 A claim marked **unsure** in the reports is one to check against the code first: the judge disputed it or
 gave no verdict, or, with `--judge-style cited`, it says many things at once. The reason follows the mark
-([ACCURACY.md](ACCURACY.md), iteration 9).
+([ACCURACY.md](ACCURACY.md), iteration 9). One marked **sure** scored 0.85 or more when the judge read the whole
+function; on 18 unread test programs 68 of 70 such claims were true (iteration 11). It is a rate, not a proof. A claim
+with neither mark is in between.
 
 ## maid recheck
 
