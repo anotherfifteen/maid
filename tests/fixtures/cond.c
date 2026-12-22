@@ -33,8 +33,14 @@ __attribute__((noinline)) int fails(int x) {
     if (x == 5) errx(4, "five");
     return x + 3;
 }
+__attribute__((noinline)) void announce(void) { puts("five"); }
+__attribute__((noinline)) int hidden(int x) {
+    if (x == 5) announce();
+    else puts("five");
+    return x + 4;
+}
 
 int main(int argc, char **argv) {
     guard(argc);
-    return big(argc) + same(argv[0]) + plain(argc) + looks(argv[0], argc) + helper(argc) + fails(argc);
+    return big(argc) + same(argv[0]) + plain(argc) + looks(argv[0], argc) + helper(argc) + fails(argc) + hidden(argc);
 }

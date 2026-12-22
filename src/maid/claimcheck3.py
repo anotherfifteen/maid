@@ -59,6 +59,12 @@ PRINTS = {  # output calls -> the arguments whose text they write
     "syslog": range(1, 6), "MessageBoxA": (1, 2), "MessageBoxW": (1, 2), "OutputDebugStringA": (0,)}
 _IF = re.compile(r"\b(only\s+if|only\s+when|if|when|unless)\b\s+(so\b|not\b(?=\s*,)|)", re.IGNORECASE)
 _BREAK = re.compile(r"[;.](?=\s|$)|,\s+(?:and\s+)?(?=if\b|when\b)|:\s")
+# the condition goes on after the part that was read ("or zero", "and esi is 3", ", 7 or 9"); a second
+# consequence or an "otherwise" after "and" is no part of it
+_MORE = re.compile(r"\s*(?:\([^)]{0,60}\)\s*)?(?:,?\s*(?:and|or|but|while|as\s+well\s+as)\b(?!\s+(?:(?:then|also|it|the\s+function|sub_\w+)\s+)*"
+                   r"(?:returns?|returning|calls?|calling|invok\w+|jumps?|jumping|branch\w*|goes|skips?|exits?|exiting|terminat\w+|"
+                   r"aborts?|aborting|prints?|printing|displays?|outputs?|otherwise|if|when|-?(?:0x)?[0-9a-fA-F]+(?:\s*\([^)]*\))?\s+(?:otherwise|if|when)|"
+                   r"(?:true|false|zero|null)\s+(?:otherwise|if|when))\b)|,?\s*-?(?:0x[0-9a-fA-F]+|\d+)\b(?!\s*(?:\([^)]*\)\s*)?(?:otherwise|if)\b))", re.IGNORECASE)
 _HEAD = r"\b(?:then\s+|it\s+|immediately\s+)?"
 _NEG = re.compile(r"\b(?:not|never|without|cannot|no\s+longer|neither|nor|instead\s+of|except|other\s+than|but|even|regardless)\b|n't\b", re.IGNORECASE)
 
@@ -294,10 +300,12 @@ class CondShapes:
 
             def hit(p):
                 from .claimcheck2 import _cstr
-                got = False
+                got = None if self._prints_inside(p.calls) else False
                 for c in p.calls:
                     out = PRINTS.get((c.name or "").split("@")[0], ())
                     for i, a in enumerate(c.args[:6]):
+                        if i in out and (a.const is None or "%s" in (_cstr(self.b, a.const)[0] or "%s")):
+                            got = None  # text this path does not show
                         if a.const is not None and self.is_addr(a.const):
                             t = _cstr(self.b, a.const)[0]
                             if isinstance(t, str) and " ".join(t.split()).startswith(want):
@@ -415,6 +423,23 @@ class CondShapes:
                 return True
         return False
 
+    def _prints_inside(self, calls, depth: int = 3) -> bool:
+        """Whether a call into code of this binary, or one of unknown target, may print: what a helper
+        prints is not among its caller's arguments."""
+        for c in calls:
+            nm, t = (c.name or "").split("@")[0], c.target
+            sec = self.b.section_for(t) if t is not None and t not in self.ex._plt else None
+            if sec is None or not sec.exec:
+                if t is None and not nm or depth < 3 and (nm in PRINTS or nm in MAY_EXIT):
+                    return True
+                continue  # an import; the caller reads the arguments of its own prints
+            f = self.func(t)
+            if f is None or f.lo != t or not depth or not self.paths(f) or \
+                    any(p.end not in ("ret", "exit") for p in self.paths(f)) or \
+                    self._prints_inside(self.calls([f]), depth - 1):
+                return True
+        return False
+
     def _cond(self, text: str, task: dict) -> list:
         from .claimcheck import Fact
         out, last = [], None  # last: (function, predicates, negated) of the condition before, for "otherwise", "if not"
@@ -467,6 +492,9 @@ class CondShapes:
                     if best is None or c.end() > best[1].end():
                         best = (kind, c)
             tail = text[end:]
+            if _MORE.match(tail):  # "if edi is over 1000 or zero": only its first half was read
+                last = None
+                continue
             before = best is not None and len(pre) - best[1].end() <= 45 and not _NEG.search(pre[:best[1].start()]) and \
                 not re.search(r"\b(?:and|or|then|which|that|before)\b", pre[best[1].end():]) and \
                 not _NEG.search(pre[best[1].end():]) and \
@@ -485,8 +513,6 @@ class CondShapes:
                             add(f, preds, neg, kind, c, end, (m.start(), end + c.end()), text[m.start():end + c.end()], only_if)
                             break
             # "..., 0 otherwise" and "; otherwise it calls sub_X"
-            if re.match(r"\s*(?:\([^)]{0,60}\)\s*)?,?\s*(?:and|or)\s+(?![^.;]{0,40}\botherwise\b)", tail):
-                continue  # a second condition follows: "otherwise" is the negation of both
             o = self.OTHER.match(tail) or self.OTHER.match(tail, re.match(r"\s*(?:\([^)]{0,60}\))?\s*", tail).end())
             if o and before and best[0] == "ret":
                 w = o.group(2)

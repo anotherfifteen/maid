@@ -32,7 +32,7 @@ def build(request, tmp_path_factory):
 
 def _check(build, fn, text):
     ck, syms, _ = build
-    names = {k: f"sub_{syms[k]:x}" for k in ("big", "same", "ready", "guard", "plain", "looks", "helper", "fails")}
+    names = {k: f"sub_{syms[k]:x}" for k in ("big", "same", "ready", "guard", "plain", "looks", "helper", "fails", "hidden")}
     text = text.format(**names)
     return ck.check({"claim": text, "kind": "behavior"}, {"kind": "func", "lo": syms[fn]}), text
 
@@ -101,6 +101,24 @@ def test_only_if_is_not_held_when_it_also_happens_elsewhere(build):
     assert "held" not in _facts(build, "big", "{big} returns 1 only if edi is greater than 2000.")
     if build[2] == "-O1":
         assert "held" in _facts(build, "plain", '{plain} prints "five" only if edi is equal to 5.')
+
+
+@pytest.mark.parametrize("text", ["{big} returns 1 if edi is greater than 1000 or zero.",
+                                  "{big} returns 1 if edi is greater than 1000 and esi is 3.",
+                                  "{big} returns 0 if edi is greater than 1000 or zero.",
+                                  "{big} returns 1 if edi is greater than 1000, 7 or 9."])
+def test_a_compound_condition_is_not_read_as_its_first_half(build, text):
+    assert not _facts(build, "big", text)
+
+
+def test_a_second_consequence_is_not_a_second_condition(build):
+    if build[2] != "-O1":
+        pytest.skip("shape is what is tested")
+    assert "held" in _facts(build, "big", "{big} returns 1 if edi is greater than 1000 and returns 0 otherwise.")
+
+
+def test_what_a_helper_prints_is_unknown(build):
+    assert "refuted" not in _facts(build, "hidden", '{hidden} prints "five" if edi is equal to 5.')
 
 
 def test_a_string_passed_to_a_compare_is_not_printed(build):
