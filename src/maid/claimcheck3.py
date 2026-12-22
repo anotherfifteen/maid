@@ -87,6 +87,20 @@ def _rel(op: str, y: X, k: int, signed: bool = True) -> X:
             "gt": lambda: sx.lnot(sx.cmp(le, y, c)), "ge": lambda: sx.lnot(sx.cmp(lt, y, c))}[op]()
 
 
+class _OutOfRange(ValueError):
+    pass
+
+
+def _said(op: str, y: X, k: int, signed: bool = True) -> X:
+    """_rel for a number a claim states. One the operand cannot hold ("edi is less than 4294967296") would
+    wrap into another condition, so it is refused."""
+    lo = -(1 << y.w - 1) if signed or op in ("eq", "ne") else 0
+    hi = 1 << (y.w - 1 if signed and op not in ("eq", "ne") else y.w)
+    if not lo <= k < hi:
+        raise _OutOfRange(k)
+    return _rel(op, y, k, signed)
+
+
 def _atoms(x: X, out: set) -> None:
     """The compares in a condition or a returned value: (operand, constant, signed)."""
     if x.op in ("slt", "sle", "ult", "ule"):
@@ -135,7 +149,7 @@ class CondShapes:
         r = S(f"ret@{site:#x}")
         both = [r, sx.trunc(r, 32)]
         tested = {a for a, _, _ in self._branch_atoms(f)}  # the width a branch really tests, when one does
-        return [_rel(op, x, k) for x in ([x for x in both if x in tested] or both)]
+        return [_said(op, x, k) for x in ([x for x in both if x in tested] or both)]
 
     def _predicates(self, f, said: str, before: str | None = None) -> tuple[list, int] | None:
         """Every reading of the condition at the start of `said` (a predicate, or a pair of it and its
@@ -152,7 +166,7 @@ class CondShapes:
             if site is None:
                 return None
             eq = not re.search(r"not|n't|differ|mismatch", m.group(1), re.I)
-            return [_rel("eq" if eq else "ne", sx.trunc(S(f"ret@{site:#x}"), 32), 0)], st + m.end()
+            return [_said("eq" if eq else "ne", sx.trunc(S(f"ret@{site:#x}"), 32), 0)], st + m.end()
         # a callee's result: "sub_1290 returns non-zero", "ptrace fails"
         m = re.match(r"(?:the\s+)?(?:(?:return\s+value|result)\s+(?:of|from)\s+)?(?:the\s+)?(?:call\s+to\s+)?" + _CALLEE
                      + r"(?:\s+call)?(?:\s+at\s+0x[0-9a-fA-F]+)?\s+", s)
@@ -205,7 +219,7 @@ class CondShapes:
             ps = []
             for a, sg in tested:
                 for sign in ([sg] if sg is not None else [True, False]):
-                    ps.append(_rel(r[0], a, r[1], sign))
+                    ps.append(_said(r[0], a, r[1], sign))
             return ps, st + (m or argc).end() + r[2]
         # "the elapsed time is less than the threshold", "returns 1 if greater": the number the claim gives
         # before it ("against a threshold of 100000000")
@@ -222,7 +236,7 @@ class CondShapes:
                 if len({a for a, _ in ys}) == 1:
                     # at the threshold itself the words are loose: each side is taken strictly
                     op, no = ("lt", "gt") if m.group(1) else ("gt", "lt")
-                    return [(_rel(op, a, k, sg), _rel(no, a, k, sg)) for a, sg in ys], st + m.end()
+                    return [(_said(op, a, k, sg), _said(no, a, k, sg)) for a, sg in ys], st + m.end()
         # "the elapsed time is below 0x5f5e100", "it exceeds the threshold of 63": the one operand the
         # function compares with that constant. A register that is no argument is read the same way.
         m = re.match(r"(?:the\s+)?(?:[\w()'-]+\s+){1,9}?(?=(?:is|are|exceeds?|equals|falls?|<|>|=)\b|[<>=!≤≥])", s, re.I)
@@ -234,7 +248,7 @@ class CondShapes:
                 ys = {(a, sg) for a, c, sg in atoms for w in (k - 1, k, k + 1)
                       if c == w & sx.mask(a.w) and (sg is not None or w == k)}
                 if len({a for a, _ in ys}) == 1:
-                    return [_rel(r[0], a, k, sg if sg is not None else True) for a, sg in ys], st + m.end() + r[2]
+                    return [_said(r[0], a, k, sg if sg is not None else True) for a, sg in ys], st + m.end() + r[2]
         return None
 
     @staticmethod
@@ -514,7 +528,10 @@ class CondShapes:
                 f, preds, neg = last[0], last[1], last[2] != (ref == "not")
                 end = m.end()
             else:
-                got = self._predicates(f, text[m.end():], text[:m.start()])
+                try:
+                    got = self._predicates(f, text[m.end():], text[:m.start()])
+                except _OutOfRange:
+                    got = None
                 if got is None:
                     last = None
                     continue

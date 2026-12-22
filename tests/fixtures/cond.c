@@ -52,8 +52,9 @@ __attribute__((noinline)) int letters(int x) {
     else { puts("five"); puts("six"); puts("seven"); }
     return x + 7;
 }
+__attribute__((noinline)) int below(int x) { return x < 0 ? 1 : 0; }
 
 int main(int argc, char **argv) {
     guard(argc);
-    return big(argc) + same(argv[0]) + plain(argc) + looks(argv[0], argc) + helper(argc) + fails(argc) + hidden(argc) + formats(argc) + (int)wide(argc) + letters(argc);
+    return big(argc) + same(argv[0]) + plain(argc) + looks(argv[0], argc) + helper(argc) + fails(argc) + hidden(argc) + formats(argc) + (int)wide(argc) + letters(argc) + below(argc);
 }
