@@ -1913,7 +1913,8 @@ Heather asked for accuracy without more training of the 9B, and for maid to say 
 ## Ask the judge one word about the whole function (2026-12-22)
 
 - **Certainty, not a verdict.** The 9B's written verdict was worth little (AUROC 0.66 on unseen programs);
-  the probability it gives to one word is worth 0.87 on the same claims. Nothing was trained.
+  the probability it gives to one word is worth 0.87 on the same claims (0.81 on 17 fresh programs, where
+  the stated claims were hardly more often true than before: ACCURACY.md, iteration 10). Nothing was trained.
 - **Whole code, both ways round.** Cited lines alone were worse (0.79 against 0.83 on development), and
   so was splitting claims into facts. Asking "all correct?" and "anything wrong?" cancels a lean to yes.
 - **The cut is 0.70**, fixed on development claims before the unseen ones were scored. It is not a

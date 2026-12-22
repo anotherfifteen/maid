@@ -7,7 +7,8 @@ of it wrong. The answer used is not the word but how sure the model is of it: th
 that likes to say yes), and a claim is stated from KEEP up.
 
 On claims from ten programs the method was not chosen on, claims the report states went from 69 of 88
-true to 82 of 93. The prompts, the cut and the evidence layout are the ones measured: a change to any
+true to 82 of 93. On 17 more it was 88 of 114 to 88 of 110: the gain is smaller than the first test said,
+and not yet certain. The prompts, the cut and the evidence layout are the ones measured: a change to any
 of them needs the measurement again.
 
 It needs a server that returns token probabilities (llama-server does). With one that does not, or a
