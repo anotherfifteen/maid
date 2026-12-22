@@ -385,3 +385,21 @@ def test_one_big_model_pass_grant_covers_every_confined_run(monkeypatch, tmp_pat
     assert confine.broker_answer(ask, set(), terminal=False, synth_ok=True) == {"ok": True}
     assert "refused" in confine.broker_answer(ask, set(), terminal=False)  # not asked in the supervisor
     assert not cli._allow_synth(argparse.Namespace(synth_provider=None, synth_endpoint=None))
+
+
+def test_python_paths_never_bind_home_or_the_working_folder(tmp_path, monkeypatch):
+    """`python -m maid` started from ~ puts ~ on sys.path; binding it would put every user file in the
+    sandbox (found on nerv). The working folder, '' and '.', home and its parents are left out."""
+    home = tmp_path / "home"
+    work = home / "projects"
+    work.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(home)
+    monkeypatch.setattr(sys, "path", ["", ".", str(home), str(work), str(tmp_path), "/", *sys.path])
+    got = confine._python_paths()
+    for bad in (str(home), str(tmp_path), "/"):
+        assert os.path.realpath(bad) not in got
+    assert not any(str(home) == p or str(home).startswith(p.rstrip("/") + "/") for p in got)
+    assert str(work) in got  # a code folder inside home (a venv, an editable install) is still fine
+    monkeypatch.chdir(work)
+    assert str(work) not in confine._python_paths()  # but not when it is the working folder
