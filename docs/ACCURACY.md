@@ -792,8 +792,26 @@ databases, its prompts are identical to the measured ones on all 839 claims.
 
 **Limits.** One grader, 170 claims, and the interval's low end is 2 points. The scores were computed on
 finished runs: in a live run a function the claim names may not have been read yet, and the judge then
-sees only its own function. The score is a rank, not a probability of being right. A fresh run on
-programs nobody has read is owed.
+sees only its own function. The score is a rank, not a probability of being right.
+
+**Fresh check (same day): the 10 points did not repeat.** 191 claims from the 17 programs of the third
+rebuild run (12 of our own, 5 real tools), up to 12 a program. The comparison was fixed first, and every
+claim was graded against source and disassembly before the scores were opened. 117 of the 191 are true (61%).
+
+| 17 fresh programs, 191 claims | before (judge and length rule) | whole-code judge |
+|---|---|---|
+| stated claims that are true | 88/114 (77%) | 88/110 (80%) |
+| unsure claims that are true | 29/77 (38%) | 29/81 (36%) |
+| our own 12 programs, stated | 62/84 (74%) | 60/73 (82%) |
+| 5 real tools, stated | 26/30 (87%) | 28/37 (76%) |
+
+The difference is 3 points (interval -8 to 12), so this run alone shows no gain. The score's AUROC is 0.81
+here, against 0.87 in the first test. Without the 32 claims noted as borderline while grading it is 78/97
+(80%) against 78/90 (87%), interval -4 to 15. On the real tools the new judge did worse, on few claims.
+Both runs pooled, which was not planned: 157/202 (78%) before and 170/203 (84%) after, 6 points
+(interval -1 to 13) over 27 programs. One grader throughout. The first 10 points were partly luck: read
+the gain as about 6 points, not yet certain. The whole-code judge stays the default, as it states as many
+claims and was not worse overall. The cut stays at 0.70: moving it now would fit it to these claims.
 
 ## Log
 
