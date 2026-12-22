@@ -18,8 +18,13 @@ __attribute__((noinline)) int plain(int x) {
     if (x == 5) puts("five");
     return x + 1;
 }
+__attribute__((noinline)) int looks(const char *a, int x) {
+    if (x == 5) return strcmp(a, "secret");
+    puts("secret");
+    return 9;
+}
 
 int main(int argc, char **argv) {
     guard(argc);
-    return big(argc) + same(argv[0]) + plain(argc);
+    return big(argc) + same(argv[0]) + plain(argc) + looks(argv[0], argc);
 }

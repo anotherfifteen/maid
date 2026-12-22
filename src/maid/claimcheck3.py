@@ -20,6 +20,7 @@ every reading must agree before a claim is refuted.
 
 from __future__ import annotations
 
+import itertools
 import re
 
 from . import symex as sx
@@ -50,6 +51,10 @@ NEG_FAILS = {"ptrace", "open", "open64", "openat", "socket", "connect", "bind", 
              "recv", "send", "fork", "pipe", "stat", "fstat", "lseek", "mprotect", "execve", "unlink", "ioctl"}
 EXITS = {"exit", "_exit", "_Exit", "quick_exit", "abort", "ExitProcess", "__stack_chk_fail", "__fortify_fail",
          "__assert_fail", "TerminateProcess"}
+PRINTS = {  # output calls -> the arguments whose text they write
+    "puts": (0,), "fputs": (0,), "perror": (0,), "fwrite": (0,), "write": (1,), "printf": range(0, 6), "wprintf": range(0, 6),
+    "fprintf": range(1, 6), "dprintf": range(1, 6), "__printf_chk": range(1, 6), "__fprintf_chk": range(2, 6),
+    "syslog": range(1, 6), "MessageBoxA": (1, 2), "MessageBoxW": (1, 2), "OutputDebugStringA": (0,)}
 _IF = re.compile(r"\b(only\s+if|only\s+when|if|when|unless)\b\s+(so\b|not\b(?=\s*,)|)", re.IGNORECASE)
 _BREAK = re.compile(r"[;.](?=\s|$)|,\s+(?:and\s+)?(?=if\b|when\b)|:\s")
 _HEAD = r"\b(?:then\s+|it\s+|immediately\s+)?"
@@ -282,17 +287,22 @@ class CondShapes:
 
             def hit(p):
                 from .claimcheck2 import _cstr
+                got = False
                 for c in p.calls:
-                    for a in c.args[:4]:
+                    out = PRINTS.get((c.name or "").split("@")[0], ())
+                    for i, a in enumerate(c.args[:6]):
                         if a.const is not None and self.is_addr(a.const):
                             t = _cstr(self.b, a.const)[0]
                             if isinstance(t, str) and " ".join(t.split()).startswith(want):
-                                return True
-                return False
+                                if i in out:
+                                    return True
+                                got = None  # strcmp, fopen, a local function: it may or may not print it
+                return got
 
         def f(p, e):
-            if hit(p):
-                return True
+            h = hit(p)
+            if h or h is None:
+                return h
             return False if p.end in ("ret", "exit") else None
         return f
 
@@ -331,18 +341,25 @@ class CondShapes:
         return sc[0] if len(sc) == 1 else None
 
     # ------------------------------------------------------------------ the two together
-    def _table(self, f, pred: X, cons) -> tuple[int, int, int, bool, list[int]]:
+    def _table(self, f, pred: X, cons, only_if: bool = False) -> tuple[int, int, int, bool, list[int]]:
         """Samples with (condition, consequence) both, condition only, consequence only; whether every path
         the condition allows could be read; the addresses where the consequence happened without it."""
         both = only = other = 0
         sure, at = True, []
         for p in self.paths(f):
             got = 0
-            for e in sx.envs(48, p.cond):
+            # the claim's own constant is sampled too, and with it any compare the returned value makes
+            # (setg): inputs drawn around 1000 alone never show that "only if over 2000" is wrong
+            inner: set = set()
+            if p.ret is not None:
+                _atoms(p.ret, inner)
+            splits = [[]] + [[_rel(op, y, k, bool(sg))] for y, k, sg in sorted(inner, key=str)[:3] for op in ("gt", "le")]
+            sides = [sx.envs(16, [*p.cond, *q, x]) for q in splits for x in (pred, sx.lnot(pred))] + [sx.envs(48, p.cond)]
+            for e in itertools.chain(*sides):
                 got += 1
                 c, q = bool(sx.ev(pred, e)), cons(p, e)
                 if q is None:
-                    sure = sure and not c
+                    sure = sure and not c and not only_if  # "only if" is about the other side too
                 elif c and q:
                     both += 1
                 elif c:
@@ -354,13 +371,13 @@ class CondShapes:
                 sure = False
         return both, only, other, sure, sorted(set(at))
 
-    def _decide(self, f, preds: list[X], cons, kind: str) -> tuple[str | None, list[int]]:
+    def _decide(self, f, preds: list[X], cons, kind: str, only_if: bool = False) -> tuple[str | None, list[int]]:
         res, addrs = set(), []
         for pr in dict.fromkeys(preds):
-            both, only, other, sure, at = self._table(f, pr, cons)
+            both, only, other, sure, at = self._table(f, pr, cons, only_if)
             if not both + only:
                 return None, []  # never true: a reading of the condition this function does not have
-            if both and not only and sure:
+            if both and not only and sure and not (only_if and other):
                 res.add("held")
             elif only and not both and sure and (other or kind == "exit" and self._closed(f)):
                 res.add("refuted")
@@ -382,12 +399,12 @@ class CondShapes:
 
         quiet = re.sub(r"\"[^\"]*\"|'[^']{3,}'", lambda q: "x" * len(q.group(0)), text)  # "usage: x" is no clause break
 
-        def add(f, preds, neg, kind, m, off, span, words):
+        def add(f, preds, neg, kind, m, off, span, words, only_if=False):
             cons = self._consequence(kind, m)
             if cons is None:
                 return
             ps = [(p[1] if neg else p[0]) if isinstance(p, tuple) else sx.lnot(p) if neg else p for p in preds]
-            res, at = self._decide(f, ps, cons, kind)
+            res, at = self._decide(f, ps, cons, kind, only_if)
             if res is None:
                 return
             said = " ".join(words.split())
@@ -417,6 +434,7 @@ class CondShapes:
                 preds, n = got
                 end, neg = m.end() + n, m.group(1).lower() == "unless"
             last = (f, preds, neg)
+            only_if = m.group(1).lower().startswith("only")
             # the consequence before: "returns 1 if ..."
             pre = text[start:m.start()]
             best = None
@@ -426,17 +444,20 @@ class CondShapes:
                         best = (kind, c)
             tail = text[end:]
             before = best is not None and len(pre) - best[1].end() <= 45 and not _NEG.search(pre[:best[1].start()]) and \
-                not re.search(r"\b(?:and|then|which|that|before)\b", pre[best[1].end():])
+                not re.search(r"\b(?:and|or|then|which|that|before)\b", pre[best[1].end():]) and \
+                not re.search(r"\b(?:or|either)\b[^,;]*$", pre[:best[1].start()], re.I)
             if before:
-                add(f, preds, neg, best[0], best[1], start, (start + best[1].start(), end), text[start + best[1].start():end])
+                add(f, preds, neg, best[0], best[1], start, (start + best[1].start(), end), text[start + best[1].start():end], only_if)
             # the consequence after: "if ..., it exits"
             else:
                 a = re.match(r"\s*(?:\([^)]{0,60}\)\s*)?,?\s*(?:then\s+)?(?:it\s+|the\s+function\s+|sub_[0-9a-fA-F]+\s+|control\s+)?", tail)
                 if a:
                     for kind, rx in self.CONS:
                         c = rx.match(tail, a.end())
+                        if c and re.match(r"\s*,?\s*or\b", tail[c.end():]):
+                            break  # "returns 0 or 1": one of several outcomes, not read
                         if c:
-                            add(f, preds, neg, kind, c, end, (m.start(), end + c.end()), text[m.start():end + c.end()])
+                            add(f, preds, neg, kind, c, end, (m.start(), end + c.end()), text[m.start():end + c.end()], only_if)
                             break
             # "..., 0 otherwise" and "; otherwise it calls sub_X"
             if re.match(r"\s*(?:\([^)]{0,60}\)\s*)?,?\s*(?:and|or)\s+(?![^.;]{0,40}\botherwise\b)", tail):
@@ -451,6 +472,8 @@ class CondShapes:
             if o and not _IF.search(tail, 0, o.start()):
                 for kind, rx in self.CONS:
                     c = rx.match(tail, o.end())
+                    if c and re.match(r"\s*,?\s*or\b", tail[c.end():]):
+                        break
                     if c:
                         add(f, preds, not neg, kind, c, end, (end + o.start(), end + c.end()), tail[o.start():c.end()])
                         break

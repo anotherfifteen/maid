@@ -32,7 +32,7 @@ def build(request, tmp_path_factory):
 
 def _check(build, fn, text):
     ck, syms, _ = build
-    names = {k: f"sub_{syms[k]:x}" for k in ("big", "same", "ready", "guard", "plain")}
+    names = {k: f"sub_{syms[k]:x}" for k in ("big", "same", "ready", "guard", "plain", "looks")}
     text = text.format(**names)
     return ck.check({"claim": text, "kind": "behavior"}, {"kind": "func", "lo": syms[fn]}), text
 
@@ -48,6 +48,9 @@ TRUE = [
     ("guard", "{guard} exits with status 2 when {ready} returns a non-zero value."),
     ("guard", "{guard} likely exits or takes a different path if {ready} returns zero."),
     ("plain", "{plain} calls puts if edi is equal to 5."),
+    ("big", "{big} returns 0 or 1 if edi is greater than 1000."),
+    ("big", "{big} returns either 0 or 1 if edi is greater than 1000."),
+    ("big", "If edi is greater than 1000, {big} returns 0 or 1."),
 ]
 FALSE = [
     ("big", "{big} returns 1 if edi is less than 1000."),
@@ -83,3 +86,17 @@ def test_a_condition_the_code_does_not_test_says_nothing(build):
     for text in ("{plain} returns 1 if the user is an administrator.", "{big} logs an error if the file is missing."):
         r, t = _check(build, "plain" if "plain" in text else "big", text)
         assert r.result == "unknown", (t, r.text())
+
+
+def _facts(build, fn, text):
+    return [f.result for f in _check(build, fn, text)[0].facts if f.shape == "cond"]
+
+
+def test_only_if_is_not_held_when_it_also_happens_elsewhere(build):
+    assert "held" not in _facts(build, "big", "{big} returns 1 only if edi is greater than 2000.")
+    if build[2] == "-O1":
+        assert "held" in _facts(build, "plain", '{plain} prints "five" only if edi is equal to 5.')
+
+
+def test_a_string_passed_to_a_compare_is_not_printed(build):
+    assert not _facts(build, "looks", '{looks} prints "secret" if esi is equal to 5.')
