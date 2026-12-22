@@ -50,7 +50,9 @@ NULL_FAILS = {"fopen", "fopen64", "malloc", "calloc", "realloc", "getenv", "strc
 NEG_FAILS = {"ptrace", "open", "open64", "openat", "socket", "connect", "bind", "listen", "accept", "read", "write",
              "recv", "send", "fork", "pipe", "stat", "fstat", "lseek", "mprotect", "execve", "unlink", "ioctl"}
 EXITS = {"exit", "_exit", "_Exit", "quick_exit", "abort", "ExitProcess", "__stack_chk_fail", "__fortify_fail",
-         "__assert_fail", "TerminateProcess"}
+         "__assert_fail", "TerminateProcess", "err", "errx", "verr", "verrx"}
+STATUS = {"exit", "_exit", "_Exit", "quick_exit", "ExitProcess", "err", "errx", "verr", "verrx"}  # status first
+MAY_EXIT = EXITS | {"error", "longjmp", "siglongjmp", "__cxa_throw", "pthread_exit", "ExitThread", "raise", "kill", "__cxa_rethrow"}
 PRINTS = {  # output calls -> the arguments whose text they write
     "puts": (0,), "fputs": (0,), "perror": (0,), "fwrite": (0,), "write": (1,), "printf": range(0, 6), "wprintf": range(0, 6),
     "fprintf": range(1, 6), "dprintf": range(1, 6), "__printf_chk": range(1, 6), "__fprintf_chk": range(2, 6),
@@ -58,7 +60,7 @@ PRINTS = {  # output calls -> the arguments whose text they write
 _IF = re.compile(r"\b(only\s+if|only\s+when|if|when|unless)\b\s+(so\b|not\b(?=\s*,)|)", re.IGNORECASE)
 _BREAK = re.compile(r"[;.](?=\s|$)|,\s+(?:and\s+)?(?=if\b|when\b)|:\s")
 _HEAD = r"\b(?:then\s+|it\s+|immediately\s+)?"
-_NEG = re.compile(r"\b(?:not|never|without|cannot|no\s+longer|neither|nor|instead\s+of)\b|n't\b", re.IGNORECASE)
+_NEG = re.compile(r"\b(?:not|never|without|cannot|no\s+longer|neither|nor|instead\s+of|except|other\s+than|but|even|regardless)\b|n't\b", re.IGNORECASE)
 
 
 def _int(s: str) -> int:
@@ -277,9 +279,14 @@ class CondShapes:
             hit = (lambda p: a in p.trace)
         elif kind == "status":
             v = _int(m.group(1)) & 0xffffffff
-            hit = (lambda p: any((c.name or "").split("@")[0] in EXITS and sx.trunc(c.args[0], 32).const == v for c in p.calls))
+
+            def hit(p):
+                codes = [sx.trunc(c.args[0], 32).const for c in p.calls if (c.name or "").split("@")[0] in STATUS]
+                return True if v in codes else None if None in codes or self._leaves(p.calls) else False
         elif kind == "exit":
-            hit = (lambda p: any((c.name or "").split("@")[0] in EXITS for c in p.calls))
+            def hit(p):
+                return True if any((c.name or "").split("@")[0] in EXITS for c in p.calls) else \
+                    None if self._leaves(p.calls) else False
         else:
             want = " ".join(m.group(1).split()).rstrip(" .:")
             if not want:
@@ -387,9 +394,26 @@ class CondShapes:
         return (res.pop() if len(res) == 1 else None), addrs
 
     def _closed(self, f) -> bool:
-        """No call in f leads anywhere that could exit: only imports, none of them an exit."""
-        return all((c.name or "").split("@")[0] not in EXITS and c.target is not None
-                   and not (c.name or "").startswith("sub_") for c in self.calls([f]))
+        """No call in f leads anywhere that could exit."""
+        return not any((c.name or "").split("@")[0] in EXITS for c in self.calls([f])) and not self._leaves(self.calls([f]))
+
+    def _leaves(self, calls, depth: int = 3) -> bool:
+        """Whether a call other than a plain exit may end the program: one of unknown target, or into code
+        of this binary (whatever its symbol is called) that does or could, up to a few levels down."""
+        for c in calls:
+            nm, t = (c.name or "").split("@")[0], c.target
+            if nm in EXITS and depth == 3:
+                continue
+            if nm in MAY_EXIT or t is None and not nm:
+                return True
+            sec = self.b.section_for(t) if t is not None and t not in self.ex._plt else None
+            if sec is None or not sec.exec:
+                continue  # an import
+            f = self.func(t)
+            if f is None or f.lo != t or not depth or any(p.end != "ret" for p in self.paths(f)) or not self.paths(f) or \
+                    self._leaves(self.calls([f]), depth - 1):
+                return True
+        return False
 
     def _cond(self, text: str, task: dict) -> list:
         from .claimcheck import Fact
@@ -445,6 +469,7 @@ class CondShapes:
             tail = text[end:]
             before = best is not None and len(pre) - best[1].end() <= 45 and not _NEG.search(pre[:best[1].start()]) and \
                 not re.search(r"\b(?:and|or|then|which|that|before)\b", pre[best[1].end():]) and \
+                not _NEG.search(pre[best[1].end():]) and \
                 not re.search(r"\b(?:or|either)\b[^,;]*$", pre[:best[1].start()], re.I)
             if before:
                 add(f, preds, neg, best[0], best[1], start, (start + best[1].start(), end), text[start + best[1].start():end], only_if)

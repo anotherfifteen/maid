@@ -1,4 +1,5 @@
 /* Branches whose direction a claim can get backwards: tests/test_claimcheck3.py. */
+#include <err.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,8 +24,17 @@ __attribute__((noinline)) int looks(const char *a, int x) {
     puts("secret");
     return 9;
 }
+__attribute__((noinline)) void die(int x) { if (x != 77) { puts("dying"); exit(x); } }
+__attribute__((noinline)) int helper(int x) {
+    if (x == 5) die(3);
+    return x + 2;
+}
+__attribute__((noinline)) int fails(int x) {
+    if (x == 5) errx(4, "five");
+    return x + 3;
+}
 
 int main(int argc, char **argv) {
     guard(argc);
-    return big(argc) + same(argv[0]) + plain(argc) + looks(argv[0], argc);
+    return big(argc) + same(argv[0]) + plain(argc) + looks(argv[0], argc) + helper(argc) + fails(argc);
 }

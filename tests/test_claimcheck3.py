@@ -32,7 +32,7 @@ def build(request, tmp_path_factory):
 
 def _check(build, fn, text):
     ck, syms, _ = build
-    names = {k: f"sub_{syms[k]:x}" for k in ("big", "same", "ready", "guard", "plain", "looks")}
+    names = {k: f"sub_{syms[k]:x}" for k in ("big", "same", "ready", "guard", "plain", "looks", "helper", "fails")}
     text = text.format(**names)
     return ck.check({"claim": text, "kind": "behavior"}, {"kind": "func", "lo": syms[fn]}), text
 
@@ -48,6 +48,11 @@ TRUE = [
     ("guard", "{guard} exits with status 2 when {ready} returns a non-zero value."),
     ("guard", "{guard} likely exits or takes a different path if {ready} returns zero."),
     ("plain", "{plain} calls puts if edi is equal to 5."),
+    ("big", "{big} returns 0 except when edi is greater than 1000."),
+    ("big", "{big} returns 0 except if edi is greater than 1000."),
+    ("helper", "{helper} exits if edi is equal to 5."),
+    ("fails", "{fails} exits if edi is equal to 5."),
+    ("fails", "{fails} exits with status 4 if edi is equal to 5."),
     ("big", "{big} returns 0 or 1 if edi is greater than 1000."),
     ("big", "{big} returns either 0 or 1 if edi is greater than 1000."),
     ("big", "If edi is greater than 1000, {big} returns 0 or 1."),
