@@ -45,8 +45,15 @@ __attribute__((noinline)) int formats(int x) {
     return x + 6;
 }
 __attribute__((noinline)) long wide(int x) { return x == 5 ? 0x100000001L : 2; }
+__attribute__((noinline)) int letters(int x) {
+    if (x == 5) printf("%c%c%c%c", 'f', 'i', 'v', 'e');
+    else if (x == 6) { putchar('s'); putchar('i'); putchar('x'); }
+    else if (x == 7) { fputs("sev", stdout); fputs("en", stdout); }
+    else { puts("five"); puts("six"); puts("seven"); }
+    return x + 7;
+}
 
 int main(int argc, char **argv) {
     guard(argc);
-    return big(argc) + same(argv[0]) + plain(argc) + looks(argv[0], argc) + helper(argc) + fails(argc) + hidden(argc) + formats(argc) + (int)wide(argc);
+    return big(argc) + same(argv[0]) + plain(argc) + looks(argv[0], argc) + helper(argc) + fails(argc) + hidden(argc) + formats(argc) + (int)wide(argc) + letters(argc);
 }

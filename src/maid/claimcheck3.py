@@ -57,6 +57,7 @@ PRINTS = {  # output calls -> the arguments written as they are
     "puts": (0,), "fputs": (0,), "perror": (0,), "fwrite": (0,), "write": (1,), "MessageBoxA": (1, 2), "OutputDebugStringA": (0,),
     "wprintf": (), "MessageBoxW": ()}  # wide text is not read
 FORMATS = {"printf": 0, "fprintf": 1, "dprintf": 1, "__printf_chk": 1, "__fprintf_chk": 2, "syslog": 1}  # -> the format
+_WRITES = re.compile(r"put|print|write|ostream|console|message|syslog|perror|warn|^v?errx?$|^send|^error|display|splice", re.IGNORECASE)
 _DIRECTIVE = re.compile(r"%(?:%|[-+ #0']*\d*(\.\d+)?(?:hh|h|ll|l|j|z|t|L|q)?([diouxXcspnfFeEgGaAm]))")
 _IF = re.compile(r"\b(only\s+if|only\s+when|if|when|unless)\b\s+(so\b|not\b(?=\s*,)|)", re.IGNORECASE)
 _BREAK = re.compile(r"[;.](?=\s|$)|,\s+(?:and\s+)?(?=if\b|when\b)|:\s")
@@ -307,7 +308,7 @@ class CondShapes:
                     texts = self._printed(c)
                     if any(t is not None and " ".join(t.split()).startswith(want) for t in texts):
                         return True
-                    if None in texts or any(want in " ".join((self._text(a) or "").split()) for a in c.args[:6]):
+                    if None in texts or any(t and want.startswith(" ".join(t.split())) for t in texts) or any(want in " ".join((self._text(a) or "").split()) for a in c.args[:6]):
                         got = None  # text not shown here, or handed to a call (strcmp, "%p") that may not print it
                 return got
 
@@ -441,7 +442,7 @@ class CondShapes:
                 out = [t[:size] if t is not None and size is not None else None for t in out]
             return out
         if nm not in FORMATS:
-            return []
+            return [None] if _WRITES.search(nm) else []  # putchar, vprintf, a stream: output, not read here
         at = FORMATS[nm]
         fmt = self._text(args[at]) if at < len(args) else None
         if fmt is None:
@@ -454,6 +455,8 @@ class CondShapes:
             if m.group(2) is None:
                 continue
             i += 1
+            if None not in out:
+                out.append(None)  # the line as a whole is not rendered ("%c%c", "%s%s")
             if m.group(2) == "s":
                 out.append(self._text(args[i]) if i < len(args) and not m.group(1) else None)
         return out
@@ -465,7 +468,7 @@ class CondShapes:
             nm, t = (c.name or "").split("@")[0], c.target
             sec = self.b.section_for(t) if t is not None and t not in self.ex._plt else None
             if sec is None or not sec.exec:
-                if t is None and not nm or depth < 3 and (nm in PRINTS or nm in FORMATS or nm in MAY_EXIT):
+                if t is None and not nm or depth < 3 and (nm in PRINTS or _WRITES.search(nm) or nm in MAY_EXIT):
                     return True
                 continue  # an import; the caller reads the arguments of its own prints
             f = self.func(t)
