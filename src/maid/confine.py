@@ -124,10 +124,23 @@ def _check_writable(rw: list[str]) -> None:
 
 
 def _python_paths() -> list[str]:
+    """Folders Python and maid load code from, bound read-only. Never the working folder (sys.path[0]
+    is it, or '' / '.', under `python -m`), and never the home folder or a folder above it: that would
+    put the user's files in the sandbox (setup_inside refuses to run if it sees them)."""
+    home = os.path.realpath(os.path.expanduser("~"))
+    cwd = os.path.realpath(os.getcwd())
     ps = {sys.prefix, sys.base_prefix, sys.exec_prefix, os.path.dirname(os.path.realpath(sys.executable)),
           os.path.dirname(os.path.dirname(os.path.realpath(__file__)))}
-    ps |= {p for p in sys.path if p and os.path.isabs(p)}
-    return _dedupe([os.path.realpath(p) for p in ps if os.path.exists(p)])
+    ps |= {p for p in sys.path if p not in ("", ".") and os.path.isabs(p)}
+    out = []
+    for p in ps:
+        if not os.path.exists(p):
+            continue
+        r = os.path.realpath(p)
+        if r == cwd or r == "/" or r == home or home.startswith(r.rstrip(os.sep) + os.sep):
+            continue
+        out.append(r)
+    return _dedupe(out)
 
 
 def _state_files() -> list[tuple[str, str]]:
