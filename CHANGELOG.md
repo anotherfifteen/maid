@@ -9,6 +9,12 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Fixed
 
+- `python -m maid` from the home folder was refused ("this process sees the home folder"). Python puts
+  the working folder on its module path and the confinement mounted every entry of that path read-only,
+  so the whole home folder was visible inside (from any other folder, that folder was). The working
+  folder and anything that holds the home folder are no longer mounted as Python folders; if Python or
+  maid itself is installed in such a folder, maid says so and runs nothing.
+
 - Forged evidence, rechecked (docs/REVIEW.md S1, 2026-12-12). The S1 name escaping holds, but four other
   routes let the sample's own text pass for tool output. A string such as
   `call 0x1030 ; <CreateRemoteThread@plt>` (printed on the line that loads it, or as a strings.find

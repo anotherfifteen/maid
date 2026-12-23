@@ -115,19 +115,32 @@ def _dedupe(paths: list[str]) -> list[str]:
 
 
 def _check_writable(rw: list[str]) -> None:
-    home = os.path.realpath(os.path.expanduser("~"))
     for p in rw:
-        if p in ("/", home) or home.startswith(p.rstrip(os.sep) + os.sep):
+        if _holds_home(p):
             raise ConfineError(f"the analysis would get write access to {p}, which holds your home folder. "
                                "Name an output folder of its own (--out DIR / --db DIR/maid.db).")
         os.makedirs(p, exist_ok=True)
 
 
+def _holds_home(p: str) -> bool:
+    home = os.path.realpath(os.path.expanduser("~"))
+    return p == home or home.startswith(p.rstrip(os.sep) + os.sep)
+
+
 def _python_paths() -> list[str]:
-    ps = {sys.prefix, sys.base_prefix, sys.exec_prefix, os.path.dirname(os.path.realpath(sys.executable)),
-          os.path.dirname(os.path.dirname(os.path.realpath(__file__)))}
-    ps |= {p for p in sys.path if p and os.path.isabs(p)}
-    return _dedupe([os.path.realpath(p) for p in ps if os.path.exists(p)])
+    """The folders Python itself needs. The interpreter's and maid's own are required; sys.path adds the rest.
+    `python -m maid` puts the working folder on sys.path: that is the user's folder, not Python's, so it
+    is left out, and so is any entry that holds the home folder."""
+    need = {os.path.realpath(p) for p in
+            (sys.prefix, sys.base_prefix, sys.exec_prefix, os.path.dirname(os.path.realpath(sys.executable)),
+             os.path.dirname(os.path.dirname(os.path.realpath(__file__)))) if os.path.exists(p)}
+    for p in sorted(need):
+        if _holds_home(p):
+            raise ConfineError(f"Python or maid is installed in {p}, which holds your home folder, so the "
+                               "analysis would see all of it. Install maid in a folder of its own (a venv).")
+    cwd = os.path.realpath(os.getcwd())
+    extra = {os.path.realpath(p) for p in sys.path if p and os.path.isabs(p) and os.path.exists(p)}
+    return _dedupe([*need, *(p for p in extra if p != cwd and not _holds_home(p))])
 
 
 def _state_files() -> list[tuple[str, str]]:
@@ -626,6 +639,7 @@ def launch(args, argv: list[str]) -> int:
             raise ConfineError(why)
         ro, rw = _paths(args)
         _check_writable(rw)
+        python = _python_paths()
         for k in ("endpoint", "fallback_endpoint", "judge_endpoint", "synth_endpoint"):  # ask here, once
             if k != "endpoint" or getattr(args, "model", None) != "heuristic":
                 _allow_remote(k.replace("_", "-"), getattr(args, k, None))
@@ -687,7 +701,7 @@ def launch(args, argv: list[str]) -> int:
         procs_n = (getattr(args, "procs", 0) or 0) + 1
         if mac:
             ports = [r["port"] for r in relays] + [cfg["broker_port"]]
-            profile = sbpl_profile(_python_paths() + ro, rw, cfg["state_dir"], run_dir, ports)
+            profile = sbpl_profile(python + ro, rw, cfg["state_dir"], run_dir, ports)
             argv_full = [tool, "-p", profile, *child]
             return procs.run_confined(argv_full, env, cwd, None, stdin_ok, None)
         prog = seccomp_program(trace)
@@ -701,7 +715,7 @@ def launch(args, argv: list[str]) -> int:
         elif not os.environ.get("MAID_CONFINE_QUIET"):
             print("maid: note: no seccomp filter on this CPU architecture (x86-64 only); namespaces and the "
                   "file view still apply", file=sys.stderr)
-        b = bwrap_argv(tool, _python_paths() + ro, rw, _state_files(), run_dir, cwd, sfd, trace)
+        b = bwrap_argv(tool, python + ro, rw, _state_files(), run_dir, cwd, sfd, trace)
         code = procs.run_confined([*b, *child], env, cwd, sfd, stdin_ok, procs.cgroup_wrapper(procs_n * mem))
         if code == procs.CGROUP_SETUP_FAILED:
             print("maid: the confined analysis did not start: systemd-run (the memory-capped scope around it) or "
@@ -730,11 +744,15 @@ def status() -> tuple[bool, str]:
     if not tool:
         return False, why
     from . import procs
+    try:
+        python = _python_paths()
+    except ConfineError as e:
+        return False, str(e)
     if sys.platform == "darwin":
-        prof = sbpl_profile(_python_paths(), [], tempfile.gettempdir(), tempfile.gettempdir(), [])
+        prof = sbpl_profile(python, [], tempfile.gettempdir(), tempfile.gettempdir(), [])
         argv = [tool, "-p", prof, sys.executable, "-s", "-c", "pass"]
     else:
-        argv = [*bwrap_argv(tool, _python_paths(), [], [], tempfile.gettempdir(), "/", None, False),
+        argv = [*bwrap_argv(tool, python, [], [], tempfile.gettempdir(), "/", None, False),
                 sys.executable, "-s", "-c", "pass"]
     code = procs.run_confined(argv, {"PATH": "/usr/bin:/bin"}, "/", None, False, None, quiet=True)
     return (code == 0), ("works" if code == 0 else f"the probe failed (exit {code})")
