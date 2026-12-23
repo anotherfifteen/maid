@@ -228,7 +228,10 @@ def flow_values(binary, f, blocks: list, starts=()) -> tuple[dict[int, dict[str,
         return s.regs
 
     work = sorted(into, reverse=True)
-    while work:
+    while work or (left := [bl.start for bl in blocks if not bl.pad and bl.start not in into]):
+        if not work:  # a loop nothing seen here enters: something else does, with values unknown
+            into[left[0]] = lost(left[0])
+            work.append(left[0])
         bl = index[work.pop()]
         out = through(bl)
         for t in bl.succs:
