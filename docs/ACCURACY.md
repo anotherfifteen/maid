@@ -839,6 +839,25 @@ before the unmarked ones. Nothing else moves: what is stated, unsure or struck i
 was 16/17, on claims the cut was noticed on. Many sure claims are plain facts (what calls what, what a short
 function computes), so the mark says a claim is likely true, not that it is important.
 
+**The same check on real tools (2026-12-23).** Eight open-source tools that no bench or tuning had used
+(cabextract, dos2unix, duff, entr, figlet, jhead, par, pwgen), built with gcc and clang at -O1, -O2 and -Os and
+stripped. Same bar, written down before the run. The marks are the ones the reports gave, on up to 12 sure and 8
+unmarked claims a tool drawn at random, graded against source and disassembly without the marks.
+
+| 8 unread real tools | true | 95% interval |
+|---|---|---|
+| sure | **87/96 (91%)** | 83-95% |
+| sure, without plain facts | 64/73 (88%) | 78-93% |
+| unmarked | 44/64 (69%) | 57-79% |
+
+The difference is 22 points (interval 7 to 35, tools resampled). It passes, the 90% part by one claim. Nine sure
+claims were noted as borderline while grading, four of them counted true: had every borderline claim gone one
+way the rate would be 83/96 (86%) or 92/96 (96%). By tool it runs from 9/12 (figlet, par) to 12/12 (duff, entr,
+pwgen). The nine false ones mostly get one detail wrong: a register, a branch direction, an address. The
+marks were rarer than on generated programs: of 1,603 claims 27% sure, 30% unmarked, 43% unsure. So on real
+software read "sure" as about nine in ten, not 97%, and an unmarked claim as about two in three. The cut stays
+at 0.85. One grader; these claims are now read and can't test a later change.
+
 **Tried and dropped: letting the 9B repair its doubtful claims.** It rewrote 298 development claims under 0.70
 from the whole function; 143 rewrites then scored 0.70 or more, and of 80 graded blind 70 were true (88%). The
 bar was 95%. It mended 21 of 23 false claims but broke 8 of 57 true ones, and the judge did not notice.
