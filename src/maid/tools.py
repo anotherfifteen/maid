@@ -145,6 +145,7 @@ class Tools:
         except Exception:  # noqa: BLE001 - tools without a store (a call-graph pass): the defaults
             self.limits = Limits()
         self._symex = None
+        self._part_of = None  # (function start, its cfg lines, its value lines, its paths): part_view
 
     # ------------------------------------------------------------------ dispatch
     def call(self, name: str, args: dict) -> list[str]:
@@ -567,6 +568,28 @@ class Tools:
         if not lines:
             return None
         return self.store.put("values.view", VERSION, {"addr": f"{f.lo:#x}"}, "\n".join(lines), result, f.lo, f.hi)
+
+    def part_view(self, func: int, lo: int, hi: int) -> str | None:
+        """values.view for one part of a long function (values.part_lines). None when nothing was computed."""
+        from . import symex, values
+        f = function_at(self.b, func)
+        if f is None or f.kind != "func":
+            return None
+        try:
+            if self._part_of is None or self._part_of[0] != f.lo:  # a function's parts come one after another
+                if self._symex is None:
+                    self._symex = symex.Executor(self.b)
+                cfg_lines = cfg.render(self.b, f.lo, f.hi, f"function {f.name}", self.name, lambda ins: [], self.render)
+                self._part_of = (f.lo, cfg_lines, values.render(self.b, f, self._symex)[0],
+                                 self._symex.run(f.lo, f.lo, f.hi) if self.b.bitness == 64 else [])
+            _, cfg_lines, value_lines, paths = self._part_of
+            lines = values.part_lines(self.b, f, lo, hi, cfg_lines, value_lines, paths)
+        except Exception:  # noqa: BLE001 - optional evidence: a bug here costs this record, not the task
+            return None
+        if not lines:
+            return None
+        return self.store.put("values.view", VERSION, {"addr": f"{f.lo:#x}", "part": f"{lo:#x}"}, "\n".join(lines),
+                              {"part": [lo, hi]}, lo, hi)
 
     def trace_view(self, addr: int) -> str | None:
         """What the runs of the user's trusted program showed for the function at addr: calls with their

@@ -1584,7 +1584,7 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--values", choices=["on", "off"], default="off",
                         help="on: each function task also gets a values.view record computed by symbolic "
                              "execution (what each call receives and from where, the stack buffers written, the "
-                             "return values), for the writer to read and cite. Off until a graded run measures it")
+                             "return values), and each part of a long function one about that part, for the writer to read and cite. Off until a graded run measures it")
         sp.add_argument("--model-seed", type=int, help="the author's sampling seed (default 1); another seed repeats "
                                                        "a measurement against run-to-run writer variance")
         sp.add_argument("--reason-first", action="store_true",

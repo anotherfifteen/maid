@@ -137,7 +137,16 @@ def _chunk_gather(tools: Tools, t: dict) -> list[str]:
     p = t["payload"]
     ev = tools.disasm_range(t["lo"], t["hi"], label=f"function sub_{int(p['func'], 16):x} part {p['part']}/{p['parts']}")
     first = [tools.xrefs_to(int(p["func"], 16))] if p.get("part") == 1 else []
-    return ev + first + _sigs(tools, t) + _keys(tools, t) + _emulate(tools, t, ev) + _hash_check(tools, t, ev)
+    return (ev + _part_values(tools, t) + first + _sigs(tools, t) + _keys(tools, t) + _emulate(tools, t, ev)
+            + _hash_check(tools, t, ev))
+
+
+def _part_values(tools: Tools, t: dict) -> list[str]:
+    """What code computes about this part and how it is reached, when the run turned it on (`--values on`)."""
+    if not getattr(tools, "values", False):
+        return []
+    ev = tools.part_view(int(t["payload"]["func"], 16), t["lo"], t["hi"])
+    return [ev] if ev else []
 
 
 def _flow(tools: Tools, t: dict) -> list[str]:

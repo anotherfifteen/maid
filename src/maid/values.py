@@ -18,7 +18,10 @@ the writer sees, so its effect needs a graded run (docs/DECISIONS.md).
 
 from __future__ import annotations
 
+import re
+
 from . import symex as sx
+from .glosses import arity
 from .symex import S
 
 ARGREGS = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
@@ -76,14 +79,15 @@ def render(binary, f, ex: sx.Executor) -> tuple[list[str], dict]:
         prev = 0
         for c in p.calls:
             set_here = {fam for _, fam, _, n in p.writes if prev < n <= c.n}
-            row = calls.setdefault(c.site, {"name": c.name or (f"sub_{c.target:x}" if c.target else "?"), "args": {}})
-            for k, r in enumerate(regs[:len(c.args)]):
+            row = calls.setdefault(c.site, {"name": c.name or (f"sub_{c.target:x}" if c.target else "through a pointer"), "args": {}})
+            takes = arity(c.name) if c.name else None
+            for k, r in enumerate(regs[:len(c.args)][:takes]):
                 # an argument is shown when the code set it since the last call. A register still holding
                 # this function's own argument is passed over (it may or may not be one of the callee's);
                 # the list stops at the first register that is neither: a leftover of the last call
                 if k >= 4:
                     break
-                if r in set_here:
+                if r in set_here or takes is not None:  # a known import reads every register it takes
                     row["args"].setdefault(k, set()).add(c.args[k])
                 elif c.args[k] is not S(r + "0"):
                     break
@@ -133,3 +137,88 @@ def render(binary, f, ex: sx.Executor) -> tuple[list[str], dict]:
             f"entry, [a] is memory at a, ret@0x.. is what the call there returned"
             + ("; some paths were cut at the loop cap" if cut else ""))
     return [head] + lines[:MAX_LINES], result
+
+
+_AT = re.compile(r"^(?:; B\d+ at )?(0x[0-9a-f]+)\b")
+_GOTO = re.compile(r"goto (?:B\d+ at )?(0x[0-9a-f]+)")
+_ELSE = re.compile(r"else (?:B\d+ at )?(0x[0-9a-f]+)")
+PART_CHARS = 3800  # of one part's record: it shares the prompt with the part's own disassembly
+CALL_LOST = ("rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11")
+MAX_INTO = 8  # branches from outside a part that are listed
+
+
+def entry_values(paths: list, lo: int) -> dict[str, sx.X]:
+    """Registers whose value is the same on every followed path that first reaches lo, by family.
+    Only registers the function wrote before lo: the others still hold what the function was given."""
+    seen: list[dict[str, sx.X]] = []
+    for p in paths:
+        if lo not in p.trace:
+            continue
+        k = p.trace.index(lo)  # instructions run before the first visit; each write and call has its step
+        regs: dict[str, sx.X] = {}
+        done = [(n, 0, fam, v) for _, fam, v, n in p.writes if n <= k] + [(c.n, 1, "", c) for c in p.calls if c.n <= k]
+        for _, call, fam, v in sorted(done, key=lambda e: e[:2]):
+            if call:  # what a call leaves is its result; the registers it may overwrite are unknown
+                for r in CALL_LOST:
+                    regs[r] = S(f"?lost {r}")
+                regs["rax"] = v.ret
+            else:
+                regs[fam] = v
+        seen.append(regs)
+    if not seen:
+        return {}
+    return {r: v for r, v in seen[0].items() if all(o.get(r) is v or o.get(r) == v for o in seen[1:])}
+
+
+def part_lines(binary, f, lo: int, hi: int, cfg_lines: list[str], value_lines: list[str], paths: list) -> list[str]:
+    """What code computes about [lo, hi), one part of the long function f: how the part is reached, what
+    the registers it reads hold on entry, its branches as conditions, and the values its calls receive.
+
+    A part is read on its own (chunks.py), so its writer sees neither the condition that leads into it nor
+    where a register was set, and a long function's cfg.view does not fit beside it. Most model claims
+    about real tools are written from parts, and they are false more often than claims about whole
+    functions: 108 of 165 against 103 of 139 on 25 unseen programs."""
+    def inside(a: str) -> bool:
+        return lo <= int(a, 16) < hi
+
+    body, into, keep = [], [], False
+    for ln in cfg_lines[1:]:
+        m = _AT.match(ln)
+        if m:
+            keep = inside(m[1])
+        if keep:
+            body.append(ln)
+        elif m and any(inside(x[1]) for x in (_GOTO.search(ln), _ELSE.search(ln)) if x):
+            into.append(ln)
+    out = []
+    if into:
+        out.append("; branches elsewhere in the function that lead into this part:")
+        out += into[:MAX_INTO]
+    regs = []
+    for r, v in sorted(entry_values(paths, lo).items()):
+        text = sx.show(v)
+        if r in ("rsp", "rbp") or v.opaque or len(text) > MAX_VALUE:
+            continue
+        where = origin(binary, v, WIN_ARGREGS if sx.win64(binary) else ARGREGS)
+        regs.append(f"{r} = {text}" + (f" ({where})" if where else ""))
+    if regs:
+        out.append("; on entry to this part, on the paths followed: " + "; ".join(regs[:8]))
+    if body:
+        out.append("; its blocks and branches:")
+        out += body
+    calls = [ln for ln in value_lines if (m := _AT.match(ln)) and inside(m[1])]
+    if calls:
+        out.append("; values its calls receive:")
+        out += calls
+    if not out:
+        return []
+    head = (f"; computed for the part [{lo:#x}, {hi:#x}) of function {f.name} by following its paths: rdi0 is rdi "
+            "when the function was entered, [a] is memory at a, ret@0x.. is what the call there returned")
+    kept, room = [head], PART_CHARS - len(head)
+    for ln in out:
+        room -= len(ln) + 1
+        if room < 0:
+            kept.append("; (more was computed than fits here)")
+            break
+        kept.append(ln)
+    return kept
