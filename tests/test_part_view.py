@@ -9,13 +9,13 @@ import subprocess
 import pytest
 
 from conftest import CC
-from maid import chunks, symex, values
+from maid import cfg, chunks, symex, values
 from maid.agent import shown_addrs, shown_evidence
 from maid.binary import Binary
 from maid.db import connect, set_meta
 from maid.evidence import EvidenceStore
 from maid.glosses import arity
-from maid.inventory import inventory
+from maid.inventory import Item, inventory
 from maid.roles import make_context
 from maid.tools import Tools
 
@@ -61,7 +61,7 @@ def test_each_part_gets_only_its_own_calls_and_branches(parts):
     for lo, hi in ps:
         rec = tools.store.get(tools.part_view(f.lo, lo, hi))
         assert (rec["lo"], rec["hi"]) == (lo, hi) and len(rec["text"]) <= values.PART_CHARS + 60
-        body = rec["text"].split("; its blocks and branches:")[1]
+        body = rec["text"].split("; its blocks and branches, and the values its calls receive:")[1]
         for ln in body.splitlines():
             if m := re.match(r"(0x[0-9a-f]+):", ln):
                 assert lo <= int(m[1], 16) < hi, ln
@@ -72,7 +72,7 @@ def test_a_part_is_told_which_outside_branch_leads_into_it(parts):
     tools = _tools(b, d, "into")
     far = 0
     for lo, hi in ps[1:]:
-        head = tools.store.get(tools.part_view(f.lo, lo, hi))["text"].split("; its blocks and branches:")[0]
+        head = tools.store.get(tools.part_view(f.lo, lo, hi))["text"].split("; its blocks and branches, and the values its calls receive:")[0]
         outside = [int(m, 16) for m in re.findall(r"^(0x[0-9a-f]+): (?:if|goto)", head, re.M)]
         assert all(not lo <= a < hi for a in outside)
         assert not outside or "lead into this part" in head
@@ -80,26 +80,25 @@ def test_a_part_is_told_which_outside_branch_leads_into_it(parts):
     assert far  # `if (n > 100) goto end` leaves the first part for a later one
 
 
-def test_entry_values_are_those_every_path_agrees_on(parts):
+def _flow(b, lo, hi, *starts):
+    f = Item("func", lo, hi, "f", ".text", "test")
+    return values.flow_values(b, f, symex.Executor(b), cfg.build(b, lo, hi, b.name_of, None), frozenset(starts))
+
+
+def test_entry_values_hold_on_every_path(parts):
     b, f, ps, _ = parts
-    ex = symex.Executor(b)
-    paths = ex.run(f.lo, f.lo, f.hi)
-    got = values.entry_values(paths, ps[1][0])
-    shown = {symex.show(v) for v in got.values() if not v.opaque}
-    assert "rsi0" in shown  # argv is kept in a callee-saved register for the whole function
-    # total differs between paths, so nothing is said about the register that holds it
-    states = [dict(p.calls[0].regs) for p in paths if p.calls]
-    assert states and all(r not in got or got[r] is not None for r in states[0])
-    assert values.entry_values(paths, f.hi + 0x1000) == {}
+    got = _flow(b, f.lo, f.hi, ps[1][0])[0][ps[1][0]]
+    assert "rsi0" in {symex.show(v) for v in got.values()}  # argv is kept in one register for the whole function
+    # `total` is 0 or a sum by now: following a capped number of paths sees only the 0
+    assert not any(v.const is not None for v in got.values())
 
 
 def test_a_register_a_call_may_overwrite_is_not_reported(parts):
-    b, f, ps, _ = parts
-    paths = symex.Executor(b).run(f.lo, f.lo, f.hi)
+    b, f, _, _ = parts
     after = next(i.end for i in b.decode(f.lo, f.hi) if i.flow == "call")  # after strlen(argv[0])
-    got = values.entry_values(paths, after)
+    got = _flow(b, f.lo, f.hi, after)[0][after]
     assert symex.show(got["rax"]).startswith("ret@")
-    assert "rdi" not in got or got["rdi"].opaque or symex.show(got["rdi"]).startswith("?")
+    assert not {"rdi", "rsi", "rcx", "rdx"} & set(got)
 
 
 def test_known_imports_list_the_arguments_they_take_and_no_more(parts):
@@ -121,3 +120,52 @@ def test_a_part_task_holds_the_record_only_when_the_run_asks_and_still_shows_its
         assert ("values.view" in {tools.store.get(e)["tool"] for e in ctx.evidence}) == (on == "on")
         shown, _ = shown_evidence(ctx)
         assert shown_addrs(ctx, shown) == {i.addr for i in b.decode(lo, hi)}  # the record pushes no code out
+
+
+def _entry(tmp_path, body):
+    """What flow_values gives at the label `here` of a function written in assembly."""
+    if shutil.which(CC) is None:
+        pytest.skip(f"{CC} not available")
+    (tmp_path / "a.s").write_text(".intel_syntax noprefix\n.text\n.globl _start\n.globl here\n.type _start, @function\n"
+                                  ".type here, @function\n_start:\n" + body + "\n.globl stop\n.type stop, @function\nstop: ret\n"
+                                  '.section .note.GNU-stack,"",@progbits\n')
+    subprocess.run([CC, "-nostdlib", "-static", "-o", str(tmp_path / "a"), str(tmp_path / "a.s")], check=True)
+    b = Binary(str(tmp_path / "a"))
+    at = {n: a for a, (n, _) in b.symbols.items()}
+    return _flow(b, at["_start"], at["stop"], at["here"])[0].get(at["here"])
+
+
+def test_a_write_to_part_of_a_register_keeps_its_other_bytes(tmp_path):
+    got = _entry(tmp_path, "mov rax, 0x123400\nmov al, 1\nmov rbx, 0x5600\nmov bh, 7\nhere: ret\n")
+    assert (symex.show(got["rax"]), symex.show(got["rbx"])) == ("0x123401", "0x700")
+
+
+def test_a_register_an_unmodelled_instruction_changed_does_not_keep_its_old_value(tmp_path):
+    got = _entry(tmp_path, "mov rbx, 5\nmov r12, 6\ncpuid\nhere: ret\n")
+    assert "rbx" not in got and symex.show(got["r12"]) == "6"
+
+
+def test_a_part_that_starts_in_a_loop_does_not_report_the_first_round(tmp_path):
+    got = _entry(tmp_path, "mov r12, 6\nxor ebx, ebx\nhere: inc rbx\ncmp rbx, rdi\njne here\nret\n")
+    assert "rbx" not in got and symex.show(got["r12"]) == "6"
+
+
+def test_a_register_two_branches_set_differently_is_not_reported(tmp_path):
+    got = _entry(tmp_path, "mov r12, 6\nmov ebx, 1\ntest rdi, rdi\nje here\nmov ebx, 2\nhere: ret\n")
+    assert "rbx" not in got and symex.show(got["r12"]) == "6"
+
+
+def test_nothing_is_said_when_a_jump_could_land_anywhere(tmp_path):
+    assert _entry(tmp_path, "mov r12, 6\ntest rdi, rdi\nje here\njmp [rsi+rdi*8]\nhere: ret\n") is None
+
+
+def test_every_part_gets_the_calls_and_branches_in_it_however_long_the_function(parts):
+    b, f, ps, d = parts
+    calls = _flow(b, f.lo, f.hi)[1]
+    assert len(calls) > values.MAX_LINES  # more than one values.view of the function shows
+    tools = _tools(b, d, "late")
+    for lo, hi in ps[len(ps) // 2:]:
+        text = tools.store.get(tools.part_view(f.lo, lo, hi))["text"]
+        assert any(ln in text for a, ln in calls.items() if lo <= a < hi)
+        assert re.search(r"^0x[0-9a-f]+: if \(", text, re.M)
+    assert len(cfg.build(b, f.lo, f.hi, None, None)) >= len(cfg.build(b, f.lo, f.hi))

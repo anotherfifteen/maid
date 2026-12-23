@@ -102,7 +102,7 @@ def _switches(b: Binary) -> dict[int, tuple[int, list[int]]]:
     return out
 
 
-def build(b: Binary, lo: int, hi: int, names=None) -> list[Block]:
+def build(b: Binary, lo: int, hi: int, names=None, max_blocks: int | None = MAX_BLOCKS) -> list[Block]:
     names = names or (lambda a: None)
     insns = b.decode(lo, hi)
     if not insns:
@@ -121,7 +121,7 @@ def build(b: Binary, lo: int, hi: int, names=None) -> list[Block]:
     blocks: list[Block] = []
     for ins in insns:
         if ins.addr in leaders or not blocks:
-            if len(blocks) >= MAX_BLOCKS:
+            if max_blocks is not None and len(blocks) >= max_blocks:
                 break
             blocks.append(Block(ins.addr, []))
         blocks[-1].insns.append(ins)
@@ -177,15 +177,16 @@ def _noreturn_call(ins: Insn, names) -> bool:
     return n.split("@")[0].lstrip("_") in {x.lstrip("_") for x in NORETURN}
 
 
-def render(b: Binary, lo: int, hi: int, label: str, names, strings, render_ins) -> list[str]:
+def render(b: Binary, lo: int, hi: int, label: str, names, strings, render_ins,
+           max_blocks: int | None = MAX_BLOCKS) -> list[str]:
     """names(addr) -> name or None; strings(ins) -> string literals the instruction references;
     render_ins(ins) -> the disassembly line (for calls)."""
-    blocks = build(b, lo, hi, names)
+    blocks = build(b, lo, hi, names, max_blocks)
     if not blocks:
         return []
     num = {bl.start: f"B{k}" for k, bl in enumerate(x for x in blocks if not x.pad)}
     out = [f"; cfg {label} [{lo:#x}, {hi:#x}): {len(num)} blocks"
-           + (" (truncated)" if blocks[-1].end < hi and len(blocks) >= MAX_BLOCKS else "")]
+           + (" (truncated)" if blocks[-1].end < hi and len(blocks) >= (max_blocks or len(blocks) + 1) else "")]
     for bl in blocks:
         if bl.pad:
             continue
