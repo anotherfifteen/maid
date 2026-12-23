@@ -122,12 +122,12 @@ def test_a_part_task_holds_the_record_only_when_the_run_asks_and_still_shows_its
         assert shown_addrs(ctx, shown) == {i.addr for i in b.decode(lo, hi)}  # the record pushes no code out
 
 
-def _entry(tmp_path, body):
+def _entry(tmp_path, body, after="away: ret\n"):
     """What flow_values gives at the label `here` of a function written in assembly."""
     if shutil.which(CC) is None:
         pytest.skip(f"{CC} not available")
     (tmp_path / "a.s").write_text(".intel_syntax noprefix\n.text\n.globl _start\n.globl here\n.type _start, @function\n"
-                                  ".type here, @function\n_start:\n" + body + "\n.globl stop\n.type stop, @function\nstop: ret\n"
+                                  ".type here, @function\n_start:\n" + body + "\n.globl stop\n.type stop, @function\nstop: ret\n.size _start, stop-_start\n" + after +
                                   '.section .note.GNU-stack,"",@progbits\n')
     subprocess.run([CC, "-nostdlib", "-static", "-o", str(tmp_path / "a"), str(tmp_path / "a.s")], check=True)
     b = Binary(str(tmp_path / "a"))
@@ -199,3 +199,18 @@ def test_a_value_read_through_part_of_an_argument_still_comes_from_it(parts, tmp
     lines = [ln for ln in _flow(b, lo, lo + size)[1].values() if "call puts" in ln]
     assert "edi0" in lines[0] and "from this function's 1st argument" in lines[0]
     assert "from this function's 2nd argument" in lines[1]  # through two reads
+
+
+def test_nothing_is_said_when_a_switch_table_has_no_bound(tmp_path):
+    body = ("mov r12, 6\ntest rsi, rsi\nje here\njmp [t+rdi*8]\none: mov r12, 7\njmp here\ntwo: mov r12, 6\nhere: ret\n"
+            ".section .rodata\n.align 8\nt: .quad one, two, one, two, two, one\n.text\n")
+    assert _entry(tmp_path, body) is None
+    b = Binary(str(tmp_path / "a"))
+    assert cfg._switches(b) and not b.jump_tables()  # the table was read, without a bound
+
+
+def test_code_moved_out_of_the_function_that_jumps_back_in_is_an_arrival_too(tmp_path):
+    # as gcc does with an unlikely block (f.cold): it sets r12 to something else and comes back
+    body = "mov r12, 6\ntest rsi, rsi\nje away\nnop\nhere: mov rbx, 5\nret\n"
+    assert symex.show(_entry(tmp_path, body)["r12"]) == "6"
+    assert "r12" not in _entry(tmp_path, body, "away: mov r12, 7\njmp here\n")

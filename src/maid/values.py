@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import re
 
-from . import cfg
 from . import symex as sx
 from .glosses import arity
 from .symex import S
@@ -180,12 +179,19 @@ def flow_values(binary, f, blocks: list, starts=()) -> tuple[dict[int, dict[str,
     ones agree on (a total still 0, say) need not hold on the others. Here each block is stepped once from
     what all its predecessors agree on, until nothing changes. A register they differ on is unknown, so a
     value changed in a loop is too. Arrival is given for each address in starts; a call line lists the
-    arguments known at that call. Nothing is said when a jump could land anywhere."""
+    arguments known at that call. Nothing is said when it is not known where a
+    jump can land."""
     if binary.bitness != 64 or not blocks:
         return {}, {}, {}
-    tables = set(cfg._switches(binary)) | {a for a, t in binary.jump_table_details().items() if t.kind == "calls"}
+    # a table whose bound was not found may hold more targets than were read, so only proven ones count
+    details = binary.jump_table_details()
+    tables = set(binary.jump_tables()) | {a for a, t in details.items() if t.kind == "calls" and t.status == "resolved"}
     if any(i.flow == "ijump" and i.addr not in tables for bl in blocks for i in bl.insns):
         return {}, {}, {}
+    # code outside the function that jumps into it (a compiler moves unlikely blocks away) brings values not seen here
+    foreign = {i.target for insns in binary.sweep().values() for i in insns
+               if i.flow in ("jump", "cjump") and i.target is not None and f.lo < i.target < f.hi and not f.lo <= i.addr < f.hi}
+    foreign |= {t for a, d in details.items() if not f.lo <= a < f.hi for t in d.targets if f.lo < t < f.hi}
     ex = _Dated(binary)
     index = {bl.start: bl for bl in blocks}
 
@@ -200,6 +206,8 @@ def flow_values(binary, f, blocks: list, starts=()) -> tuple[dict[int, dict[str,
         s = ex.entry_state()
         s.regs = dict(into[bl.start])
         for ins in bl.insns:
+            if ins.addr in foreign:
+                s.regs, s.mem = lost(ins.addr), []
             if see is not None:
                 see(ins, s)
             if ins.flow in ("jump", "cjump", "ijump", "ret"):
