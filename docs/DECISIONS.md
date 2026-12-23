@@ -1929,5 +1929,6 @@ Heather asked for accuracy without more training of the 9B, and for maid to say 
 - **A second cut, not a higher first one.** Raising the "stated" cut to 0.85 would call about 60% of the judged
   claims unsure, most of the middle group wrongly (41 of 50 true). A separate mark loses nothing.
 - **0.85 is fixed**, like 0.70: it was chosen before the claims that tested it were read. `unsure.py` holds it.
+  A second check on 8 real tools (87/96 true) did not move it either.
 - **No repair of doubtful claims.** The 9B's rewrites were 88% true and passed its own second look, so they would
   have lowered the rate of the stated claims (ACCURACY.md, iteration 11).
