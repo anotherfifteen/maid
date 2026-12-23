@@ -176,7 +176,6 @@ def test_two_reads_of_one_address_are_two_values(tmp_path):
     got = _entry(tmp_path, "mov rax, [rdi]\nmov qword ptr [rdi], 7\njmp next\nnext: mov rbx, [rdi]\nmov r12, rbx\n"
                            "sub rbx, rax\nhere: ret\n")
     assert symex.show(got["r12"]).startswith("[rdi0]@0x") and symex.show(got["rbx"]) != "0"
-    assert values.origin(None, got["r12"], values.ARGREGS) == "from this function's 1st argument"
 
 
 def test_a_stack_slot_is_not_trusted_after_a_call(tmp_path):
@@ -189,3 +188,14 @@ def test_a_value_kept_from_the_last_round_of_a_loop_is_not_this_rounds(tmp_path)
     got = _entry(tmp_path, "xor eax, eax\nmov r12, 6\nagain: mov rbx, rax\nmov rax, [rdi]\nsub rbx, rax\nhere: dec rsi\n"
                            "jne again\nret\n")
     assert "rbx" not in got and symex.show(got["rax"]).startswith("[rdi0]@0x")
+
+
+def test_a_value_read_through_part_of_an_argument_still_comes_from_it(parts, tmp_path):
+    (tmp_path / "t.c").write_text("extern int puts(const char *); char *t[9]; int f(unsigned k, char ***p) { puts(t[k]); "
+                                  "return puts(**p); }\nint main(int c, char **v) { return f(c, &v); }\n")
+    subprocess.run([CC, "-O1", "-fno-inline", "-fno-pie", "-no-pie", "-o", str(tmp_path / "t"), str(tmp_path / "t.c")], check=True)
+    b = Binary(str(tmp_path / "t"))
+    lo, size = next((a, z) for a, (n, z) in b.symbols.items() if n == "f")
+    lines = [ln for ln in _flow(b, lo, lo + size)[1].values() if "call puts" in ln]
+    assert "edi0" in lines[0] and "from this function's 1st argument" in lines[0]
+    assert "from this function's 2nd argument" in lines[1]  # through two reads

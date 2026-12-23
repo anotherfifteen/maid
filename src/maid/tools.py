@@ -145,7 +145,7 @@ class Tools:
         except Exception:  # noqa: BLE001 - tools without a store (a call-graph pass): the defaults
             self.limits = Limits()
         self._symex = None
-        self._part_of = None  # (function start, its cfg lines, its parts' starts, registers there, call lines): part_view
+        self._part_of = None  # (function start, its cfg lines, its parts' starts, registers there, call lines, reads): part_view
 
     # ------------------------------------------------------------------ dispatch
     def call(self, name: str, args: dict) -> list[str]:
@@ -583,8 +583,8 @@ class Tools:
                 starts = frozenset(a for a, _ in chunks.plan(self.b, f.lo, f.hi, part=self.limits.part_insns)) | {lo}
                 self._part_of = (f.lo, cfg_lines, starts, *values.flow_values(
                     self.b, f, cfg.build(self.b, f.lo, f.hi, self.name, None), starts))
-            _, cfg_lines, _, arrive, calls = self._part_of
-            lines = values.part_lines(self.b, f, lo, hi, cfg_lines, arrive.get(lo, {}), calls)
+            _, cfg_lines, _, arrive, calls, reads = self._part_of
+            lines = values.part_lines(self.b, f, lo, hi, cfg_lines, arrive.get(lo, {}), calls, reads)
         except Exception:  # noqa: BLE001 - optional evidence: a bug here costs this record, not the task
             return None
         if not lines:

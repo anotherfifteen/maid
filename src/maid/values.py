@@ -27,7 +27,6 @@ from .symex import S
 
 ARGREGS = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
 WIN_ARGREGS = ("rcx", "rdx", "r8", "r9")
-_INNER = re.compile(r"\b(?:r[a-z0-9]{1,2}0|ret@0x[0-9a-f]+)\b")
 ORD = ("1st", "2nd", "3rd", "4th", "5th", "6th")
 MAX_LINES = 40
 MAX_VALUE = 60  # characters of one value: longer ones say less than the instruction does
@@ -42,8 +41,9 @@ def _stack(a: sx.X) -> bool:
     return terms == {S("rsp0"): 1}
 
 
-def origin(binary, v: sx.X, regs: tuple[str, ...]) -> str:
-    """Where a value comes from, in words the claim can repeat; "" when that is not known."""
+def origin(binary, v: sx.X, regs: tuple[str, ...], reads: dict[str, set[str]] | None = None) -> str:
+    """Where a value comes from, in words the claim can repeat; "" when that is not known.
+    reads: for a value named by the read that gave it, what the address it was read from depends on."""
     if v.opaque:
         return ""
     if v.const is not None:
@@ -52,7 +52,7 @@ def origin(binary, v: sx.X, regs: tuple[str, ...]) -> str:
     if _stack(v):
         return "a buffer in this function's stack frame"
     names = v.syms()
-    names = set(names) | {t for n in names if n.startswith("[") for t in _INNER.findall(n)}  # `[rdi0+8]@0x..`
+    names = set(names).union(*(reads[n] for n in names if n in reads)) if reads else names
     args = [ORD[k] for k, r in enumerate(regs) if r + "0" in names]
     calls = sorted(n[4:] for n in names if n.startswith("ret@"))
     for k, r in enumerate(regs):
@@ -67,9 +67,9 @@ def origin(binary, v: sx.X, regs: tuple[str, ...]) -> str:
     return ""
 
 
-def _received(binary, k: int, regs: tuple[str, ...], v: sx.X) -> str:
+def _received(binary, k: int, regs: tuple[str, ...], v: sx.X, reads: dict[str, set[str]] | None = None) -> str:
     """One argument of a call line: which it is, its value and where that comes from."""
-    where = origin(binary, v, regs)
+    where = origin(binary, v, regs, reads)
     dec = f" = {v.const}" if v.const is not None and 9 < v.const < 0x1000 else ""
     return f"{ORD[k]} {regs[k]} = {sx.show(v)}{dec}" + (f": {where}" if where else "")
 
@@ -156,17 +156,25 @@ MAX_INTO = 8  # branches from outside a part that are listed
 
 class _Dated(sx.Executor):
     """An executor whose loads say which instruction read them: `[a]@0x..`. Two reads of one address are
-    then two values, since a store or a call may lie between them."""
+    then two values, since a store or a call may lie between them. reads keeps, for each such name, the
+    names its address was computed from."""
+
+    def __init__(self, binary):
+        super().__init__(binary)
+        self.reads: dict[str, set[str]] = {}
 
     def load(self, s, a, nbytes: int, at: int) -> sx.X:
         v = super().load(s, a, nbytes, at)
         if v.op != "ld":
             return v
-        return S(f"{'?' if a.opaque else ''}[{sx.show(a)}]@{at:#x}", nbytes * 8)
+        name = f"{'?' if a.opaque else ''}[{sx.show(a)}]@{at:#x}"
+        names = a.syms()
+        self.reads[name] = set(names).union(*(self.reads[n] for n in names if n in self.reads))
+        return S(name, nbytes * 8)
 
 
-def flow_values(binary, f, blocks: list, starts=()) -> tuple[dict[int, dict[str, sx.X]], dict[int, str]]:
-    """(registers on arrival, call lines) of the 64-bit function f, true on every path through its blocks.
+def flow_values(binary, f, blocks: list, starts=()) -> tuple[dict[int, dict[str, sx.X]], dict[int, str], dict[str, set[str]]]:
+    """(registers on arrival, call lines, _Dated.reads) of the 64-bit function f, true on every path through its blocks.
 
     values.render follows whole paths, and a long function has more than its caps allow: what the followed
     ones agree on (a total still 0, say) need not hold on the others. Here each block is stepped once from
@@ -174,10 +182,10 @@ def flow_values(binary, f, blocks: list, starts=()) -> tuple[dict[int, dict[str,
     value changed in a loop is too. Arrival is given for each address in starts; a call line lists the
     arguments known at that call. Nothing is said when a jump could land anywhere."""
     if binary.bitness != 64 or not blocks:
-        return {}, {}
+        return {}, {}, {}
     tables = set(cfg._switches(binary)) | {a for a, t in binary.jump_table_details().items() if t.kind == "calls"}
     if any(i.flow == "ijump" and i.addr not in tables for bl in blocks for i in bl.insns):
-        return {}, {}
+        return {}, {}, {}
     ex = _Dated(binary)
     index = {bl.start: bl for bl in blocks}
 
@@ -242,18 +250,18 @@ def flow_values(binary, f, blocks: list, starts=()) -> tuple[dict[int, dict[str,
                 break  # a leftover of the last call, or a value that differs between paths: no telling which
             if v.opaque or len(sx.show(v)) > MAX_VALUE or (takes is None and v is S(r + "0")):
                 continue
-            parts.append(_received(binary, k, regs, v))
+            parts.append(_received(binary, k, regs, v, ex.reads))
         if parts:
             calls[ins.addr] = f"{ins.addr:#x}: call {name or 'through a pointer'}  ; {{{'; '.join(parts)}}}"
 
     for bl in blocks:
         if bl.start in into and not bl.pad:
             through(bl, see)
-    return arrive, calls
+    return arrive, calls, ex.reads
 
 
 def part_lines(binary, f, lo: int, hi: int, cfg_lines: list[str], arrive: dict[str, sx.X],
-               calls: dict[int, str]) -> list[str]:
+               calls: dict[int, str], reads: dict[str, set[str]]) -> list[str]:
     """What code computes about [lo, hi), one part of the long function f: how the part is reached, what
     the registers it reads hold on entry, its branches as conditions, and the values its calls receive.
 
@@ -288,7 +296,7 @@ def part_lines(binary, f, lo: int, hi: int, cfg_lines: list[str], arrive: dict[s
         text = sx.show(v)
         if r in ("rsp", "rbp") or v.opaque or len(text) > MAX_VALUE:
             continue
-        where = origin(binary, v, WIN_ARGREGS if sx.win64(binary) else ARGREGS)
+        where = origin(binary, v, WIN_ARGREGS if sx.win64(binary) else ARGREGS, reads)
         regs.append(f"{r} = {text}" + (f" ({where})" if where else ""))
     if regs:
         out.append("; whenever the first instruction of this part is reached: " + "; ".join(regs[:8]))
