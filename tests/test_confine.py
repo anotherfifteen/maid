@@ -67,6 +67,57 @@ def test_never_writable_home(monkeypatch, tmp_path):
         confine._check_writable(["/"])
 
 
+def test_python_paths_skip_the_working_folder(monkeypatch, tmp_path):
+    """`python -m maid` puts the working folder first on sys.path. It is not a Python folder: mounted, it
+    shows the sample's neighbours, and from ~ the whole home folder (every run from there was refused)."""
+    home = tmp_path / "home"
+    work, lib = home / "work", home / "lib"
+    work.mkdir(parents=True)
+    lib.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(home)
+    monkeypatch.setenv("HOME", str(home))
+    clean = [p for p in sys.path if p]
+    monkeypatch.setattr(sys, "path", clean)
+    monkeypatch.chdir("/")
+    want = confine._python_paths()
+    for cwd in (home, work):
+        monkeypatch.chdir(cwd)
+        monkeypatch.setattr(sys, "path", ["", ".", str(cwd), *clean])
+        assert confine._python_paths() == want
+    # the home folder and what holds it, whatever the working folder; other entries stay
+    monkeypatch.chdir("/")
+    monkeypatch.setattr(sys, "path", [str(home), str(link), str(tmp_path), "/", str(lib), *clean])
+    assert confine._python_paths() == confine._dedupe([*want, str(lib)])
+
+
+def test_python_installed_as_the_home_folder_is_refused(monkeypatch, tmp_path, capsys):
+    """A Python that cannot be mounted without the home folder: say so and run nothing, never mount it."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    with pytest.raises(confine.ConfineError, match="holds your home folder"):
+        confine._python_paths()
+    monkeypatch.setattr(confine, "find_tool", lambda: ("/usr/bin/true", ""))
+    assert confine.launch(_ns(cmd="report", binary="/usr/bin/true", out=str(tmp_path / "out")), []) == 4
+    assert "nothing was run" in capsys.readouterr().err
+    assert confine.status()[0] is False
+
+
+@pytest.mark.skipif(not LINUX_BWRAP, reason="needs Linux and bubblewrap")
+def test_run_from_the_home_folder(tmp_path):
+    """The real command, started in ~ with a ~/.ssh there: it runs, and inside the fence."""
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    shutil.copy("/usr/bin/true", home / "sample")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MAID_")}
+    env |= {"HOME": str(home), "MAID_CONFINE_CGROUP": "0"}
+    p = subprocess.run([sys.executable, "-m", "maid", "run", "sample", "--model", "heuristic", "--out", "out"],
+                       cwd=home, env=env, capture_output=True, text=True, timeout=300)
+    if "user namespaces" in p.stderr:
+        pytest.skip(f"this host refuses user namespaces: {p.stderr.strip()}")
+    assert p.returncode == 0, p.stderr
+
+
 def test_seccomp_program_shape():
     import platform
     prog = confine.seccomp_program()
