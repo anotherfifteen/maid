@@ -219,3 +219,9 @@ def test_code_moved_out_of_the_function_that_jumps_back_in_is_an_arrival_too(tmp
 def test_a_loop_only_outside_code_enters_counts_as_an_arrival(tmp_path):
     body = "mov r12, 6\njmp here\nloop: mov r12, 7\ndec rsi\njne loop\nhere: mov rbx, 5\nret\n"
     assert "r12" not in _entry(tmp_path, body, "away: jmp loop\n")
+
+
+def test_flags_from_before_an_outside_arrival_do_not_decide_a_value(tmp_path):
+    body = "xor eax, eax\nshared: mov ebx, 0\nsete bl\nhere: ret\n"
+    assert symex.show(_entry(tmp_path, body)["rbx"]) == "1"
+    assert "rbx" not in _entry(tmp_path, body, "away: jmp shared\n")

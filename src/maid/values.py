@@ -207,14 +207,14 @@ def flow_values(binary, f, blocks: list, starts=()) -> tuple[dict[int, dict[str,
         s.regs = dict(into[bl.start])
         for ins in bl.insns:
             if ins.addr in foreign:
-                s.regs, s.mem = lost(ins.addr), []
+                s.regs, s.mem, s.flags = lost(ins.addr), [], None
             if see is not None:
                 see(ins, s)
             if ins.flow in ("jump", "cjump", "ijump", "ret"):
                 break
             code = ex.fetch(ins.addr)
             if code is None:
-                s.regs = lost(ins.addr)
+                s.regs, s.mem, s.flags = lost(ins.addr), [], None
             else:
                 # in a loop, a value this instruction gave last time round is no longer what its name says
                 old = re.compile(rf"@{ins.addr:#x}\b")
