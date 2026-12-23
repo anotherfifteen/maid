@@ -27,6 +27,7 @@ from .symex import S
 
 ARGREGS = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
 WIN_ARGREGS = ("rcx", "rdx", "r8", "r9")
+_INNER = re.compile(r"\b(?:r[a-z0-9]{1,2}0|ret@0x[0-9a-f]+)\b")
 ORD = ("1st", "2nd", "3rd", "4th", "5th", "6th")
 MAX_LINES = 40
 MAX_VALUE = 60  # characters of one value: longer ones say less than the instruction does
@@ -51,6 +52,7 @@ def origin(binary, v: sx.X, regs: tuple[str, ...]) -> str:
     if _stack(v):
         return "a buffer in this function's stack frame"
     names = v.syms()
+    names = set(names) | {t for n in names if n.startswith("[") for t in _INNER.findall(n)}  # `[rdi0+8]@0x..`
     args = [ORD[k] for k, r in enumerate(regs) if r + "0" in names]
     calls = sorted(n[4:] for n in names if n.startswith("ret@"))
     for k, r in enumerate(regs):
@@ -152,7 +154,18 @@ PART_CHARS = 3800  # of one part's record: it shares the prompt with the part's 
 MAX_INTO = 8  # branches from outside a part that are listed
 
 
-def flow_values(binary, f, ex: sx.Executor, blocks: list, starts=()) -> tuple[dict[int, dict[str, sx.X]], dict[int, str]]:
+class _Dated(sx.Executor):
+    """An executor whose loads say which instruction read them: `[a]@0x..`. Two reads of one address are
+    then two values, since a store or a call may lie between them."""
+
+    def load(self, s, a, nbytes: int, at: int) -> sx.X:
+        v = super().load(s, a, nbytes, at)
+        if v.op != "ld":
+            return v
+        return S(f"{'?' if a.opaque else ''}[{sx.show(a)}]@{at:#x}", nbytes * 8)
+
+
+def flow_values(binary, f, blocks: list, starts=()) -> tuple[dict[int, dict[str, sx.X]], dict[int, str]]:
     """(registers on arrival, call lines) of the 64-bit function f, true on every path through its blocks.
 
     values.render follows whole paths, and a long function has more than its caps allow: what the followed
@@ -165,6 +178,7 @@ def flow_values(binary, f, ex: sx.Executor, blocks: list, starts=()) -> tuple[di
     tables = set(cfg._switches(binary)) | {a for a, t in binary.jump_table_details().items() if t.kind == "calls"}
     if any(i.flow == "ijump" and i.addr not in tables for bl in blocks for i in bl.insns):
         return {}, {}
+    ex = _Dated(binary)
     index = {bl.start: bl for bl in blocks}
 
     def lost(at: int) -> dict[str, sx.X]:
@@ -186,7 +200,15 @@ def flow_values(binary, f, ex: sx.Executor, blocks: list, starts=()) -> tuple[di
             if code is None:
                 s.regs = lost(ins.addr)
             else:
+                # in a loop, a value this instruction gave last time round is no longer what its name says
+                old = re.compile(rf"@{ins.addr:#x}\b")
+                s.regs = {r: S(f"?old {r}@{ins.addr:#x}") if any(old.search(n) for n in v.syms()) else v
+                          for r, v in s.regs.items()}
+                stores, odd = len(s.stored), len(s.unk)
                 ex.step(s, code, f.lo, f.hi, None)
+                # a stored value is good until a call or a store through a pointer, which may change any memory
+                if ins.flow in ("call", "icall") or len(s.unk) > odd or any(not _stack(a) for _, a, _ in s.stored[stores:]):
+                    s.mem = []
         return s.regs
 
     work = sorted(into, reverse=True)
@@ -276,7 +298,7 @@ def part_lines(binary, f, lo: int, hi: int, cfg_lines: list[str], arrive: dict[s
     if not out:
         return []
     head = (f"; computed for the part [{lo:#x}, {hi:#x}) of function {f.name} from every way through it: rdi0 is rdi "
-            "when the function was entered, [a] is what was read from memory at a, ret@0x.. is what the call there returned")
+            "when the function was entered, [a]@0x.. is what the instruction there read from memory at a, ret@0x.. is what the call there returned")
     kept, room = [head], PART_CHARS - len(head)
     for ln in out:
         room -= len(ln) + 1

@@ -82,7 +82,7 @@ def test_a_part_is_told_which_outside_branch_leads_into_it(parts):
 
 def _flow(b, lo, hi, *starts):
     f = Item("func", lo, hi, "f", ".text", "test")
-    return values.flow_values(b, f, symex.Executor(b), cfg.build(b, lo, hi, b.name_of, None), frozenset(starts))
+    return values.flow_values(b, f, cfg.build(b, lo, hi, b.name_of, None), frozenset(starts))
 
 
 def test_entry_values_hold_on_every_path(parts):
@@ -103,7 +103,7 @@ def test_a_register_a_call_may_overwrite_is_not_reported(parts):
 
 def test_known_imports_list_the_arguments_they_take_and_no_more(parts):
     b, f, _, d = parts
-    assert (arity("strcmp@plt"), arity("fclose"), arity("printf"), arity("sub_1170"), arity("mmap")) == (2, 1, None, None, 6)
+    assert (arity("strcmp@plt"), arity("fclose"), arity("printf"), arity("sub_1170"), arity("mmap"), arity("open")) == (2, 1, None, None, 6, 2)
     lines, _ = values.render(b, f, symex.Executor(b))
     cmp_lines = [ln for ln in lines if "call strcmp" in ln]
     assert cmp_lines and all("3rd" not in ln and "4th" not in ln for ln in cmp_lines)
@@ -169,3 +169,23 @@ def test_every_part_gets_the_calls_and_branches_in_it_however_long_the_function(
         assert any(ln in text for a, ln in calls.items() if lo <= a < hi)
         assert re.search(r"^0x[0-9a-f]+: if \(", text, re.M)
     assert len(cfg.build(b, f.lo, f.hi, None, None)) >= len(cfg.build(b, f.lo, f.hi))
+
+
+def test_two_reads_of_one_address_are_two_values(tmp_path):
+    # rbx is 7 minus what was there before, not 0
+    got = _entry(tmp_path, "mov rax, [rdi]\nmov qword ptr [rdi], 7\njmp next\nnext: mov rbx, [rdi]\nmov r12, rbx\n"
+                           "sub rbx, rax\nhere: ret\n")
+    assert symex.show(got["r12"]).startswith("[rdi0]@0x") and symex.show(got["rbx"]) != "0"
+    assert values.origin(None, got["r12"], values.ARGREGS) == "from this function's 1st argument"
+
+
+def test_a_stack_slot_is_not_trusted_after_a_call(tmp_path):
+    got = _entry(tmp_path, "sub rsp, 24\nmov qword ptr [rsp+8], 5\nmov r12, [rsp+8]\nlea rdi, [rsp+8]\ncall stop\n"
+                           "mov rbx, [rsp+8]\nhere: ret\n")
+    assert symex.show(got["r12"]) == "5" and symex.show(got["rbx"]).startswith("[rsp0")
+
+
+def test_a_value_kept_from_the_last_round_of_a_loop_is_not_this_rounds(tmp_path):
+    got = _entry(tmp_path, "xor eax, eax\nmov r12, 6\nagain: mov rbx, rax\nmov rax, [rdi]\nsub rbx, rax\nhere: dec rsi\n"
+                           "jne again\nret\n")
+    assert "rbx" not in got and symex.show(got["rax"]).startswith("[rdi0]@0x")

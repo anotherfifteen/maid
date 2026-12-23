@@ -571,20 +571,18 @@ class Tools:
 
     def part_view(self, func: int, lo: int, hi: int) -> str | None:
         """values.view for one part of a long function (values.part_lines). None when nothing was computed."""
-        from . import chunks, symex, values
+        from . import chunks, values
         f = function_at(self.b, func)
         if f is None or f.kind != "func":
             return None
         try:
             if self._part_of is None or self._part_of[0] != f.lo or lo not in self._part_of[2]:  # a function's parts come one after another
-                if self._symex is None:
-                    self._symex = symex.Executor(self.b)
                 # no cap on the blocks: a part takes its own from them, and the later parts need theirs
                 cfg_lines = cfg.render(self.b, f.lo, f.hi, f"function {f.name}", self.name, lambda ins: [], self.render,
                                        max_blocks=None)
                 starts = frozenset(a for a, _ in chunks.plan(self.b, f.lo, f.hi, part=self.limits.part_insns)) | {lo}
                 self._part_of = (f.lo, cfg_lines, starts, *values.flow_values(
-                    self.b, f, self._symex, cfg.build(self.b, f.lo, f.hi, self.name, None), starts))
+                    self.b, f, cfg.build(self.b, f.lo, f.hi, self.name, None), starts))
             _, cfg_lines, _, arrive, calls = self._part_of
             lines = values.part_lines(self.b, f, lo, hi, cfg_lines, arrive.get(lo, {}), calls)
         except Exception:  # noqa: BLE001 - optional evidence: a bug here costs this record, not the task

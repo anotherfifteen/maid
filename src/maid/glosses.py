@@ -232,14 +232,15 @@ def call_args(insns: list, k: int, win64: bool = False) -> str | None:
     return "{args: " + ", ".join(f"{_ORDINALS[n]} {found[n]}" for n in sorted(found)) + "}"
 
 
-_MORE_ARITY = {"fclose": 1, "fgetc": 1, "getc": 1, "ferror": 1, "feof": 1, "fflush": 1, "strerror": 1, "atoi": 1, "strdup": 1,
+_MORE_ARITY = {"open": 2, "fclose": 1, "fgetc": 1, "getc": 1, "ferror": 1, "feof": 1, "fflush": 1, "strerror": 1, "atoi": 1, "strdup": 1,
                "strchr": 2, "strrchr": 2, "strstr": 2, "strcasecmp": 2, "bcmp": 3, "memchr": 3, "memmove": 3, "strncat": 3,
                "strtol": 3, "strtoul": 3, "fseek": 3, "fwrite": 4, "fputs": 2, "fputc": 2, "putc": 2, "realloc": 2, "close": 1,
                "perror": 1, "remove": 1, "rename": 2, "unlink": 1, "tolower": 1, "toupper": 1}
 
 
 def arity(name: str) -> int | None:
-    """How many arguments a well-known import takes; None when it is not known or takes any number."""
+    """How many arguments a well-known import always takes; None when it is not known or takes any number.
+    open takes a third only when it creates the file, so 2."""
     name = _SUFFIX_RE.sub("", name)
     if name in _MORE_ARITY:
         return _MORE_ARITY[name]
