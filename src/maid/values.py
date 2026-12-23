@@ -18,7 +18,10 @@ the writer sees, so its effect needs a graded run (docs/DECISIONS.md).
 
 from __future__ import annotations
 
+import re
+
 from . import symex as sx
+from .glosses import arity
 from .symex import S
 
 ARGREGS = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
@@ -37,8 +40,9 @@ def _stack(a: sx.X) -> bool:
     return terms == {S("rsp0"): 1}
 
 
-def origin(binary, v: sx.X, regs: tuple[str, ...]) -> str:
-    """Where a value comes from, in words the claim can repeat; "" when that is not known."""
+def origin(binary, v: sx.X, regs: tuple[str, ...], reads: dict[str, set[str]] | None = None) -> str:
+    """Where a value comes from, in words the claim can repeat; "" when that is not known.
+    reads: for a value named by the read that gave it, what the address it was read from depends on."""
     if v.opaque:
         return ""
     if v.const is not None:
@@ -47,6 +51,7 @@ def origin(binary, v: sx.X, regs: tuple[str, ...]) -> str:
     if _stack(v):
         return "a buffer in this function's stack frame"
     names = v.syms()
+    names = set(names).union(*(reads[n] for n in names if n in reads)) if reads else names
     args = [ORD[k] for k, r in enumerate(regs) if r + "0" in names]
     calls = sorted(n[4:] for n in names if n.startswith("ret@"))
     for k, r in enumerate(regs):
@@ -61,6 +66,13 @@ def origin(binary, v: sx.X, regs: tuple[str, ...]) -> str:
     return ""
 
 
+def _received(binary, k: int, regs: tuple[str, ...], v: sx.X, reads: dict[str, set[str]] | None = None) -> str:
+    """One argument of a call line: which it is, its value and where that comes from."""
+    where = origin(binary, v, regs, reads)
+    dec = f" = {v.const}" if v.const is not None and 9 < v.const < 0x1000 else ""
+    return f"{ORD[k]} {regs[k]} = {sx.show(v)}{dec}" + (f": {where}" if where else "")
+
+
 def render(binary, f, ex: sx.Executor) -> tuple[list[str], dict]:
     """(lines, result) for function f, or ([], {}) when there is nothing computed worth showing."""
     if binary.bitness != 64:
@@ -70,20 +82,21 @@ def render(binary, f, ex: sx.Executor) -> tuple[list[str], dict]:
     done = [p for p in paths if p.end in ("ret", "exit", "tail")]
     if not done:
         return [], {}
-    cut = any(p.end in ("cap", "unknown") for p in paths)
+    cut = len(paths) >= ex.max_paths or any(p.end in ("cap", "unknown") for p in paths)
     calls: dict[int, dict] = {}
     for p in paths:
         prev = 0
         for c in p.calls:
             set_here = {fam for _, fam, _, n in p.writes if prev < n <= c.n}
-            row = calls.setdefault(c.site, {"name": c.name or (f"sub_{c.target:x}" if c.target else "?"), "args": {}})
-            for k, r in enumerate(regs[:len(c.args)]):
+            row = calls.setdefault(c.site, {"name": c.name or (f"sub_{c.target:x}" if c.target else "through a pointer"), "args": {}})
+            takes = arity(c.name) if c.name else None
+            for k, r in enumerate(regs[:len(c.args)][:takes]):
                 # an argument is shown when the code set it since the last call. A register still holding
                 # this function's own argument is passed over (it may or may not be one of the callee's);
                 # the list stops at the first register that is neither: a leftover of the last call
                 if k >= 4:
                     break
-                if r in set_here:
+                if r in set_here or takes is not None:  # a known import reads every register it takes
                     row["args"].setdefault(k, set()).add(c.args[k])
                 elif c.args[k] is not S(r + "0"):
                     break
@@ -100,9 +113,7 @@ def render(binary, f, ex: sx.Executor) -> tuple[list[str], dict]:
             text = sx.show(v)
             if v.opaque or len(text) > MAX_VALUE:
                 continue
-            where = origin(binary, v, regs)
-            dec = f" = {v.const}" if v.const is not None and 9 < v.const < 0x1000 else ""
-            parts.append(f"{ORD[k]} {regs[k]} = {text}{dec}" + (f": {where}" if where else ""))
+            parts.append(_received(binary, k, regs, v))
         if parts:
             lines.append(f"{site:#x}: call {row['name']}  ; {{{'; '.join(parts)}}}")
             result["calls"].append({"site": site, "name": row["name"], "args": parts})
@@ -131,5 +142,187 @@ def render(binary, f, ex: sx.Executor) -> tuple[list[str], dict]:
         return [], {}
     head = (f"; values computed for function {f.name} [{f.lo:#x}, {f.hi:#x}) by following its paths: rdi0 is rdi on "
             f"entry, [a] is memory at a, ret@0x.. is what the call there returned"
-            + ("; some paths were cut at the loop cap" if cut else ""))
+            + ("; not every path was followed" if cut else ""))
     return [head] + lines[:MAX_LINES], result
+
+
+_AT = re.compile(r"^(?:; B\d+ at )?(0x[0-9a-f]+)\b")
+_GOTO = re.compile(r"goto (?:B\d+ at )?(0x[0-9a-f]+)")
+_ELSE = re.compile(r"else (?:B\d+ at )?(0x[0-9a-f]+)")
+PART_CHARS = 3800  # of one part's record: it shares the prompt with the part's own disassembly
+MAX_INTO = 8  # branches from outside a part that are listed
+
+
+class _Dated(sx.Executor):
+    """An executor whose loads say which instruction read them: `[a]@0x..`. Two reads of one address are
+    then two values, since a store or a call may lie between them. reads keeps, for each such name, the
+    names its address was computed from."""
+
+    def __init__(self, binary):
+        super().__init__(binary)
+        self.reads: dict[str, set[str]] = {}
+
+    def load(self, s, a, nbytes: int, at: int) -> sx.X:
+        v = super().load(s, a, nbytes, at)
+        if v.op != "ld":
+            return v
+        name = f"{'?' if a.opaque else ''}[{sx.show(a)}]@{at:#x}"
+        names = a.syms()
+        self.reads[name] = set(names).union(*(self.reads[n] for n in names if n in self.reads))
+        return S(name, nbytes * 8)
+
+
+def flow_values(binary, f, blocks: list, starts=()) -> tuple[dict[int, dict[str, sx.X]], dict[int, str], dict[str, set[str]]]:
+    """(registers on arrival, call lines, _Dated.reads) of the 64-bit function f, true on every path through its blocks.
+
+    values.render follows whole paths, and a long function has more than its caps allow: what the followed
+    ones agree on (a total still 0, say) need not hold on the others. Here each block is stepped once from
+    what all its predecessors agree on, until nothing changes. A register they differ on is unknown, so a
+    value changed in a loop is too. Arrival is given for each address in starts; a call line lists the
+    arguments known at that call. Nothing is said when it is not known where a
+    jump can land."""
+    if binary.bitness != 64 or not blocks:
+        return {}, {}, {}
+    # a table whose bound was not found may hold more targets than were read, so only proven ones count
+    details = binary.jump_table_details()
+    tables = set(binary.jump_tables()) | {a for a, t in details.items() if t.kind == "calls" and t.status == "resolved"}
+    if any(i.flow == "ijump" and i.addr not in tables for bl in blocks for i in bl.insns):
+        return {}, {}, {}
+    # code outside the function that jumps into it (a compiler moves unlikely blocks away) brings values not seen here
+    foreign = {i.target for insns in binary.sweep().values() for i in insns
+               if i.flow in ("jump", "cjump") and i.target is not None and f.lo < i.target < f.hi and not f.lo <= i.addr < f.hi}
+    foreign |= {t for a, d in details.items() if not f.lo <= a < f.hi for t in d.targets if f.lo < t < f.hi}
+    ex = _Dated(binary)
+    index = {bl.start: bl for bl in blocks}
+
+    def lost(at: int) -> dict[str, sx.X]:
+        return {r: S(f"?{r}@{at:#x}") for r in sx.GPR64}
+
+    # a block no jump is seen to reach (an exception handler, a table not read in full) starts unknown
+    into = {bl.start: lost(bl.start) for bl in blocks if not bl.pad and not bl.preds}
+    into[f.lo] = {r: S(r + "0") for r in sx.GPR64}
+
+    def through(bl, see=None) -> dict[str, sx.X]:
+        s = ex.entry_state()
+        s.regs = dict(into[bl.start])
+        for ins in bl.insns:
+            if ins.addr in foreign:
+                s.regs, s.mem, s.flags = lost(ins.addr), [], None
+            if see is not None:
+                see(ins, s)
+            if ins.flow in ("jump", "cjump", "ijump", "ret"):
+                break
+            code = ex.fetch(ins.addr)
+            if code is None:
+                s.regs, s.mem, s.flags = lost(ins.addr), [], None
+            else:
+                # in a loop, a value this instruction gave last time round is no longer what its name says
+                old = re.compile(rf"@{ins.addr:#x}\b")
+                s.regs = {r: S(f"?old {r}@{ins.addr:#x}") if any(old.search(n) for n in v.syms()) else v
+                          for r, v in s.regs.items()}
+                stores, odd = len(s.stored), len(s.unk)
+                ex.step(s, code, f.lo, f.hi, None)
+                # a stored value is good until a call or a store through a pointer, which may change any memory
+                if ins.flow in ("call", "icall") or len(s.unk) > odd or any(not _stack(a) for _, a, _ in s.stored[stores:]):
+                    s.mem = []
+        return s.regs
+
+    work = sorted(into, reverse=True)
+    while work or (left := [bl.start for bl in blocks if not bl.pad and bl.start not in into]):
+        if not work:  # a loop nothing seen here enters: something else does, with values unknown
+            into[left[0]] = lost(left[0])
+            work.append(left[0])
+        bl = index[work.pop()]
+        out = through(bl)
+        for t in bl.succs:
+            old = into.get(t)
+            new = dict(out) if old is None else \
+                {r: v if v is out[r] else S(f"?{r}@{t:#x}") for r, v in old.items()}
+            if old is None or any(new[r] is not old[r] for r in new):
+                into[t] = new
+                if t not in work:
+                    work.append(t)
+
+    arrive: dict[int, dict[str, sx.X]] = {}
+    calls: dict[int, str] = {}
+    regs = WIN_ARGREGS if sx.win64(binary) else ARGREGS
+
+    def see(ins, s) -> None:
+        if ins.addr in starts:
+            arrive[ins.addr] = {r: v for r, v in s.regs.items() if v is not S(r + "0") and not v.opaque}
+        if ins.flow not in ("call", "icall"):
+            return
+        name = ex.name(ins.target) if ins.target is not None else None
+        takes = arity(name) if name else None
+        parts = []
+        for k, r in enumerate(regs[:4][:takes]):
+            v = s.regs[r]
+            if takes is None and v.opaque:
+                break  # a leftover of the last call, or a value that differs between paths: no telling which
+            if v.opaque or len(sx.show(v)) > MAX_VALUE or (takes is None and v is S(r + "0")):
+                continue
+            parts.append(_received(binary, k, regs, v, ex.reads))
+        if parts:
+            calls[ins.addr] = f"{ins.addr:#x}: call {name or 'through a pointer'}  ; {{{'; '.join(parts)}}}"
+
+    for bl in blocks:
+        if bl.start in into and not bl.pad:
+            through(bl, see)
+    return arrive, calls, ex.reads
+
+
+def part_lines(binary, f, lo: int, hi: int, cfg_lines: list[str], arrive: dict[str, sx.X],
+               calls: dict[int, str], reads: dict[str, set[str]]) -> list[str]:
+    """What code computes about [lo, hi), one part of the long function f: how the part is reached, what
+    the registers it reads hold on entry, its branches as conditions, and the values its calls receive.
+
+    A part is read on its own (chunks.py), so its writer sees neither the condition that leads into it nor
+    where a register was set, and a long function's cfg.view does not fit beside it. Most model claims
+    about real tools are written from parts, and they are false more often than claims about whole
+    functions: 108 of 165 against 103 of 139 on 25 unseen programs."""
+    def inside(a: str) -> bool:
+        return lo <= int(a, 16) < hi
+
+    body, into, keep = [], [], False
+    for ln in cfg_lines[1:]:
+        m = _AT.match(ln)
+        if m:
+            keep = inside(m[1])
+        if keep:
+            if m and ": call " in ln:  # with the values it receives; a bare call only repeats the disassembly
+                if int(m[1], 16) in calls:
+                    body.append(calls[int(m[1], 16)])
+                elif " after loading " in ln or "(does not return)" in ln:
+                    body.append(ln)
+            elif not ln.startswith("; falls through"):  # the next block's "from" says it
+                body.append(ln)
+        elif m and any(inside(x[1]) for x in (_GOTO.search(ln), _ELSE.search(ln)) if x):
+            into.append(ln)
+    out = []
+    if into:
+        out.append("; branches elsewhere in the function that lead into this part:")
+        out += into[:MAX_INTO]
+    regs = []
+    for r, v in sorted(arrive.items()):
+        text = sx.show(v)
+        if r in ("rsp", "rbp") or v.opaque or len(text) > MAX_VALUE:
+            continue
+        where = origin(binary, v, WIN_ARGREGS if sx.win64(binary) else ARGREGS, reads)
+        regs.append(f"{r} = {text}" + (f" ({where})" if where else ""))
+    if regs:
+        out.append("; whenever the first instruction of this part is reached: " + "; ".join(regs[:8]))
+    if body:
+        out.append("; its blocks and branches, and the values its calls receive:")
+        out += body
+    if not out:
+        return []
+    head = (f"; computed for the part [{lo:#x}, {hi:#x}) of function {f.name} from every way through it: rdi0 is rdi "
+            "when the function was entered, [a]@0x.. is what the instruction there read from memory at a, ret@0x.. is what the call there returned")
+    kept, room = [head], PART_CHARS - len(head)
+    for ln in out:
+        room -= len(ln) + 1
+        if room < 0:
+            kept.append("; (more was computed than fits here)")
+            break
+        kept.append(ln)
+    return kept
