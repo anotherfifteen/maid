@@ -254,3 +254,72 @@ def test_a_part_note_without_the_function_name_still_validates(tmp_path):
     # with no references record, the claim says what the note says, without a name it cannot ground
     out = HeuristicModel()._from_parts(task, recs[1:2])
     assert out and out[0]["claim"] == said and v.check(out[0]).ok
+
+
+# ---------------------------------------------------------------- pseudo-C for each part of a long function
+
+def _export(b, f, parts, tmp_path, their_base=0x100000):
+    """A decompiler export for f whose C has two lines of code in every part, under an `if`."""
+    rva = lambda a: f"{a - b.image_base:#x}"
+    lines = [[None, ""], [None, f"int FUN_{their_base + f.lo - b.image_base:08x}(int param_1)"], [None, "{"],
+             [None, "  int iVar1;"], [rva(f.lo), "  if (param_1 != 0) {"]]
+    for k, (lo, _hi) in enumerate(parts):
+        lines += [[rva(lo), f"    DAT_{their_base + 0x4000 + k:08x} = {k};"], [None, "    else {"],
+                  [rva(lo), f"      FUN_{their_base + parts[0][0] - b.image_base:08x}({k});"], [None, "    }"]]
+    lines += [[None, "  }"], [rva(parts[-1][0]), "  return 0;"], [None, "}"]]
+    path = tmp_path / "long.json"
+    path.write_text(json.dumps({"tool": "Ghidra 11.0.3", "sha256": b.sha256, "image_base": f"{their_base:#x}",
+                                "functions": [{"rva": rva(f.lo), "name": f"FUN_{their_base + f.lo - b.image_base:08x}",
+                                               "c": "\n".join(t for _, t in lines), "lines": lines}]}))
+    return str(path)
+
+
+def test_each_part_of_a_long_function_gets_its_own_lines_of_the_pseudo_c(long_bin, tmp_path):
+    from maid import decompiled
+    from maid.agent import build_messages, shown_evidence
+    from maid.evidence import EvidenceStore
+    from maid.roles import make_context
+    from maid.tools import Tools
+
+    b = Binary(long_bin)
+    f = _handle(b)
+    parts = chunks.plan(b, f.lo, f.hi)
+    store = EvidenceStore(connect(str(tmp_path / "p.db")), b.sha256)
+    assert decompiled.import_file(store, b, _export(b, f, parts, tmp_path)) == 1
+    whole = store.get(decompiled.find(store, f.lo))
+    # the decompiler's rebased names become maid's: the C names the function the listing names
+    assert f"sub_{f.lo:x}(int param_1)" in whole["text"] and "FUN_001" not in whole["text"]
+    assert f"DAT_{b.image_base + 0x4001:x} = 1;" in whole["text"]
+    lo, hi = parts[1]
+    ev = decompiled.part(store, f.lo, lo, hi, 2, len(parts))
+    rec = store.get(ev)
+    assert rec["tool"] == "func.decompile" and (rec["lo"], rec["hi"]) == (lo, hi)
+    text = rec["text"]
+    assert "= 1;" in text and "(1);" in text and "= 0;" not in text and "= 2;" not in text  # its lines only
+    assert "if (param_1 != 0) {" in text  # under the condition it runs on, though that line is part 1's
+    assert "else {" in text and "int iVar1;" not in text and "  ..." in text
+    assert decompiled.find(store, f.lo) == whole["ev_id"]  # a part's record never stands in for the function's
+    # the part's task shows it first, with the reading rules; the function's own task gets the whole C
+    task = {"id": 7, "kind": "chunk", "lo": lo, "hi": hi, "attempts": 1,
+            "payload": {"func": f"{f.lo:#x}", "part": 2, "parts": len(parts)}}
+    ctx = make_context(Tools(b, store), task)
+    shown, _ = shown_evidence(ctx)
+    assert shown[0][0] == ev and "decompiler's C" in build_messages(ctx)[1]["content"]
+    assert decompiled.part(store, f.lo, f.hi, f.hi + 16, 9, 9) is None  # no line of the C lies there
+
+
+def test_a_part_without_line_addresses_gets_no_pseudo_c(long_bin, tmp_path):
+    from maid import decompiled
+    from maid.evidence import EvidenceStore
+
+    b = Binary(long_bin)
+    f = _handle(b)
+    parts = chunks.plan(b, f.lo, f.hi)
+    path = tmp_path / "old.json"  # an export from before `lines`: the whole function's C still imports
+    path.write_text(json.dumps({"tool": "Ghidra 11.0.3", "sha256": b.sha256, "functions": [
+        {"rva": f"{f.lo - b.image_base:#x}", "name": f"FUN_{0x100000 + f.lo - b.image_base:08x}",
+         "c": f"int FUN_{0x100000 + f.lo - b.image_base:08x}(void) {{ return 0; }}"}]}))
+    store = EvidenceStore(connect(str(tmp_path / "o.db")), b.sha256)
+    assert decompiled.import_file(store, b, str(path)) == 1
+    assert f"sub_{f.lo:x}(void)" in store.get(decompiled.find(store, f.lo))["text"]  # base read off the name
+    assert decompiled.part(store, f.lo, *parts[0], 1, len(parts)) is None
