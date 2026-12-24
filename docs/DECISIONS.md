@@ -1934,3 +1934,23 @@ Heather asked for accuracy without more training of the 9B, and for maid to say 
   A second check on 8 real tools (87/96 true) did not move it either.
 - **No repair of doubtful claims.** The 9B's rewrites were 88% true and passed its own second look, so they would
   have lowered the rate of the stated claims (ACCURACY.md, iteration 11).
+
+
+## Keep a worker's requests on one server slot (2026-12-24)
+
+- **What was wrong.** llama-server keeps each slot's last prompt and reads only what differs in the next. maid's
+  requests come in runs that share a prompt (a step and its JSON step, repair rounds, the judge's two questions
+  for each claim of one function), but with several workers a queued request got whichever slot came free. nerv's
+  server log of a 4-slot run: 20,051 one-token judge questions re-read 55.3M of their 61.9M prompt tokens.
+- **Leases on the client, `id_slot` on the request** (`llm.SlotPool`). The server already takes `id_slot`; maid
+  only had to stop two workers naming the same one. A thread returns to the slot it had last when it is free.
+- **No prompt changes**, so nothing the writer or judge is asked differs. Reordering the judge's prompt for more
+  reuse was left alone: its layout was measured (iteration 10).
+- **Off where leases cannot be right:** `--procs` and `maid worker` (each process would lease slot 0), hosted
+  providers, servers without `total_slots` in `/props`. A server that refuses the field is asked again without it.
+- **A thread that holds one server's slot never waits for another server's** (writer and judge on two servers
+  could otherwise wait on each other); it sends that request unpinned.
+- **Measured** on llama-server built from llama.cpp (llama-cpp-python 0.3.38's copy) with a random-weight model,
+  4 slots, 6 writer and 3 judge threads, no host prompt cache: prompt tokens read again 83% without leases, 13%
+  with. A timing run with the 9B on nerv is owed.
+

@@ -18,6 +18,17 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   this; an older export still imports. The decompiler's address-bearing names are rewritten to maid's on import
   (`FUN_00105c40` becomes `sub_5c40`). Opt-in as before; whether it makes the claims truer is being measured.
 
+### Changed
+
+- Local model requests that share a prompt now stay on one llama-server slot. A worker leases a slot for a
+  task's steps, and for all the judge's questions about one function, and names it in each request
+  (`id_slot`). Before, a queued request took whichever slot came free, which usually held another worker's
+  prompt, so the server read the whole prompt again: on a 4-slot run on nerv 17,627 of 20,051 judge questions
+  re-read more than half their prompt. On a real llama-server with a maid-shaped load (9 workers, 4 slots) the
+  share of prompt tokens read again fell from 83% to 13%. No prompt changes. `MAID_SLOT_AFFINITY=off` turns it
+  off; it is off by itself for `--procs` and `maid worker`, for hosted providers, and for servers that do not
+  report their slots.
+
 ### Fixed
 
 - `python -m maid` from the home folder was refused ("this process sees the home folder"). Python puts
