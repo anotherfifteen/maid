@@ -218,6 +218,13 @@ def judge_claims(store: EvidenceStore, judge: Any, ask: list[dict],
     scores is then filled with its score per claim, and stays empty for any other judge."""
     if not ask:
         return [], []
+    from .llm import turn_of
+    with turn_of(judge):  # one task's questions and votes repeat its evidence: they stay on one server slot
+        return _judge_claims(store, judge, ask, context, tally, task, scores)
+
+
+def _judge_claims(store: EvidenceStore, judge: Any, ask: list[dict], context: list[str] | None,
+                  tally: list | None, task: dict | None, scores: list | None) -> tuple[list, list[tuple[str, str]]]:
     if codejudge.usable(judge):
         try:
             out = codejudge.judge(store, judge, ask, task, list(dict.fromkeys(context or [])))

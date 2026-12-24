@@ -181,6 +181,8 @@ still run. When a provider's fallback model answers a request, the report's cost
 Environment: `MAID_API_KEY`, `MAID_JUDGE_API_KEY` and `MAID_FALLBACK_API_KEY` are sent as
 bearer tokens; `MAID_JUDGE_ENDPOINT`, `MAID_JUDGE_MODEL`, `MAID_FALLBACK_ENDPOINT` and
 `MAID_FALLBACK_MODEL` set the matching options.
+`MAID_SLOT_AFFINITY=off` stops maid naming a llama-server slot in its requests (by default each worker keeps
+its related requests on one slot, so the server can reuse the prompt it already read).
 
 ### Examples
 

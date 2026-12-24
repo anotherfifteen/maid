@@ -18,7 +18,7 @@ from .authority import UNTRUSTED_NOTE, fence, injection
 from . import purpose, vote
 from .evidence import EvidenceStore
 from .limits import PIN_SHARE  # of the budget, at most, for the task's own pages; the newest records get the rest
-from .llm import ModelError, ModelUnavailable
+from .llm import ModelError, ModelUnavailable, turn_of
 from .names import ALGORITHMS
 from .tools import TOOL_SPECS, ToolError, Tools
 from .validator import CONFIDENCE, KINDS, Validator, Verdict, norm
@@ -302,6 +302,13 @@ def shown_addrs(ctx: TaskContext, shown: list[tuple[str, str]]) -> set[int]:
 
 def run_agent(ctx: TaskContext, model: Any, validator: Validator,
               heartbeat: Callable[[], None] = lambda: None, max_steps: int = MAX_STEPS) -> AgentResult:
+    # a task's steps, votes and repair rounds repeat most of one prompt: they stay on one server slot
+    with turn_of(model):
+        return _run_agent(ctx, model, validator, heartbeat, max_steps)
+
+
+def _run_agent(ctx: TaskContext, model: Any, validator: Validator,
+               heartbeat: Callable[[], None], max_steps: int) -> AgentResult:
     res = AgentResult()
     seen: dict[str, list[str]] = {}  # tool call -> the evidence it returned
     for _ in range(max_steps):

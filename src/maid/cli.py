@@ -14,7 +14,7 @@ from .coordinator import Coordinator
 from .coverage import compute
 from .db import connect
 from .heuristic import HeuristicModel
-from .llm import DEFAULT_MODEL, FallbackModel, OpenAICompatModel
+from .llm import DEFAULT_MODEL, SLOT_ENV, FallbackModel, OpenAICompatModel
 from .report import _model_lines, collect, write
 from .roles import ROLES
 from .worker import Worker
@@ -462,6 +462,8 @@ def cmd_run(args) -> int:
     except ValueError as e:
         print(f"maid: {e}", file=sys.stderr)
         return 2
+    if procs:  # slot leases are per process: two processes would both ask for slot 0 (llm.SLOT_ENV)
+        os.environ[SLOT_ENV] = "off"
     emulate = "off"
     if getattr(args, "emulate", False):
         from .authority import Refused, require_user
@@ -793,6 +795,7 @@ def cmd_gatebench(args) -> int:
 
 
 def cmd_worker(args) -> int:
+    os.environ.setdefault(SLOT_ENV, "off")  # another process shares the server: no slot leases (llm.SLOT_ENV)
     binary = open_binary(args.binary)
     from .db import get_meta
 

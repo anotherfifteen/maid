@@ -17,7 +17,8 @@ import json
 import os
 import threading
 import time
-from typing import Any, Protocol
+from contextlib import contextmanager, nullcontext
+from typing import Any, Iterator, Protocol
 
 import requests
 
@@ -209,7 +210,81 @@ DEFAULT_MODEL = "qwen3.5-9b"  # 2026-12-09: the 9B's raw claims are true about 1
 # the 4B's, for about 25 minutes a run instead of 15; the 4B stays an option for speed and low memory
 
 
-OPTIONAL_FIELDS = ("cache_prompt", "chat_template_kwargs")  # what a stricter server may refuse
+OPTIONAL_FIELDS = ("cache_prompt", "chat_template_kwargs", "id_slot")  # what a stricter server may refuse
+
+# Slot affinity. llama-server keeps the last prompt of each slot and re-reads only what differs in the
+# next one, but it gives a queued request whichever slot comes free. maid's requests come in runs that
+# share most of their prompt: the plain-text step and its JSON step, a task's repair rounds, the two
+# questions the judge asks about each claim of one function. Interleaved with another worker's requests
+# each of them landed on a slot that held something else and was read again from its first token: on
+# nerv (4 slots, 2026-12-24) 17,627 of 20,051 judge questions re-read more than half their prompt.
+# So a worker leases one slot for such a run (a "turn") and names it in every request (`id_slot`).
+# The prompts are the same as before; only where they are sent changes. MAID_SLOT_AFFINITY=off turns it off.
+SLOT_ENV = "MAID_SLOT_AFFINITY"
+SLOTS_TTL = 60.0  # seconds a server's slot count is trusted before /props is read again
+
+
+_HELD = threading.local()  # .n: slots this thread holds, over every server
+
+
+def affinity_on() -> bool:
+    return os.environ.get(SLOT_ENV, "on").strip().lower() not in ("0", "off", "no", "false")
+
+
+class SlotPool:
+    """Leases of one server's slots, shared by every model object that talks to it. A thread that
+    holds a slot gets the same one from a nested turn; a thread that comes back is given the slot it
+    had last when that is free, since its prompts are the likeliest to still be there."""
+
+    def __init__(self, n: int):
+        self.n = n
+        self.free = list(range(n))  # least recently released first
+        self.cv = threading.Condition()
+        self.mine = threading.local()
+
+    @contextmanager
+    def turn(self) -> Iterator[int | None]:
+        held = getattr(self.mine, "slot", None)
+        if held is not None:
+            yield held
+            return
+        last = getattr(self.mine, "last", None)
+        waits = not getattr(_HELD, "n", 0)  # a thread that holds another server's slot never waits for this
+        with self.cv:                       # one: two threads could each wait for the slot the other holds
+            while waits and not self.free:
+                self.cv.wait()
+            k = last if last in self.free else self.free[0] if self.free else None
+            if k is not None:
+                self.free.remove(k)
+        if k is None:
+            yield None
+            return
+        self.mine.slot = k
+        _HELD.n = getattr(_HELD, "n", 0) + 1
+        try:
+            yield k
+        finally:
+            _HELD.n -= 1
+            self.mine.slot, self.mine.last = None, k
+            with self.cv:
+                self.free.append(k)
+                self.cv.notify()
+
+
+_POOLS: dict[tuple[str, int], SlotPool] = {}
+_POOLS_LOCK = threading.Lock()
+
+
+def slot_pool(server: str, n: int) -> SlotPool:
+    with _POOLS_LOCK:
+        return _POOLS.setdefault((server, n), SlotPool(n))
+
+
+def turn_of(model: Any):
+    """A context manager that keeps the model's requests on one server slot while it is open; nothing
+    for a model without slots (the rules, a hosted provider, a test double)."""
+    fn = getattr(model, "turn", None)
+    return fn() if callable(fn) else nullcontext()
 
 
 class OpenAICompatModel:
@@ -266,6 +341,29 @@ class OpenAICompatModel:
         """Parallel request slots the server offers (/props), or None if unknown."""
         n = (self.props() or {}).get("total_slots")
         return n if isinstance(n, int) and not isinstance(n, bool) and 0 < n <= 64 else None
+
+    def _slot_pool(self) -> SlotPool | None:
+        """The lease pool of this model's server, or None: affinity is off, or the server does not say
+        how many slots it has (only llama-server and maidmlx do). The count is read again every
+        SLOTS_TTL seconds, so a server restarted with another -np is followed."""
+        if not affinity_on() or "id_slot" in getattr(self, "_refused", ()):
+            return None
+        got = getattr(self, "_slots_seen", None)
+        if got is None or time.monotonic() - got[1] > SLOTS_TTL:
+            got = (self.slots(), time.monotonic())
+            self._slots_seen = got
+        return slot_pool(self._root(), got[0]) if got[0] else None
+
+    @contextmanager
+    def turn(self) -> Iterator[int | None]:
+        """Hold one server slot for the requests made while this is open (see SLOT_ENV). Yields the slot,
+        or None when slots are not leased here."""
+        pool = self._slot_pool()
+        if pool is None:
+            yield None
+            return
+        with pool.turn() as k:
+            yield k
 
     def _chat(self, messages: list[dict], schema: dict, max_tokens: int | None = None, retry: bool = True,
               kind: str = "act", meta: dict | None = None, purpose: str = "author", seed: int | None = None,
@@ -324,18 +422,24 @@ class OpenAICompatModel:
         answers 400 or 422 and names the field. Such a field is left out, for this model object from
         then on, and the request sent once more; a refusal that names neither is raised as before
         (a prompt past the context is a 400 too, and dropping fields would not help it)."""
-        while True:
-            try:
-                return self._post(body)
-            except requests.HTTPError as e:
-                r = e.response
-                text = (r.text or "")[:2000] if r is not None and r.status_code in (400, 422) else ""
-                named = [k for k in OPTIONAL_FIELDS if k in body and k in text]
-                if not named:
+        with self.turn() as slot:  # a request outside any turn still takes a slot of its own
+            if slot is not None and "id_slot" not in getattr(self, "_refused", ()):
+                body["id_slot"] = slot
+            while True:
+                try:
+                    return self._post(body)
+                except ModelUnavailable:
+                    self._slots_seen = None  # the server may be back with another slot count: ask again
                     raise
-                self._refused = tuple(dict.fromkeys((*getattr(self, "_refused", ()), *named)))
-                for k in named:
-                    body.pop(k)
+                except requests.HTTPError as e:
+                    r = e.response
+                    text = (r.text or "")[:2000] if r is not None and r.status_code in (400, 422) else ""
+                    named = [k for k in OPTIONAL_FIELDS if k in body and k in text]
+                    if not named:
+                        raise
+                    self._refused = tuple(dict.fromkeys((*getattr(self, "_refused", ()), *named)))
+                    for k in named:
+                        body.pop(k)
 
     def _post(self, body: dict) -> requests.Response:
         """POST with retries for transient failures; ModelUnavailable when the server stays away."""
@@ -372,13 +476,14 @@ class OpenAICompatModel:
                               if isinstance(task, dict) else None)
         purpose = "summary" if kind in SUMMARY_KINDS else "author"
         meta = {"task": task.get("id"), "attempt": task.get("attempts")} if isinstance(task, dict) else None
-        if self.reason_first and len(messages) == 2:  # a step, not a repair round (that carries its claim)
-            notes = self._reason(messages, purpose, meta)
-            if notes:
-                return self._chat(messages + [{"role": "assistant", "content": notes},
-                                              {"role": "user", "content": REASON_CONVERT}],
-                                  schema, kind="act-convert", purpose=purpose, meta=meta)
-        return self._chat(messages, schema, purpose=purpose, meta=meta)
+        with self.turn():  # the plain-text step and its JSON step share the whole prompt: one slot
+            if self.reason_first and len(messages) == 2:  # a step, not a repair round (that carries its claim)
+                notes = self._reason(messages, purpose, meta)
+                if notes:
+                    return self._chat(messages + [{"role": "assistant", "content": notes},
+                                                  {"role": "user", "content": REASON_CONVERT}],
+                                      schema, kind="act-convert", purpose=purpose, meta=meta)
+            return self._chat(messages, schema, purpose=purpose, meta=meta)
 
     def _reason(self, messages: list[dict], purpose: str, meta: dict | None) -> str:
         """The free-text half of reason-first: the same prompt, no schema, a bounded answer. Empty when the
@@ -430,8 +535,9 @@ class OpenAICompatModel:
         for share in (1, 2):
             text = evidence(share)
             try:
-                right, wrong = (codejudge.yes_share(self._first_token(codejudge.messages(text, claim, ask)))
-                                for ask in (codejudge.RIGHT, codejudge.WRONG))
+                with self.turn():  # the two questions differ in their last sentence only
+                    right, wrong = [codejudge.yes_share(self._first_token(codejudge.messages(text, claim, ask)))
+                                    for ask in (codejudge.RIGHT, codejudge.WRONG)]
             except ModelUnavailable:
                 raise
             except ModelError as e:
@@ -558,6 +664,10 @@ class FallbackModel:
 
     def slots(self) -> int | None:
         return self.models[0].slots() if hasattr(self.models[0], "slots") else None
+
+    def turn(self):
+        """A turn on the primary's server; a fallback that answers leases its own slot per request."""
+        return turn_of(self.models[0])
 
     def reachable(self) -> str | None:
         """None when any of the models answers."""

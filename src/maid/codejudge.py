@@ -122,14 +122,17 @@ def judge(store: Any, model: Any, ask: list[dict], task: dict | None,
     fn = getattr(model, "judge_chars", None)
     if fn is not None:
         room = min(room, int(fn(64, max((len(c["claim"]) for c in ask), default=0))))
+    from .llm import turn_of
     out: list[tuple[bool | None, str, float | None]] = []
-    for c in ask:
-        s = model.judge_sure(c["claim"], lambda share, c=c: evidence(store, task, c, proven, room // share))
-        if s is None:
-            out.append((None, "no verdict: the model answered neither yes nor no", None))
-        else:
-            out.append((s >= KEEP, "" if s >= KEEP else
-                        f"after reading the whole code the model scored it {s:.2f}, below {KEEP:.2f}", round(s, 4)))
+    with turn_of(model):  # every question about this task starts with the same code: one server slot
+        for c in ask:
+            s = model.judge_sure(c["claim"], lambda share, c=c: evidence(store, task, c, proven, room // share))
+            if s is None:
+                out.append((None, "no verdict: the model answered neither yes nor no", None))
+            else:
+                out.append((s >= KEEP, "" if s >= KEEP else
+                            f"after reading the whole code the model scored it {s:.2f}, below {KEEP:.2f}",
+                            round(s, 4)))
     return out
 
 
