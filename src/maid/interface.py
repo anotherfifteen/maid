@@ -20,6 +20,7 @@ from __future__ import annotations
 import dataclasses
 import re
 
+from .binary import escape
 from .glosses import call_args
 from .inventory import function_at
 
@@ -223,7 +224,7 @@ def scan(b) -> list[str]:
         elif USAGE_RE.search(s) and len(s) >= 8 and len(usage) < 20:
             first = s.strip().splitlines()[0][:160] if s.strip() else s[:160]
             more = f" (+{s.count(chr(10))} more lines)" if s.count("\n") > 1 else ""
-            usage.append(f'usage/help text at {t:#x}, used in {", ".join(users[:4])}: "{first}"{more}')
+            usage.append(f'usage/help text at {t:#x}, used in {", ".join(users[:4])}: "{escape(first)}"{more}')
     lines += opts + usage
     exits: dict[str, list[str]] = {}
     for name, site, insns, k in _import_sites(b, EXITS)[: MAX_EXIT_SITES * 4]:
