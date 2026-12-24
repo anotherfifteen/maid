@@ -862,6 +862,45 @@ at 0.85. One grader; these claims are now read and can't test a later change.
 from the whole function; 143 rewrites then scored 0.70 or more, and of 80 graded blind 70 were true (88%). The
 bar was 95%. It mended 21 of 23 false claims but broke 8 of 57 true ones, and the judge did not notice.
 
+## Iteration 12 (2026-12-24): computed facts and thinking first, on five unread tools
+
+Iterations 9 to 11 changed what maid says about its claims. This one asks whether the 9B can be made to write
+truer ones. Two changes, both already in maid and off: `--values on` (a record computed from the code, now also
+for each part of a long function) and `--reason-first` (the writer thinks in up to 200 words of plain text,
+then a second call writes the claims).
+
+The plan was written before any run. Five open-source tools (tree, unifdef, dtach, ncompress, detox), built here
+from Ubuntu sources and stripped, none used in maid's benches; same 9B, same seed, knowledge base off, 90 minutes at
+most each. 20 model claims a tool and arm, drawn at random whatever their mark, 300 in all, graded against source and
+disassembly with the arm hidden; any wrong part makes a claim false. To pass, an arm needed 8 points over the
+base with the interval above 0 (tools resampled, paired), and no fewer true stated claims.
+
+| arm | true as written | against base | stated claims true | true stated claims, estimated | verdict |
+|---|---|---|---|---|---|
+| base | 62/100 | | 45/57 (79%) | 452 | |
+| facts | 63/100 | +1 [-7, 9] | 47/60 (78%) | 462 | fails |
+| facts, thinking first | **75/100** | **+13 [4, 25]** | 53/61 (87%) | 553 | passes |
+
+- **Facts alone did nothing measurable.** On the parts of long functions, which they were built for, 23/37 were true
+  against 24/36.
+- **Facts with thinking first passed, so that pair is now the default** with a local model. `--no-reason-first`
+  and `--values off` bring the old behaviour back. Thinking first without the facts was not an arm, so this does
+  not show whether the facts add anything to it.
+- By tool, base to passing arm: tree 14 to 17, unifdef 9 to 16, dtach 13 to 15, ncompress 14 to 14, detox 12 to 13,
+  of 20 each. Unifdef gives more than half of the gain.
+- The gain holds however the borderline verdicts fall (14 in the base, 13 in the passing arm): +13 to +14, interval
+  above 0.
+- "Sure" claims were true 31/32 in the base, 27/29 with facts and 35/38 in the passing arm: no sign of a change.
+- It takes longer: 239 minutes against 188 over the four tools with both times (+27%). All three tree runs hit the
+  90-minute limit, and the passing arm had finished 425 of tree's 480 tasks there against 479.
+
+**How far to trust it.** The planned interval resamples the five tools only. Resampling the claims within them
+too gives +13 [-3, 30], which includes no gain at all. One grader, who also built the change; the arm was hidden but wording
+can hint at it. In its favour, an earlier run on another program with the 4B went the same way (83/118 to 76/87,
+[CALIBRATION.md](CALIBRATION.md)); it was dropped then because the judge of the time lost the gain. Iteration
+10's first gain shrank on fresh programs, so expect this one may too. These claims are now read and can't test a
+later change.
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader

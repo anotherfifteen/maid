@@ -125,17 +125,37 @@ def _model(args):
     return _votes(_author_model(args), args)
 
 
+def _reason_first(args) -> bool:
+    """--reason-first is on unless --no-reason-first says otherwise (docs/ACCURACY.md, iteration 12)."""
+    v = getattr(args, "reason_first", None)
+    return True if v is None else bool(v)
+
+
+def _values(args, model) -> str:
+    """--values: what the user said, else on for a local model, which is where it was measured. Off for the
+    rules (nothing reads the record) and for a hosted provider (more paid tokens, not measured); a replay
+    follows its recording."""
+    v = getattr(args, "values", None)
+    if v:
+        return v
+    recorded = getattr(model, "recorded_values", None)
+    if recorded is not None:
+        return "on" if recorded else "off"
+    return "on" if args.model != "heuristic" and getattr(args, "provider", "local") == "local" else "off"
+
+
 def _author_model(args):
     _check_endpoints(args)
     if getattr(args, "replay_dir", None):  # answers from a recording (replaymodel.py): no server, no egress
         from .replaymodel import ReplayModel
-        m = ReplayModel(args.replay_dir)
-        m.reason_first = bool(getattr(args, "reason_first", False))
+        m = ReplayModel(args.replay_dir)  # asks for the plain-text step only if the recording has it
+        if getattr(args, "reason_first", None) is not None:
+            m.reason_first = bool(args.reason_first)
         return m
     if args.model == "heuristic":
         return HeuristicModel()
     from .hosted import make_model
-    reason = bool(getattr(args, "reason_first", False))
+    reason = _reason_first(args)
     provider = getattr(args, "provider", "local")
     seed = getattr(args, "model_seed", None) or 1
     primary = make_model(provider, args.model_name, args.endpoint, api_key=os.environ.get("MAID_API_KEY"),
@@ -264,8 +284,7 @@ def _procs(args, db: str) -> list[list[str]]:
             argv += ["--" + k.replace("_", "-"), str(v)]
     if args.strict:
         argv.append("--strict")
-    if getattr(args, "reason_first", False):
-        argv.append("--reason-first")
+    argv.append("--reason-first" if _reason_first(args) else "--no-reason-first")
     return [argv + ["--name", f"function-p{i + 1}"] for i in range(n)]
 
 
@@ -464,7 +483,7 @@ def cmd_run(args) -> int:
         set_meta(coord.con, "emulate", emulate)  # this invocation only: a resumed run asks again
         from . import unsafe
         set_meta(coord.con, "memory_safe", json.dumps({k: v for k, v in unsafe.status().items() if k != "warning"}))
-        set_meta(coord.con, "values", getattr(args, "values", "off") or "off")  # tools read it (Tools.values)
+        set_meta(coord.con, "values", _values(args, model))  # tools read it (Tools.values)
         from .limits import META as LIMITS_META, dumps as dump_limits
         set_meta(coord.con, LIMITS_META, dump_limits(lim))  # every worker reads them (Tools.limits)
         set_meta(coord.con, "judge_self", "yes" if same_judge else "no")  # the report says so
@@ -1581,15 +1600,17 @@ def main(argv: list[str] | None = None) -> int:
                         help="on: the judge answers supported, contradicted or not shown, and only a shown "
                              "contradiction strikes a claim; a claim it calls not shown stays, marked unjudged. "
                              "off (default): supported or not, and 'not' strikes (docs/ACCURACY.md, iteration 7)")
-        sp.add_argument("--values", choices=["on", "off"], default="off",
-                        help="on: each function task also gets a values.view record computed by symbolic "
+        sp.add_argument("--values", choices=["on", "off"],
+                        help="on (default with a local model): each function task also gets a values.view record computed by symbolic "
                              "execution (what each call receives and from where, the stack buffers written, the "
-                             "return values), and each part of a long function one about that part, for the writer to read and cite. Off until a graded run measures it")
+                             "return values), and each part of a long function one about that part, for the writer to read and cite. "
+                             "Off by default with the rules or a hosted provider (docs/ACCURACY.md, iteration 12)")
         sp.add_argument("--model-seed", type=int, help="the author's sampling seed (default 1); another seed repeats "
                                                        "a measurement against run-to-run writer variance")
-        sp.add_argument("--reason-first", action="store_true",
-                        help="the author reasons in plain text, then a second call turns that into the JSON step "
-                             "(docs/CALIBRATION.md; one more call per step)")
+        sp.add_argument("--reason-first", action=argparse.BooleanOptionalAction, default=None,
+                        help="on by default: the author reasons in plain text, then a second call turns that into "
+                             "the JSON step (docs/ACCURACY.md, iteration 12). --no-reason-first saves that call: "
+                             "about a sixth less time, fewer true claims")
         sp.add_argument("--decompiled", help="decompiler export (JSON from integrations/ghidra/"
                                              "maid_export_decompiled.py) to use as evidence")
 

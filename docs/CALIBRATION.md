@@ -3,7 +3,7 @@
 **Status (2026-12-16):** the blind role questions and the calibrated keep gate were removed from
 runs after the ablation study ([ABLATION.md](ABLATION.md)): blind questions changed 1 of 901 graded
 claims and calibration gave no gain on unseen programs. `calibrate.py` stays as a measurement tool
-(`maid accuracy calibrate`, `maid accuracy replay --calibration`); `--reason-first` is unchanged.
+(`maid accuracy calibrate`, `maid accuracy replay --calibration`); `--reason-first` was retested with a new judge and is on by default since 2026-12-24 ([ACCURACY.md](ACCURACY.md), iteration 12).
 The rest of this page is the record of what was built and measured.
 
 Three changes from the second accuracy research pass (ideas 1, 3 and 5 of
@@ -14,7 +14,7 @@ Three changes from the second accuracy research pass (ideas 1, 3 and 5 of
 |---|---|---|---|
 | Blind role questions (`blindcheck.py`) | a role claim becomes yes/no questions answered from the binary, without the claim | on (`--blind off`) | replay, all three banks |
 | Calibrated keep threshold (`calibrate.py`) | one score per claim from the gate's signals; keep a claim only above a threshold with a stated guarantee | off (`--calibration FILE`) | held-out functions, all three banks |
-| Reason first, then JSON (`llm.py`) | the author reasons in plain text, then a second call writes the JSON step | off (`--reason-first`) | needs a GPU run (below) |
+| Reason first, then JSON (`llm.py`) | the author reasons in plain text, then a second call writes the JSON step | on since 2026-12-24 (`--no-reason-first` turns it off) | 4B run below; 9B in [ACCURACY.md](ACCURACY.md), iteration 12 |
 
 ## Blind role questions
 
@@ -179,7 +179,7 @@ with every accepted model claim graded blind by the accuracy-measurement thread:
 - The gain is lost at the judge. On the reason-first claims the judge struck true and false claims
   at the same rate (28 of 76 and 4 of 11), so it removed about as many true claims as the writer had
   stopped getting wrong.
-- Decision: `--reason-first` stays off by default. It costs 1.3x the time and did not raise kept
+- Decision then (replaced 2026-12-24, [ACCURACY.md](ACCURACY.md), iteration 12): `--reason-first` stays off by default. It costs 1.3x the time and did not raise kept
   truth. The writer-side signal is worth one more seed pair (both arms, `--model-seed 2`) before
   dropping it. If that holds up, the judge is the stage to fix, and so is a gate that keeps more
   claims when the writer is this accurate.

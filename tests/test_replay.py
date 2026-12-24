@@ -22,7 +22,7 @@ LINE = re.compile(r"^(0x[0-9a-f]+): (\w[^;\n]*?)\s*(?:;.*)?$", re.M)
 def _scripted():
     """A stand-in model: for a function it writes two hypotheses quoting lines it was shown, and as
     judge it supports the first and disputes the one that says "certainly"."""
-    seen = {"author": 0, "judge": 0}
+    seen = {"author": 0, "judge": 0, "thinking": 0}
 
     class H(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -37,6 +37,9 @@ def _scripted():
                 yes = ("certainly" in user.split("CLAIM:")[1]) == ("wrong" in user.rsplit("\n\n", 1)[1])
                 return self._send({"choices": [{"message": {"content": "Yes"}, "logprobs": {"content": [{"top_logprobs": [
                     {"token": "Yes", "logprob": -0.1 if yes else -3.0}, {"token": "No", "logprob": -3.0 if yes else -0.1}]}]}}]})
+            if "response_format" not in body:  # the plain-text thinking before the claims (--reason-first)
+                seen["thinking"] += 1
+                return self._send({"choices": [{"message": {"content": "It runs in order."}, "finish_reason": "stop"}]})
             schema = body["response_format"]["json_schema"]["schema"]
             if "verdicts" in schema.get("properties", {}):
                 seen["judge"] += 1
@@ -46,6 +49,7 @@ def _scripted():
                        + [{"reason": "", "line": "", "supported": True}] * (n - len(claims))}
             else:
                 seen["author"] += 1
+                user = body["messages"][1]["content"]  # after the thinking, the last message only asks for JSON
                 out = {"claims": [], "next": "done"}
                 m = re.search(r"\[(ev:[0-9a-f]+)\] disasm\.range[^\n]*\n((?:.*\n){1,40})", user)
                 rows = LINE.findall(m.group(2)) if m else []
@@ -104,7 +108,7 @@ def test_a_recorded_run_replays_to_the_same_claims(elf_pair, tmp_path, monkeypat
         srv.shutdown()
     monkeypatch.delenv("MAID_RECORD_DIR", raising=False)
     live = _model_claims(str(tmp_path / "a.db"))
-    assert seen["author"] > 5 and seen["judge"] > 0
+    assert seen["author"] > 5 and seen["judge"] > 0 and seen["thinking"] > 5
     assert any(w == "claim" for _, _, w, _ in live) and any(w == "disputed" for _, _, w, _ in live)
     # the server is gone: every answer now comes from the recording
     assert cli(["run", elf_pair[1], "--db", str(tmp_path / "b.db"), "--out", str(tmp_path / "b"),
