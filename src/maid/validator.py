@@ -296,7 +296,8 @@ class Validator:
         for lit in STR_RE.findall(text):
             if norm(lit) and norm(lit) not in corpus:
                 errors.append(f'string "{lit}" in claim text is not in the cited evidence')
-        for name in set(TICK_RE.findall(text)) | set(AT_RE.findall(text)):
+        own = STR_RE.sub('""', text)  # the claim's own words: a ` or a key word inside a quoted string is the string's
+        for name in set(TICK_RE.findall(own)) | set(AT_RE.findall(text)):
             if norm(name) not in corpus:
                 errors.append(f"name {name} in claim text is not in the cited evidence")
         for name in sorted(self.bare_names(text)):
@@ -312,7 +313,7 @@ class Validator:
         if errors:
             return Verdict(False, claim, errors)
 
-        if KEY_RE.search(text):  # rule 5c: a key claim cites the bytes and the instruction that loads them
+        if KEY_RE.search(own):  # rule 5c: a key claim cites the bytes and the instruction that loads them
             tools = {r["tool"] for r in recs}
             if not tools & {"crypto.keys", "crypto.try", "data.read"} or not tools & CODE_TOOLS:
                 return Verdict(False, claim, ["a claim about a key must cite the key bytes (crypto.keys, data.read "
@@ -491,11 +492,12 @@ class Validator:
             if want and _ORDINAL_N[word.lower()] not in want:
                 errors.append(f"{reg} is not the {word} argument: arguments go in rdi, rsi, rdx, rcx, r8, r9 "
                               f"(Windows x64: rcx, rdx, r8, r9); the {{args: ...}} note on a call line names them")
-        if NOT_CALLED_RE.search(text) and not any(
+        own = STR_RE.sub('""', text)  # "is not used" inside a quoted message is the program's sentence
+        if NOT_CALLED_RE.search(own) and not any(
                 r["tool"] == "xrefs.to" and "total references=0" in r["text"] for r in recs):
             errors.append("a claim that nothing calls or uses a function must cite its xrefs.to record showing "
                           "total references=0 (a function can also be called through a pointer stored in data)")
-        if NO_CALLS_RE.search(text):
+        if NO_CALLS_RE.search(own):
             direct_only = "direct" in text.lower()
             calls = [ln for r in recs if r["tool"] in ("disasm.range", "cfg.view") for ln in r["text"].splitlines()
                      if re.match(r"^0x[0-9a-fA-F]+: call\b", ln)

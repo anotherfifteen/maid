@@ -225,9 +225,10 @@ def _norm(s: str) -> str:
 
 
 def plain(text: str) -> str:
-    """The claim's own words: quoted strings, `names` and identifiers (parse_config, runtime.parsedebugvars,
-    lookup@plt, CamelCase) blanked, so a role word inside a name is not a role."""
+    """The claim's own words: quoted strings, `names`, --long-options and identifiers (parse_config,
+    runtime.parsedebugvars, lookup@plt, CamelCase) blanked, so a role word inside a name is not a role."""
     t = re.sub(r'"[^"]*"|\'[^\']*\'|`[^`]*`', '""', text)
+    t = re.sub(r"(?<![\w-])--[A-Za-z][\w-]*", "X", t)  # a long option's name (--flush-timeout) is a name too
     return re.sub(r"\b[\w$]*(?:[_.@$][\w$.@]*|\d[\w$]*|[a-z][A-Z][\w$]*)\b",
                   lambda m: m[0] if re.fullmatch(r"sub_[0-9a-fA-F]+", m[0]) else "X", t)
 

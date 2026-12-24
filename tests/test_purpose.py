@@ -129,3 +129,11 @@ def test_a_connection_alone_is_not_exfiltration_nor_a_copy_a_command_injection(t
     r = verdict("strcpy", "allows command injection through its argument.")
     assert not r.ok and "command-injection" in r.errors[0], r.errors
     assert verdict("system", "allows command injection through its argument.").ok
+
+
+def test_a_long_option_name_is_a_name_not_a_role():
+    """xz's interface claim was refused: "timeout" inside --flush-timeout read as the timing role."""
+    assert purpose.said("The program accepts the long options --flush-timeout (takes a value), --parse-only "
+                        "(takes no value), --encrypt-key (takes a value).") == []
+    assert [w for _, w in purpose.said("sub_1000 sets a timeout before it reads --flush-timeout.")] == ["timeout"]
+    assert purpose.said("sub_1000 computes a--timeout")  # a decrement, not an option name
