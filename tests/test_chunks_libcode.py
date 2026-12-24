@@ -327,3 +327,12 @@ def test_a_part_without_line_addresses_gets_no_pseudo_c(long_bin, tmp_path):
     assert decompiled.import_file(store, b, str(path)) == 1
     assert f"sub_{f.lo:x}(void)" in store.get(decompiled.find(store, f.lo))["text"]  # base read off the name
     assert decompiled.part(store, f.lo, *parts[0], 1, len(parts)) is None
+
+
+def test_a_wrapped_condition_is_kept_whole_as_a_guard():
+    from maid.decompiled import _guards
+
+    lines = [[None, "void f(void)"], [None, "{"], [1, "  if ((x != 0) &&"], [1, "     (y != 0)) {"], [2, "    a();"],
+             [None, "  }"], [None, "  else {"], [3, "    if ((p == 1) ||"], [3, "        (q == 2)) {"], [4, "      b();"]]
+    assert sorted(_guards(lines, 4)) == [2, 3]
+    assert sorted(_guards(lines, 9)) == [2, 3, 6, 7, 8]  # its own wrapped if, the else, and the else's wrapped if

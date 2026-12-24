@@ -186,26 +186,49 @@ def _indent(t: str) -> int:
     return len(t) - len(t.lstrip(" "))
 
 
+_HEADER = ("if ", "if(", "else if", "while ", "while(", "for ", "for(", "switch", "do ", "do{")
+
+
+def _header(lines: list, j: int) -> int:
+    """The line a block's opening line j belongs to: j itself, or, when j is the last line of a
+    condition the decompiler wrapped (`if ((a != 0) &&` / `(b != 0)) {`), the line the condition
+    starts on."""
+    body = lines[j][1].strip()
+    if not body.endswith("{") or body == "{" or body.startswith(_HEADER + ("else", "case ", "default:")):
+        return j
+    for k in range(j - 1, max(j - 12, -1), -1):
+        t = lines[k][1].strip()
+        if t.startswith(_HEADER):
+            return k
+        if not t or t.endswith((";", "{", "}", ":")):
+            break
+    return j
+
+
 def _guards(lines: list, k: int) -> list[int]:
     """The lines that open the blocks line k is nested in (`if (...) {`, `case 3:`, `do {`), innermost
-    first; for an `else`, its `if` too. They say when the line runs."""
+    first; for an `else`, its `if` too; a condition wrapped over several lines whole. They say when
+    the line runs."""
     out, depth, want_if = [], _indent(lines[k][1]), None
-    for j in range(k - 1, -1, -1):
+    j = k - 1
+    while j >= 0:
         t = lines[j][1]
         body = t.strip()
         if not body or _indent(t) == 0:  # a label, or the function's own lines
+            j -= 1
             continue
-        ind = _indent(t)
-        if want_if is not None and ind == want_if and body.startswith(("if ", "if(", "else if")):
-            out.append(j)
-            want_if = ind if body.startswith("else") else None
-            continue
-        if ind < depth and (body.endswith("{") or body.startswith(("case ", "default:"))):
-            out.append(j)
+        top = _header(lines, j)
+        head, ind = lines[top][1].strip(), _indent(lines[top][1])
+        if want_if is not None and ind == want_if and head.startswith(("if ", "if(", "else if")):
+            out.extend(range(j, top - 1, -1))
+            want_if = ind if head.startswith("else") else None
+        elif ind < depth and (body.endswith("{") or body.startswith(("case ", "default:"))):
+            out.extend(range(j, top - 1, -1))
             depth = ind
-            want_if = ind if body.startswith("else") else None
+            want_if = ind if head.startswith("else") else None
         if depth <= 2 and want_if is None:
             break
+        j = top - 1
     return out
 
 
