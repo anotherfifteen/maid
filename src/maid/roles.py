@@ -108,7 +108,8 @@ def _func_gather(tools: Tools, t: dict) -> list[str]:
     read = [c for c in t["payload"].get("chunks") or [] if c not in (t["payload"].get("missing") or [])]
     if read:  # read in parts (chunks.py): the parts' notes, not the whole listing
         notes = bottomup.ranked(tools.store, _notes_of(tools, read), 2 * MODULE_NOTES)
-        return notes + [tools.xrefs_to(t["lo"])] + _sigs(tools, t) + _kb(tools, t) + _cfg(tools, t)
+        # the whole function's pseudo-C, when imported: the notes say what each part does, the C how they fit
+        return _decompiled(tools, t) + notes + [tools.xrefs_to(t["lo"])] + _sigs(tools, t) + _kb(tools, t) + _cfg(tools, t)
     ev = tools.disasm_range(t["lo"], t["hi"])
     # the pseudo-C, when imported, comes first: the prompt shows records in this order (agent.PIN_TOOLS)
     return (_decompiled(tools, t) + ev + _values(tools, t) + _traced(tools, t) + [tools.xrefs_to(t["lo"])] + _sigs(tools, t)
@@ -137,8 +138,23 @@ def _chunk_gather(tools: Tools, t: dict) -> list[str]:
     p = t["payload"]
     ev = tools.disasm_range(t["lo"], t["hi"], label=f"function sub_{int(p['func'], 16):x} part {p['part']}/{p['parts']}")
     first = [tools.xrefs_to(int(p["func"], 16))] if p.get("part") == 1 else []
-    return (ev + _part_values(tools, t) + first + _sigs(tools, t) + _keys(tools, t) + _emulate(tools, t, ev)
+    return (_part_decompiled(tools, t) + ev + _part_values(tools, t) + first + _sigs(tools, t) + _keys(tools, t) + _emulate(tools, t, ev)
             + _hash_check(tools, t, ev))
+
+
+def _part_decompiled(tools: Tools, t: dict) -> list[str]:
+    """The lines of the function's imported pseudo-C that belong to this part (decompiled.part), first."""
+    from .decompiled import part
+    from .vm import is_interpreter
+    p = t["payload"]
+    func = int(p["func"], 16)
+    try:
+        if is_interpreter(tools.b, func):
+            return []
+        ev = part(tools.store, func, t["lo"], t["hi"], p["part"], p["parts"])
+    except Exception:  # noqa: BLE001 - optional evidence: a bug here costs this record, not the task
+        return []
+    return [ev] if ev else []
 
 
 def _part_values(tools: Tools, t: dict) -> list[str]:

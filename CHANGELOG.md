@@ -7,6 +7,14 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## [Unreleased]
 
+### Added
+
+- `--decompiled`: a part of a long function now gets the lines of the pseudo-C whose code lies in it, under the
+  conditions they run on, and the long function's own task gets the whole C beside its parts' notes. Before, only
+  functions short enough for one prompt saw any C. The Ghidra export script writes each line's address for
+  this; an older export still imports. The decompiler's address-bearing names are rewritten to maid's on import
+  (`FUN_00105c40` becomes `sub_5c40`). Opt-in as before; whether it makes the claims truer is being measured.
+
 ### Fixed
 
 - `python -m maid` from the home folder was refused ("this process sees the home folder"). Python puts

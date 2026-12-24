@@ -45,6 +45,13 @@ python3 integrations/ghidra/maid_decompile.py ./prog --out /tmp/prog.decomp.json
 maid run ./prog --decompiled /tmp/prog.decomp.json
 ```
 
+The export also gives the address each line of C stands for. A function too long for one prompt is
+read in parts, and each part then gets the C lines whose code lies in it, under the conditions they
+run on; the function's own task gets the whole C beside its parts' notes. The decompiler's
+address-bearing names are rewritten to maid's on import (`FUN_00105c40` becomes `sub_5c40`,
+`DAT_0010a161` becomes `DAT_a161`), so the C names what the disassembly names. An export made
+before this still imports; its long functions get no C for their parts.
+
 `maid_decompile.py` finds `analyzeHeadless` through `--ghidra DIR`, `$GHIDRA_INSTALL_DIR` or PATH,
 imports the file into a throwaway project, runs the export, and checks the result. It exits 2
 when Ghidra or Java is missing and 3 when Ghidra fails, times out or exports no function, with
