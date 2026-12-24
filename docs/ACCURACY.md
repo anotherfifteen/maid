@@ -901,6 +901,29 @@ can hint at it. In its favour, an earlier run on another program with the 4B wen
 10's first gain shrank on fresh programs, so expect this one may too. These claims are now read and can't test a
 later change.
 
+## The target (set 2026-12-24): nine in ten claims true on tools maid has never seen
+
+The project's owner set the goal: accuracy of at least 90%. This is what that means here, fixed before the
+next measurement so that no later result can pick its own definition.
+
+- **What is counted.** Every claim the model writes that ends up in the report, whatever its mark ("sure",
+  unmarked or "unsure"), drawn at random. Rule-made claims are left out, as in iterations 11 and 12. A claim is
+  true only if all of it is true as written.
+- **On what.** Real open-source tools, stripped, that no earlier measurement or change has used ("unread"),
+  with the default 9B and default settings. A tool's claims can be used once.
+- **Graded how.** Against source and disassembly, with the arm and the marks hidden, verdicts saved before the
+  key is opened, the plan written before the run.
+- **Met when** one such run of at least ten tools and 120 claims gives 90% or more, and a second run on other
+  unread tools does too. The interval is given with both.
+- **Not met by saying less.** The estimated number of true claims in the reports is given beside the share. A
+  change that reaches 90% while the reports lose more than a fifth of their true claims is reported as that
+  trade, not as the target met.
+
+Where it stands on this measure: 62/100 before iteration 12 and 75/100 after it (five tools, one run, not yet
+repeated). The marks do better on their own parts: "sure" claims 87/96 on real tools (iteration 11), stated
+claims 53/61 in iteration 12's passing arm. So the distance is about 15 to 28 points, and it is in the claims
+maid already marks as doubtful or leaves unmarked.
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader
