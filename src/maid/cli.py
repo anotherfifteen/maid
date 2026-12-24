@@ -484,6 +484,7 @@ def cmd_run(args) -> int:
         from . import unsafe
         set_meta(coord.con, "memory_safe", json.dumps({k: v for k, v in unsafe.status().items() if k != "warning"}))
         set_meta(coord.con, "values", _values(args, model))  # tools read it (Tools.values)
+        set_meta(coord.con, "claims", getattr(args, "claims", None) or "full")  # Tools.plain
         from .limits import META as LIMITS_META, dumps as dump_limits
         set_meta(coord.con, LIMITS_META, dump_limits(lim))  # every worker reads them (Tools.limits)
         set_meta(coord.con, "judge_self", "yes" if same_judge else "no")  # the report says so
@@ -1605,6 +1606,10 @@ def main(argv: list[str] | None = None) -> int:
                              "execution (what each call receives and from where, the stack buffers written, the "
                              "return values), and each part of a long function one about that part, for the writer to read and cite. "
                              "Off by default with the rules or a hosted provider (docs/ACCURACY.md, iteration 12)")
+        sp.add_argument("--claims", choices=["full", "plain"],
+                        help="plain (experimental): for functions and their parts the writer is asked for one "
+                             "checked fact per claim, in at most 20 words, and no purposes or guess words. "
+                             "full (default): as before (docs/ACCURACY.md, the target)")
         sp.add_argument("--model-seed", type=int, help="the author's sampling seed (default 1); another seed repeats "
                                                        "a measurement against run-to-run writer variance")
         sp.add_argument("--reason-first", action=argparse.BooleanOptionalAction, default=None,

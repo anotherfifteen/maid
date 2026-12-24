@@ -134,6 +134,10 @@ class Tools:
             self.values = get_meta(store.con, "values") == "on"
         except Exception:  # noqa: BLE001
             self.values = False
+        try:  # `maid run --claims plain`: the writer is asked for single facts, no purposes (agent.PLAIN_NOTE)
+            self.plain = get_meta(store.con, "claims") == "plain"
+        except Exception:  # noqa: BLE001
+            self.plain = False
         try:  # `maid run --no-risky --trace-evidence on`: what the trusted program's runs showed (trace.py)
             self.trace_evidence = get_meta(store.con, "trace_evidence") == "on"
         except Exception:  # noqa: BLE001

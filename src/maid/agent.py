@@ -57,6 +57,21 @@ SYSTEM = (
     "identity = names a known algorithm, library or packer (needs a sig.match record); "
     "hypothesis = an interpretation the evidence only suggests. Use confidence high only for direct reads."
 )
+# `--claims plain` (experimental, off): the two things graded real-tool claims showed about false ones. Claims
+# over 25 words were true about half the time against 87% under 12, and claims that name a purpose or hedge
+# ("likely", "dispatcher", "validates") about four in ten (docs/ACCURACY.md, the target). So for code tasks the
+# prompt stops asking for a purpose and asks for one checked fact per claim.
+_PURPOSE_ASK = "what it returns, and its likely purpose. "
+PLAIN_SYSTEM = SYSTEM.replace(_PURPOSE_ASK, "and what it returns. ")
+assert PLAIN_SYSTEM != SYSTEM
+PLAIN_TASKS = ("func", "chunk")
+PLAIN_NOTE = (
+    "PLAIN CLAIMS. One fact per claim, in at most 20 words. State only what a line you quote shows: a call "
+    "and its arguments, a comparison and what each outcome leads to, a value returned, a string used, a "
+    "loop and what ends it. Do not say what the code is for, give it a role, or use likely, probably, "
+    "appears, seems, may or might. For a condition, a return value or a loop, read it from the decompiled C "
+    "or the computed values when they are shown, and quote that line. A few claims you checked are better "
+    "than many you did not: leave out what you are not sure of.")
 MAX_CLAIMS = 8  # per step; the interpretive step lowers it (ctx.max_claims)
 MODEL_CITES = 4  # cites per model claim in the schema (the validator allows up to MAX_CITES for the rules)
 PROMPT_BUDGET_CHARS = 16000  # roughly 4K tokens of working set, per the design doc
@@ -150,13 +165,16 @@ def build_messages(ctx: TaskContext) -> list[dict]:
     what changes between steps last (tools, feedback, what was left out), so a server that caches
     the prompt's prefix re-reads only the tail on each step (docs/REVIEW.md M2.3)."""
     # The limits come from the same numbers the schema enforces, so the prompt never disagrees (M2.2)
+    plain = bool(getattr(ctx.tools, "plain", False)) and ctx.task.get("kind") in PLAIN_TASKS
     parts = [f"TASK: {ctx.card}",
              f"At most {ctx.max_claims} claims in a batch, each with at most {MODEL_CITES} cites."]
     if ctx.kinds != KINDS:
         parts.append(f"The mechanical facts are already proven below. Add only {', '.join(ctx.kinds)} claims, "
-                     f"at most {ctx.max_claims}: what the code does as a whole and why. If there is nothing "
+                     f"at most {ctx.max_claims}: what the code does as a whole{'' if plain else ' and why'}. If there is nothing "
                      "to add, reply with an empty claim batch and next done.")
-    if ctx.task.get("kind") in PURPOSE_TASKS and ("behavior" in ctx.kinds or "hypothesis" in ctx.kinds):
+    if plain:
+        parts.append(PLAIN_NOTE)
+    elif ctx.task.get("kind") in PURPOSE_TASKS and ("behavior" in ctx.kinds or "hypothesis" in ctx.kinds):
         parts.append("ROLES. To give code a purpose, use one of these roles and cite what it needs; otherwise say "
                      "what the code does, not what it is for:\n" + purpose.prompt_list())
     if ctx.notes and ctx.notes_cited:
@@ -195,7 +213,7 @@ def build_messages(ctx: TaskContext) -> list[dict]:
                      "Submit claims now.")
     elif ctx.allowed_tools:
         parts.append("TOOLS you may call: " + ", ".join(ctx.allowed_tools))
-    return [{"role": "system", "content": SYSTEM + "\n" + UNTRUSTED_NOTE},
+    return [{"role": "system", "content": (PLAIN_SYSTEM if plain else SYSTEM) + "\n" + UNTRUSTED_NOTE},
             {"role": "user", "content": "\n\n".join(parts)}]
 
 

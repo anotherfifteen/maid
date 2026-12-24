@@ -394,12 +394,21 @@ SINGLE_AGENT = {"triage": 0, "disasm": 0, "strings": 0, "function": 0, "solo": 1
 DEFAULT_WORKERS = {"triage": 1, "disasm": 1, "strings": 1, "function": 3, "verify": 2}
 
 
+def _plain_func_card(t: dict) -> str:
+    """The function card under `--claims plain` (agent.PLAIN_NOTE): the same task without the two requests
+    for a purpose, which the plain prompt tells the writer not to give."""
+    return (f"Explain function {_by_addr(t)}{_demangled(t)} at [{_hx(t['lo'])}, {_hx(t['hi'])}): what it "
+            "calls and with which arguments, which strings and data it uses, who calls it, and what it returns. "
+            "For branch logic, quote the cfg.view line: it already states each condition." + _parts(t))
+
+
 def make_context(tools: Tools, task: dict, feedback: str = "") -> TaskContext:
     spec = KINDS[task["kind"]]
     lim = getattr(tools, "limits", None)  # the run's size limits (limits.py); a test double has none
     return TaskContext(
         task=task,
-        card=spec.card(task),
+        card=(_plain_func_card(task) if task["kind"] == "func" and getattr(tools, "plain", False) is True
+              else spec.card(task)),
         store=tools.store,
         tools=tools,
         evidence=list(spec.gather(tools, task)),
