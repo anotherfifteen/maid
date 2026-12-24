@@ -1512,6 +1512,8 @@ what could be measured here (no GPU) and what is built and waits for the PC.
   the code set it since the last call, because a leftover register is not an argument. Default off:
   it changes what the writer reads. Rejected: adding the facts as rule claims. A rule claim is kept
   as true, and "eax at return" is true only for the paths followed.
+  On by default with a local model since 2026-12-24, together with `--reason-first`: the pair passed a blind
+  test on five unread tools, the facts alone did not (ACCURACY.md, iteration 12).
 - **`--ledger-disputes on|off`.** Off keeps a judge dispute out of the refuted ledger (P1). Default
   on: the change needs the `ledger-off` arm.
 - **The 4B as an abstaining judge for the 9B** needs no code: `--judge-endpoint` with

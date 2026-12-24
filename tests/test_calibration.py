@@ -154,3 +154,43 @@ def test_reason_first_skips_repairs_and_falls_back_on_a_bad_reply(monkeypatch):
            {"role": "assistant", "content": "{}"}, {"role": "user", "content": "rejected"}], {"type": "object"})
     assert len(bodies) == 1  # a repair round is one call
 
+
+
+def test_think_first_and_computed_facts_are_the_default_where_they_were_measured(tmp_path):
+    """docs/ACCURACY.md, iteration 12: a local writer gets both; the rules and a hosted one get no facts;
+    a flag always wins; a replay follows its recording."""
+    from argparse import Namespace
+
+    from maid import cli
+    from maid.replaymodel import ReplayModel
+
+    ns = lambda **k: Namespace(**{"model": "openai", "provider": "local", "values": None, "reason_first": None, **k})  # noqa: E731
+    assert cli._reason_first(ns()) and not cli._reason_first(ns(reason_first=False))
+    assert cli._values(ns(), None) == "on"
+    assert cli._values(ns(values="off"), None) == "off"
+    assert cli._values(ns(model="heuristic"), None) == "off"
+    assert cli._values(ns(provider="anthropic"), None) == "off"
+    assert cli._values(ns(provider="anthropic", values="on"), None) == "on"
+
+    def recording(name, *rows):
+        d = tmp_path / name
+        d.mkdir()
+        (d / "1.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return ReplayModel(str(d))
+
+    old = recording("old", {"kind": "act", "messages": [{"role": "user", "content": "x"}], "reply": {}})
+    assert not old.reason_first and cli._values(ns(), old) == "off"
+    new = recording("new", {"kind": "act-reason", "messages": [{"role": "user", "content": "The values.view record"}],
+                            "reply": "notes"})
+    assert new.reason_first and cli._values(ns(), new) == "on"
+
+
+def test_worker_processes_are_told_the_reason_first_setting(tmp_path):
+    from argparse import Namespace
+
+    from maid import cli
+
+    base = dict(procs=1, provider="local", model="openai", endpoint="http://127.0.0.1:9/v1", judge_endpoint=None,
+                fallback_endpoint=None, max_memory=1, binary=str(tmp_path / "b"), strict=False)
+    assert "--reason-first" in cli._procs(Namespace(**base, reason_first=None), "x.db")[0]
+    assert "--no-reason-first" in cli._procs(Namespace(**base, reason_first=False), "x.db")[0]

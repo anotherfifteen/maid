@@ -32,15 +32,16 @@ mkdir -p "$OUT"
 SUMMARY="$OUT/summary.txt"
 note() { echo "$(date -Is) $*" | tee -a "$SUMMARY"; }
 
+OLD="--no-reason-first --values off"  # both are maid's defaults since 2026-12-24; these arms were defined without them
 flags() {  # the one thing each arm changes
   case "$1" in
-    base) echo "--judge-abstain off" ;;
-    abstain) echo "--judge-abstain on" ;;
-    reason) echo "--judge-abstain off --reason-first" ;;
-    reason-abstain) echo "--judge-abstain on --reason-first" ;;
-    values) echo "--judge-abstain off --values on" ;;
-    large) echo "--judge-abstain off --limits large" ;;  # not in the default arms: needs 64K tokens of context
-    judge4b-abstain) echo "--judge-abstain on --judge-endpoint $JUDGE_ENDPOINT --judge-model-name ${JUDGE_MODEL:-qwen3.5-4b}" ;;
+    base) echo "--judge-abstain off $OLD" ;;
+    abstain) echo "--judge-abstain on $OLD" ;;
+    reason) echo "--judge-abstain off --reason-first --values off" ;;
+    reason-abstain) echo "--judge-abstain on --reason-first --values off" ;;
+    values) echo "--judge-abstain off --no-reason-first --values on" ;;
+    large) echo "--judge-abstain off $OLD --limits large" ;;  # not in the default arms: needs 64K tokens of context
+    judge4b-abstain) echo "--judge-abstain on $OLD --judge-endpoint $JUDGE_ENDPOINT --judge-model-name ${JUDGE_MODEL:-qwen3.5-4b}" ;;
     *) echo "unknown arm $1" >&2; return 1 ;;
   esac
 }

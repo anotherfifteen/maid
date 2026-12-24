@@ -6,7 +6,7 @@ graded claims can measure (docs/ACCURACY.md):
 
 | arm | flags | question |
 |---|---|---|
-| `base` | `--judge-abstain off` | the default |
+| `base` | `--judge-abstain off --no-reason-first --values off` | the default until 2026-12-24. Every arm but `reason*` and `values` keeps these two off, so old and new runs compare |
 | `abstain` | `--judge-abstain on` | does a judge that only strikes on a shown contradiction keep more true claims without keeping more false ones? |
 | `reason` | `--reason-first` | reason-first wrote truer claims (87% against 70%) and the judge then struck them at random: repeat it |
 | `reason-abstain` | both | does the writer's gain survive a judge that abstains? |

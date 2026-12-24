@@ -44,6 +44,7 @@ class ReplayModel(OpenAICompatModel):
         self.misses = self.exact = self.by_task = 0
         self._lock = threading.Lock()
         self.judge_style = "cited"  # unless the recording holds the whole-code judge's answers
+        self.recorded_values = False  # did the recorded prompts hold computed facts (--values on)?
         files = sorted(glob.glob(os.path.join(record_dir, "*.jsonl")))
         if not files:
             raise ValueError(f"no recording (*.jsonl) in {record_dir}")
@@ -57,6 +58,10 @@ class ReplayModel(OpenAICompatModel):
                     except ValueError:
                         continue  # a line cut off when the recording run was killed
                     kind, meta = row.get("kind", "act"), row.get("meta") or {}
+                    if kind == "act-reason":
+                        self.reason_first = True
+                    if "values.view" in line:
+                        self.recorded_values = True
                     if kind == "judge-code":
                         self.judge_style = "code"
                     self.replies[_key(kind, row.get("messages") or [])] = row.get("reply")
