@@ -20,6 +20,13 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Fixed
 
+- Five kinds of true claims the rules write were refused by the claim gate (found on rules-only runs of xz,
+  openssl, bash, as, git and perl, 2026-12-24). A key word inside a quoted message ("generating random key
+  material") was taken for a claim about a key; "unreferenced" or "is not used" inside one for a claim that
+  nothing calls the function; a role word inside a long option's name (`--flush-timeout`) was taken for a role, which
+  cost xz its whole long-option list; two quoted strings that each hold a backquote were read as one `name`;
+  and a usage line with a tab in it was refused as a control character (it is now shown escaped, `\t`). The
+  checks read the claim's own words as before. The five graded banks replay to the same verdicts.
 - `python -m maid` from the home folder was refused ("this process sees the home folder"). Python puts
   the working folder on its module path and the confinement mounted every entry of that path read-only,
   so the whole home folder was visible inside (from any other folder, that folder was). The working

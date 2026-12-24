@@ -219,3 +219,36 @@ def test_ptrace_import_suggests_tracing_not_injection():
     from maid.capabilities import capability_of
     assert "debugger check" in capability_of("ptrace")
     assert capability_of("WriteProcessMemory") == "writing into other processes"
+
+
+def test_words_inside_a_quoted_string_are_the_strings_not_the_claims(tmp_path):
+    """openssl and as (rules-only sweep, 2026-12-24): "key material" inside a message string tripped the key
+    rule, "unreferenced" inside one tripped the never-called rule (git, perl), and two strings that each hold a
+    ` read as one `name`; true string claims were refused."""
+    store = EvidenceStore(connect(str(tmp_path / "q.db")), "sha")
+    ev = store.put("disasm.range", "test", {}, (
+        "; function sub_1000 [0x1000, 0x1030) page 1/1\n"
+        "0x1000: lea rsi, [0x2000]  ; \"Warning: generating random key material may take a long time\"\n"
+        "0x1007: lea rdi, [0x2040]  ; \"invalid operand (%s section) for `%s'\"\n"
+        "0x100e: lea rdi, [0x2080]  ; \"invalid operands (%s and %s sections) for `%s'\"\n"
+        "0x1015: ret\n"
+        "0x101c: lea rdi, [0x20c0]  ; \"Finding and deleting unreferenced packfiles\""), {}, 0x1000, 0x1030)
+    v = Validator(store, set())
+    cite = [{"ev": ev, "addr": "0x1000", "quote": "0x1000: lea rsi, [0x2000]"}]
+    r = v.check(claim('sub_1000 references the string "Warning: generating random key material may take a long '
+                      'time" at 0x1000.', cite, "data"))
+    assert r.ok, r.errors
+    r = v.check(claim("sub_1000 loads key material at 0x1000.", cite, "data"))
+    assert not r.ok and "key" in r.errors[0], r.errors
+    r = v.check(claim('sub_1000 loads "invalid operand (%s section) for `%s\'" at 0x1007 and "invalid operands '
+                      '(%s and %s sections) for `%s\'" at 0x100e.', [
+                          {"ev": ev, "addr": "0x1007", "quote": "0x1007: lea rdi, [0x2040]"},
+                          {"ev": ev, "addr": "0x100e", "quote": "0x100e: lea rdi, [0x2080]"}], "data"))
+    assert r.ok, r.errors
+    r = v.check(claim('sub_1000 references the string "Finding and deleting unreferenced packfiles" at 0x101c.',
+                      [{"ev": ev, "addr": "0x101c", "quote": "0x101c: lea rdi, [0x20c0]"}], "data"))
+    assert r.ok, r.errors
+    r = v.check(claim("sub_1000 is unreferenced dead code.", cite, "data"))
+    assert not r.ok and "xrefs.to" in r.errors[0], r.errors
+    r = v.check(claim("sub_1000 calls `decode_all` at 0x1000.", cite, "data"))
+    assert not r.ok and "decode_all" in r.errors[0], r.errors

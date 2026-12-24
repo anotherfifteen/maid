@@ -24,6 +24,7 @@ static struct option longs[] = {
 };
 __attribute__((noinline)) static void usage(void) {
     fputs("Usage: tool [-o FILE] [-l[N]] [--verbose] [--mode=fast] input\n", stderr);
+    fputs("  -h\t\tshow this help, then exit\n", stderr);
     exit(2);
 }
 int main(int argc, char **argv) {
@@ -77,6 +78,7 @@ def test_rules_claims_pass_the_validator_in_a_run(tool, tmp_path):
     th = bd.thread(t["id"])
     kept = [m["body"]["claim"]["claim"] for m in th if m["kind"] == "claim"]
     assert not [m for m in th if m["kind"] == "rejected"], [m["body"] for m in th if m["kind"] == "rejected"]
+    assert any(r'"-h\t\tshow this help, then exit"' in k for k in kept), kept  # a tab is shown escaped: one line
     assert any(k.startswith(interface.CLAIM_MARKS[0]) for k in kept), kept
     assert any(interface.CLAIM_MARKS[1] in k and "--output" in k for k in kept), kept
     assert any(interface.CLAIM_MARKS[4] + "64" in k for k in kept), kept
