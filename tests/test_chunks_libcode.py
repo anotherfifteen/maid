@@ -336,3 +336,26 @@ def test_a_wrapped_condition_is_kept_whole_as_a_guard():
              [None, "  }"], [None, "  else {"], [3, "    if ((p == 1) ||"], [3, "        (q == 2)) {"], [4, "      b();"]]
     assert sorted(_guards(lines, 4)) == [2, 3]
     assert sorted(_guards(lines, 9)) == [2, 3, 6, 7, 8]  # its own wrapped if, the else, and the else's wrapped if
+
+
+def test_the_judge_reads_the_pseudo_c_only_when_switched_on(long_bin, tmp_path, monkeypatch):
+    from maid import codejudge, decompiled
+    from maid.evidence import EvidenceStore
+
+    b = Binary(long_bin)
+    f = _handle(b)
+    parts = chunks.plan(b, f.lo, f.hi)
+    store = EvidenceStore(connect(str(tmp_path / "j.db")), b.sha256)
+    decompiled.import_file(store, b, _export(b, f, parts, tmp_path))
+    lo, hi = parts[1]
+    part = {"id": 1, "kind": "chunk", "lo": lo, "hi": hi, "payload": {"func": f"{f.lo:#x}", "part": 2, "parts": len(parts)}}
+    whole = {"id": 2, "kind": "func", "lo": f.lo, "hi": f.hi, "payload": {}}
+    claim = {"claim": "x", "cites": []}
+    assert codejudge.pseudo_c(store, part) == [] and not codejudge.evidence(store, part, claim, [], 9000).startswith(codejudge.C_HEAD)
+    monkeypatch.setattr(codejudge, "USE_C", True)
+    text = codejudge.evidence(store, part, claim, [], 9000)
+    assert text.startswith(codejudge.C_HEAD) and "= 1;" in text and "= 2;" not in text
+    assert "= 2;" in codejudge.pseudo_c(store, whole)[0]  # the function's own task: the whole C
+    assert codejudge.pseudo_c(store, {"id": 3, "kind": "flow", "lo": f.lo, "hi": f.hi}) == []
+    assert codejudge.messages(text, "x", codejudge.RIGHT)[0]["content"].endswith(codejudge.C_NOTE)
+    assert codejudge.messages("0x1: ret", "x", codejudge.RIGHT)[0]["content"] == codejudge.SYSTEM
