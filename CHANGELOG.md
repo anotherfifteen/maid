@@ -9,6 +9,9 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- `--claims plain` (experimental, off): the writer is asked for single checked facts about functions and their
+  parts, not purposes. Graded real-tool claims were true less often the longer they were and when they named a
+  purpose; this is the switch for measuring whether asking differently helps.
 - `--decompiled`: a part of a long function now gets the lines of the pseudo-C whose code lies in it, under the
   conditions they run on, and the long function's own task gets the whole C beside its parts' notes. Before, only
   functions short enough for one prompt saw any C. The Ghidra export script writes each line's address for
