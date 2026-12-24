@@ -28,7 +28,7 @@ from .inventory import function_starting
 
 MAX_C = 12000
 MAX_FILE = 64 * 1024 * 1024
-MAX_LINES = 4000
+MAX_LINES = 20000
 PART_C = 5000  # characters of C shown with one part of a long function
 _NAME = re.compile(r"\b([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*?_)([0-9a-f]{8,16})\b")
 
@@ -159,7 +159,7 @@ def part(store: EvidenceStore, func_lo: int, lo: int, hi: int, part_no: int, par
                 j += step
     for k in sorted(keep):  # and the conditions it sits under, which may belong to an earlier part
         keep.update(_guards(lines, k))
-    head = next((t for _, t in lines if t.strip()), "")
+    head = next((t for _, t in lines if t.strip() and not t.lstrip().startswith(("/*", "//"))), "")
     body, size, last = [], 0, None
     for k in sorted(keep):
         t = lines[k][1]

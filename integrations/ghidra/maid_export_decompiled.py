@@ -19,7 +19,7 @@ from ghidra.app.decompiler.component import DecompilerUtils
 from ghidra.util.task import ConsoleTaskMonitor
 
 TIMEOUT_S = 60
-MAX_LINES = 4000
+MAX_LINES = 20000
 
 
 def c_lines(res, base):
