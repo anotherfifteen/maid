@@ -458,7 +458,10 @@ def test_plain_claims_asks_for_single_facts_only_when_switched_on(elf_pair, tmp_
     assert "likely purpose" in off[0]["content"] and PLAIN_NOTE not in off[1]["content"]
     assert off[0]["content"].startswith(SYSTEM)
     tools.plain = True
+    ctx = make_context(tools, task)  # the card is made with the context
     on = build_messages(ctx)
+    assert "most likely" not in on[1]["content"] and "ROLES list" not in on[1]["content"]
+    assert "most likely" in off[1]["content"]
     assert "likely purpose" not in on[0]["content"] and PLAIN_NOTE in on[1]["content"]
     assert "ROLES. To give code a purpose" not in on[1]["content"]
     assert on[1]["content"].index(PLAIN_NOTE) < on[1]["content"].index("EVIDENCE:")
