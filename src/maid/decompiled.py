@@ -30,6 +30,7 @@ MAX_C = 12000
 MAX_FILE = 64 * 1024 * 1024
 MAX_LINES = 20000
 PART_C = 5000  # characters of C shown with one part of a long function
+_LITERAL = re.compile(r"""("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')""")  # split() puts the literals at odd places
 _NAME = re.compile(r"\b([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)*?_)([0-9a-f]{8,16})\b")
 
 
@@ -47,7 +48,8 @@ def _renamer(binary: Binary, their_base: int | None):
             return m.group(0)
         return ("sub_" if m.group(1) == "FUN_" else m.group(1)) + f"{a:x}"
 
-    return lambda s: _NAME.sub(one, s)
+    # names only: a string or character literal is the program's data and stays as the decompiler gave it
+    return lambda s: "".join(seg if k % 2 else _NAME.sub(one, seg) for k, seg in enumerate(_LITERAL.split(s)))
 
 
 def _their_base(doc: dict) -> int | None:
@@ -131,7 +133,7 @@ def _lines(raw, binary: Binary, item, rename) -> list[list]:
                 return []
             if not item.lo <= addr < item.hi:
                 addr = None
-        out.append([addr, rename(row[1][:400])])
+        out.append([addr, rename(row[1])])
     return out
 
 

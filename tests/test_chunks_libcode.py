@@ -266,7 +266,8 @@ def _export(b, f, parts, tmp_path, their_base=0x100000):
     for k, (lo, _hi) in enumerate(parts):
         lines += [[rva(lo), f"    DAT_{their_base + 0x4000 + k:08x} = {k};"], [None, "    else {"],
                   [rva(lo), f"      FUN_{their_base + parts[0][0] - b.image_base:08x}({k});"], [None, "    }"]]
-    lines += [[None, "  }"], [rva(parts[-1][0]), "  return 0;"], [None, "}"]]
+    lines += [[None, "  }"], [rva(parts[-1][0]), f'  puts("FUN_{their_base + f.lo - b.image_base:08x} \\"DAT_{their_base + 0x4000:08x}");'],
+              [rva(parts[-1][0]), "  x = " + " + ".join(["1"] * 300) + ";"], [rva(parts[-1][0]), "  return 0;"], [None, "}"]]
     path = tmp_path / "long.json"
     path.write_text(json.dumps({"tool": "Ghidra 11.0.3", "sha256": b.sha256, "image_base": f"{their_base:#x}",
                                 "functions": [{"rva": rva(f.lo), "name": f"FUN_{their_base + f.lo - b.image_base:08x}",
@@ -288,8 +289,11 @@ def test_each_part_of_a_long_function_gets_its_own_lines_of_the_pseudo_c(long_bi
     assert decompiled.import_file(store, b, _export(b, f, parts, tmp_path)) == 1
     whole = store.get(decompiled.find(store, f.lo))
     # the decompiler's rebased names become maid's: the C names the function the listing names
-    assert f"sub_{f.lo:x}(int param_1)" in whole["text"] and "FUN_001" not in whole["text"]
+    assert f"sub_{f.lo:x}(int param_1)" in whole["text"] and f"sub_{parts[0][0]:x}(1);" in whole["text"]
     assert f"DAT_{b.image_base + 0x4001:x} = 1;" in whole["text"]
+    # a string literal is the program's data: the names inside it are not rewritten, escaped quotes included
+    assert f'puts("FUN_{0x100000 + f.lo - b.image_base:08x} \\"DAT_{0x104000:08x}");' in whole["text"]
+    assert "  x = " + " + ".join(["1"] * 300) + ";" in whole["text"]  # a long line is kept whole
     lo, hi = parts[1]
     ev = decompiled.part(store, f.lo, lo, hi, 2, len(parts))
     rec = store.get(ev)
