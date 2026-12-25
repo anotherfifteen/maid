@@ -437,7 +437,8 @@ def _explained(data: dict) -> list[str]:
             out += [f"**{_md(p['title'])}**", ""]
             for c in good:
                 evs = ", ".join(f"[`{e}`]({_ev_file(e)})" for e in dict.fromkeys(ci["ev"] for ci in c["cites"]))
-                out.append(f"- {_md(c['claim'])} ({evs}{f'; sure {c['sure']:.2f}' if 'sure' in c else ''})")
+                sure = f"; sure {c['sure']:.2f}" if "sure" in c else ""
+                out.append(f"- {_md(c['claim'])} ({evs}{sure})")
             if held or not good:
                 out.append(f"- {'nothing' if not good else 'the rest'} held back: {held} sentence{'s' if held != 1 else ''}" if held else "- the model had nothing to say")
             out.append("")
