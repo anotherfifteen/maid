@@ -208,3 +208,40 @@ def test_simplest_drops_what_decides_nothing():
 def test_a_function_too_large_or_out_of_time_is_skipped_not_guessed(elf_pair):
     p, cs = contracts.compute(open_binary(elf_pair[0]), deadline=0)
     assert p.skipped and not any(c.full for c in cs)
+
+
+@pytest.mark.parametrize("opt", ["-O0", "-O1", "-O2", "-Os"])
+def test_a_register_pushed_to_align_the_stack_is_not_an_argument(opt, tmp_path):
+    """`push rdx ... pop rax; ret` (gcc -Os): rdx is saved, never read, and comes back in rax of a function
+    that returns nothing."""
+    if shutil.which(CC) is None:
+        pytest.skip("no C compiler")
+    out = str(tmp_path / "lib.so")
+    whole = ["-fno-ipa-cp"] if "gcc" in CC else []
+    subprocess.run([CC, opt, "-fPIC", "-shared", "-fno-inline", "-fno-semantic-interposition", *whole, "-o", out,
+                    os.path.join(HERE, "fixtures", "padding.c")], check=True)
+    _, cs = contracts.compute(open_binary(out))
+    by = {c.name: c for c in cs}
+    assert "takes 1 argument: arg1 (rdi)" in by["skipws"].inputs[0], by["skipws"].lines
+    assert "takes 2 arguments: arg1 (rdi), arg2 (esi)" in by["fill"].inputs[0], by["fill"].lines
+
+
+def test_a_switch_value_is_counted_from_where_the_table_read_starts():
+    """figlet's UTF-8 writer (clang -O1): the table read is at 0xa640 + v*4 and the table found begins at 0xa654,
+    so its first entry is taken when v == 5. Counting entries from 0 put "v == 0" on what runs when v == 5."""
+    from types import SimpleNamespace
+
+    from maid.dataflow import Flow
+
+    v, name = sx.S("?rbx~0x8957"), "?[t]@0x898d"
+
+    def flow(addr):
+        return SimpleNamespace(ex=SimpleNamespace(loads={name: (addr, 4, 0x898d)}))
+    plain = sx.add(sx.mul(v, sx.C(4, 64)), sx.C(0xA640, 64))
+    assert Flow._switched(flow(plain), sx.S(name), 0xA654) == (v, 5)
+    assert Flow._switched(flow(plain), sx.S(name), 0xA640) == (v, 0)
+    assert Flow._switched(flow(plain), sx.S(name), 0xA642) is None  # not a whole number of entries apart
+    based = sx.add(sx.S("?r9~0x8976"), sx.mul(v, sx.C(4, 64)))
+    assert Flow._switched(flow(based), sx.S(name), 0xA654) == (v, 0)  # a register holds the table's address: as before
+    off = sx.add(based, sx.C(-4 & (1 << 64) - 1, 64))
+    assert Flow._switched(flow(off), sx.S(name), 0xA654) is None  # counted from a place the read does not give

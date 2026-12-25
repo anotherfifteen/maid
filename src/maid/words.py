@@ -606,9 +606,9 @@ class Words:
 
     def vague(self, v: X, char: bool = False) -> str:
         """A value, or the few it can be ("0 or 1"), or "?"."""
-        rows = self.flow.expand(v, 4)
+        rows = self.flow.sources(v, 4)
         if rows and len(rows) > 1:
-            ts = list(dict.fromkeys(self.val(y, char) if y.op == "c" else "?" for y, _ in rows))
+            ts = list(dict.fromkeys(self.val(y, char) if y.op == "c" else "?" for y in rows))
             if "?" not in ts and None not in ts and len(ts) <= 3 and sum(map(len, ts)) < 110:
                 return " or ".join(ts)
         t = self.plain(v, char) if v.w in (8, 16) and v.op in ("lin", "mul", "shl", "xor") else self.val(v, char)

@@ -17,7 +17,7 @@ def built(request, tmp_path_factory):
     if shutil.which(CC) is None:
         pytest.skip("no C compiler")
     d, out = tmp_path_factory.mktemp("outside"), {}
-    for name in ("behaviour", "ownargs", "steps", "attribution"):
+    for name in ("behaviour", "ownargs", "steps", "attribution", "either"):
         exe = str(d / name)
         subprocess.run([CC, request.param, "-o", exe, os.path.join(HERE, "fixtures", name + ".c")], check=True)
         subprocess.run(["strip", "-o", exe + ".strip", exe], check=True)
@@ -88,6 +88,17 @@ def test_an_option_that_changes_a_variable_by_a_step(built):
             assert how == ({"with"} if w in given - base else {"not with"} if w in base - given else set()), (x, w, how, o.lines)
     both = {r.text: r.when for r in option(o, "-b").decides}  # it writes 2 or 0: neither is said to be what is left
     assert "level" not in both and all(both.get(f'call puts("{w}")', "only when") for w in ("quiet", "two")), (both, o.lines)
+
+
+def test_what_also_runs_without_an_option_is_not_listed_as_what_the_option_brings(built):
+    """`if (force || line[0] == '#')`: the report says the lines under an option run only when it was given."""
+    exe, o = built["either"]
+    assert run(exe, stdin="#a\n")[1] == "shown\n" and run(exe, "-f", stdin="a\n")[1] == "shown\nforced\n"
+    f = option(o, "-f").decides
+    assert any('"forced"' in r.text and r.how.startswith("with") for r in f), o.lines
+    shown = [r for r in f if '"shown"' in r.text]
+    assert all(not r.how.startswith(("with", "not with")) for r in shown), o.lines
+    assert all("'#'" in r.when or "== 35" in r.when for r in shown), o.lines  # the other way stays in the line
 
 
 def test_a_program_that_reads_its_command_line_itself(built):

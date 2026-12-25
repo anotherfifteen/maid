@@ -2054,6 +2054,18 @@ named an option and did not say what it does, and most functions had no statemen
   of one. A test plants mistakes and requires that it finds them.
 - **Coverage next to accuracy, never in place of it.** The table counts what is described; how much of the model's part
   is true is measured by grading.
+- **Checked a third way, by running the code.** Path checks leave what happens inside a loop open, and debug information
+  says nothing of conditions and values. `bench/runcheck.py` runs a function in maid's own interpreter (nothing of it
+  runs on the processor), answers each call with a made-up result and holds every line it reaches against what
+  happened. It found 212 wrong lines that both other checks had let through. It reaches about half of the lines; it
+  is a bench tool, and `maid run` does not use it.
+- **A value is named by where it was made, and that place can run again.** The analysis gives one name to what a loop
+  makes in each round. So a value made of `i` before `i += 1` is not said as `i + 1` after it: it stays "one of
+  these", and a condition that names something made again since is left out.
+- **Which callee writes below the address it is given is worked out, not assumed either way.** Forgetting the whole frame at
+  every call would lose what most lines rest on; keeping it is wrong for `container_of`. So each function's writes are traced
+  back to the argument they start from, through its callees. A call through a pointer may do whatever a function the
+  program points to does; in a file that exports functions it may do anything.
 - **The words are tested, not only the values.** An independent review found lines whose computed value was right and
   whose words were not: an unsigned comparison written as a signed one, a variable named without saying it had changed
   since, a loop's result put down to its last time round. `tests/wordeval.py` reads the words back as numbers and

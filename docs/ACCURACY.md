@@ -1183,6 +1183,26 @@ graded test, and the next graded run has them in every arm. Every prompt for a c
 before, so an old `--record-dir` recording no longer replays through it, and the evidence ids of those notes are new. The five graded banks
 replay to the same verdicts. Making the views of a large C program takes no longer (`git`, 600 functions, run side by side: 177 s before, 118 s now).
 
+## Computed contracts and option lines, against runs of the code (2026-12-25)
+
+`bench/runcheck.py` runs every function 24 times on made-up arguments and memory in maid's own interpreter, answers each call
+with a made-up result, and compares each contract and option line it reaches with what happened. A line counts as wrong only where
+the run settles it. `bench/contractcheck.py --stripped` compares contracts computed from a stripped file with its debug
+information. Both on gcc and clang builds at -O1, -O2 and -Os; "before" is commit 42a2b4a:
+
+| | 90 builds of 15 real tools, before | after | 72 or 84 held-out builds, before | after |
+|---|---|---|---|---|
+| calls and writes a run reached | 24,537 of 51,890 | 24,537 of 51,887 | 5,092 of 11,092 | 5,078 of 11,101 |
+| results wrong | 27 | 0 | 26 | 0 |
+| option lines wrong | 185 | 0 | no option lines | no option lines |
+| addresses, stored values, call arguments, conditions wrong | 0 | 0 | 0 | 0 |
+| argument counts that agree with debug information | 3,291 of 3,365 | 3,346 of 3,352 | 304 of 304 | 304 of 304 |
+| "returns a value" that agrees | 2,013 of 2,037 | 2,155 of 2,155 | 301 of 301 | 330 of 330 |
+
+The mistakes were found on the 15 tools and corrected there; the held-out builds were only measured. The six argument
+counts left are a byte written into a register whose upper part nobody set, copied whole. What no run reaches, about half of
+the lines, has only the other checks behind it, and a made-up argument seldom passes a test for one exact text.
+
 ## The target (set 2026-12-24): nine in ten claims true on tools maid has never seen
 
 The project's owner set the goal: accuracy of at least 90%. This is what that means here, fixed before the
