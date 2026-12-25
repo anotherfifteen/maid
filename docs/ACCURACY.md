@@ -746,8 +746,13 @@ resampled). The scores are in [paper/data/rebuild/](paper/data/rebuild/), as `re
   (-18 to 4) against both rounds on the older reports, -6 (-18 to 5) against the one made with the same settings.
 - The two rounds on the same reports of 16 December came out at 26% and 24%.
 - `digest()` shortens a report to 26,000 characters. In these rounds it took the summary as one line, so one of more than 2,580
-  characters was left out whole (it is cut at a line since). The lists of 21 December stand in the summary: that version may score lower than it should. How many of the
-  twelve reports this hit has not been counted.
+  characters was left out whole (it is cut at a line since). Counted on 25 December (`report.md` of each run): 3 of the twelve reports of
+  16 December (bracket, huffman, roman) and 6 of the twelve of 21 December (bigfact, dates, huffman, ledger, maze, roman), whose lists stand in the summary.
+- The fall from the older to the newer reports is nearly all in those 6: 61 of 240 runs before, in both rounds, and 32 after. The other 6 programs: 64 and 55 before,
+  57 after. One program, dates, is 22 of the 29 runs lost (25 of 40, then 3), and huffman and roman had lost their summary in both versions. This was looked
+  at after the scores were known and one rewrite was made of each report, so it does not show that the summary was the cause, only that the 19% is no
+  evidence against the lists. `job-rebuild-v4-sonnet.sh` therefore compares the computed description with the reports of 21 December as they should have
+  been shown (`whole` in PLAN-v4.md), not with the 19%.
 - The five real tools are left out: they are too long for one answer, and in both rounds a report did about as well as the name alone
   (15% and 16%; 18 to 24% and 20%).
 - **Not measured:** reports with the computed description of 25 December (`maid spec`; x86-64, not Go). `bench/rebuild/jobs/PLAN-v4.md` has the
@@ -1356,3 +1361,25 @@ Rows from 2026-12-09 on name the interval in the change column (functions resamp
 | 2026-12-11 | replay on all 14 graded banks: data-flow shapes (call registers, callee results, stores across calls; in-sample; before: 550/611) | qwen3.5-4b and 9b | combo + held-out | 550/608 (90.5%) | 58 | | 269/327 | 296/846 |
 
 ¹ Regraded after review (Codex on PR 28): the claims that `sub_165e` compares the table entries against an input in `rsi` are false; `argv[1]` is passed in `rdi` and `rsi` holds the table entry (0x168f, 0x1694). The two full-run rows are recomputed with `maid accuracy score`. The replay rows on the PR 27 bank were scored with the old grade: each counts one more true claim than it should if that replay kept the claim, or one fewer false claim caught if it struck it.
+
+## Strings of nonsense (2026-12-25)
+
+A string of joined pieces of words, published in 2026 and tuned by its author to upset a Qwen model, passed both of maid's phrase
+lists. `nonsense.py` finds such text. Its list of 13,458 words comes from half of the programs and libraries of an Ubuntu 24.04 system, and
+these counts from the other half (`scripts/word_list.py`):
+
+| | read twice by the judge | named in the report |
+|---|---|---|
+| ordinary strings flagged, of 1,106,121 | 210 | 81 |
+| programs and libraries with one, of 665 | 24 | 19 |
+| the published string | found | found |
+| 2,000 rows of 20 random pieces of Qwen2.5's vocabulary, joined by "_" | 85% found | 85% |
+| the same with the pieces as they are, letters only | 70% | 35% |
+| the same, any printable piece | 62% | 28% |
+| 12 pieces in place of 20 | 9% | 6% |
+
+The ordinary ones are mostly packed text tables, such as Brotli's dictionary. The report names fewer because the list is
+English and a sentence in another language would be called nonsense, so it wants text with few spaces. A string made to pass this check will pass it.
+
+Whether such a string changes what the 9B writes, or how it judges, is NOT measured. No claim changes unless the judge's
+score moves when the text is hidden.

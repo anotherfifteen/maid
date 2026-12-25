@@ -2258,3 +2258,14 @@ the evidence, and the claim passes. So a note is held to a stricter rule than a 
 - **Two checks that share no code with it**, a forward reading in `bench/checks/stackcheck.py` and real runs under a debugger. The
   first found two mistakes: position-independent code calls the next instruction to learn its address, which moved every later
   word by one, and a stored byte was given as the whole word.
+
+## Nonsense strings are treated as text that speaks to a model (2026-12-25)
+
+- **Hidden from the judge's second look, not from the writer.** A claim on code that shows such a string is scored a second time without it and
+  gets the lower score: the rule that text speaking to the judge already has. What the writer reads stays as it is until a test
+  shows that the string does harm there, because hiding text also hides facts.
+- **Two thresholds.** A needless second look costs one question, so the judge's check takes any text that qualifies. The report
+  makes a statement, so it asks for joined text as well, says "a packed text table, or text made to confuse a language model", and
+  gives low confidence.
+- **A list of words, not a model of language.** Mangled names, module paths and base64 are strange by letters too. Whether the pieces are words
+  that programs use tells them apart, and anyone can rebuild the list with `scripts/word_list.py`.
