@@ -81,7 +81,15 @@ FN int stored(void) { return g_puts("y"); }
 FN int either(void) { return g_two("z"); }
 FN int chosen(int k) { int (*f)(const char *) = dlsym(0, k ? "puts" : "perror"); return f("w"); }
 FN int given(int (*f)(int)) { return f(3) + 1; }
-int main(int c, char **v) { setup(c); return direct() + stored() + either() + chosen(c) + given(abs); }
+static char name[8] = "puts";
+FN int renamed(void) { name[0] = 'x'; int (*f)(const char *) = dlsym(0, name); return f("v"); }
+FN int lands(int k) {
+    void *to = k > 1 ? &&there : &&other; int (*f)(const char *) = dlsym(0, "puts");
+    __asm__ goto("test %0, %0; je %l2; jmp *%1" : : "r"(k), "r"(to) : "cc" : there, other);
+there: return f("u") + 1;
+other: return f("t") + 2;
+}
+int main(int c, char **v) { setup(c); return direct() + stored() + either() + chosen(c) + given(abs) + renamed() + lands(c); }
 """)
     subprocess.run(["gcc", "-O1", "-o", "a", "a.c", "-ldl"], check=True, capture_output=True, cwd=d)
     return Prog(d / "a")
@@ -103,10 +111,19 @@ def test_a_pointer_that_may_be_another_function_has_no_name(win, elf):
     assert named(elf, "either") == []  # two lookups write the variable
     assert named(elf, "chosen") == []  # the name itself is chosen at run time
     assert named(elf, "given") == []
+    assert named(elf, "renamed") == []  # the program can write over the name
+    assert named(elf, "lands") == []  # a computed jump may arrive at the call from anywhere
 
 
 def test_imports_are_named_in_the_block_view(win):
     view = win.text("open_twice", "cfg")
+    f = function_starting(win.b, win.names["open_twice"])
+    slot = next(a for a, n in win.b.got_names.items() if n == "OutputDebugStringA")
+    cxx = "?flush@?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@XZ"
+    call = next(i for i in win.b.decode(f.lo, f.hi) if slot in i.refs)
+    win.b.got_names[slot] = cxx
+    assert callees._slot(win.b, call).label(win.b) == cxx + "@iat"  # @ inside the name is no version suffix
+    win.b.got_names[slot] = "OutputDebugStringA"
     for name in ("CreateFileA", "MultiByteToWideChar", "CreateFileW", "WideCharToMultiByte", "OutputDebugStringA"):
         assert f"{name}@iat" in view, view
     assert "pointer looked up by that name" in win.text("nap")

@@ -120,7 +120,7 @@ class _Flow:
 
     def _call(self, s: dict, i, target: tuple | None) -> None:
         at, result = i.ip, None
-        name = target[1].split("@")[0] if target and target[0] in ("import", "ptr") else None
+        name = target[1] if target and target[0] in ("import", "ptr") else None
         if name and target:
             direct = i.op_kind(0) == ix.OpKind.MEMORY and target[0] == "import"
             self.found[at] = Callee(name, "slot" if direct else "register") if target[0] == "import" else \
@@ -132,7 +132,8 @@ class _Flow:
         if which is not None:
             what = self._arg(s, which)
             if what and what[0] == "addr":
-                text = self.b.string_at(what[1])
+                sec = self.b.section_for(what[1])  # a name the program can write over may be another by now
+                text = self.b.string_at(what[1]) if sec and "W" not in (sec.flags or "").upper() else None
                 if text and _IDENT.match(text):
                     result = ("ptr", safe_name(text), at)
             elif what and what[0] == "arg":
@@ -156,11 +157,14 @@ class _Flow:
             return
         if fc == ix.FlowControl.INDIRECT_BRANCH:
             t = self._value(s, i, 0)
+            if i.op_kind(0) == ix.OpKind.REGISTER and i.ip not in self.tables and not (
+                    t and (t[0] in ("import", "ptr") or t[0] == "addr" and not self.lo <= t[1] < self.hi)):
+                self.lost = True
             if t and t[0] in ("import", "ptr"):  # a tail call
-                name = t[1].split("@")[0]
+                name = t[1]
                 self.found[i.ip] = Callee(name, "looked up", t[2]) if t[0] == "ptr" else \
                     Callee(name, "slot" if i.op_kind(0) == ix.OpKind.MEMORY else "register")
-            k = LOOKUPS.get(t[1].split("@")[0]) if t and t[0] == "import" else None
+            k = LOOKUPS.get(t[1]) if t and t[0] == "import" else None
             what = self._arg(s, k) if k is not None and self.w == 8 else None
             self.rets.append(("lookup", what[1]) if what and what[0] == "arg" else None)
             return
@@ -248,6 +252,10 @@ class _Flow:
         """Fill found, stores and rets for the function whose blocks (cfg.build) are given."""
         b = self.b
         self.base = blocks[0].start if blocks else 0
+        self.lo = min((bl.start for bl in blocks), default=0)
+        self.hi = max((bl.insns[-1].end for bl in blocks if bl.insns), default=0)
+        self.tables = b.jump_table_details()
+        self.lost = False  # a jump to an address not known, which may be a block here: an arrival nothing shows
         self.taken: set[int] = set()
         code: dict[int, list] = {}
         for bl in blocks:
@@ -286,11 +294,13 @@ class _Flow:
             self.found, self.stores, self.rets = {}, [], []
             return
         # settled: read off the results, now that every address the function takes is known
-        self.found, self.stores, self.rets = {}, [], []
+        self.found, self.stores, self.rets, self.lost = {}, [], [], False
         for at, s0 in into.items():
             s = {k: v for k, v in s0.items() if not (isinstance(k, tuple) and any(t <= k[1] < t + NEAR for t in self.taken))}
             for i in code[at]:
                 self.step(s, i)
+        if self.lost:
+            self.found, self.stores, self.rets = {}, [], []
 
 
 def _blocks(b, f) -> list:
@@ -397,7 +407,7 @@ def _only_writes(b, a: int, name: str, refs: list, looked: dict, wrappers: dict)
 def _slot(b, i) -> Callee | None:
     """An import called through its own slot: the instruction names it."""
     n = next((b.got_names[r] for r in i.refs if r in b.got_names), None) if i.flow in ("icall", "ijump") else None
-    return Callee(n.split("@")[0], "slot") if n else None
+    return Callee(n, "slot") if n else None
 
 
 _LOCK = threading.RLock()  # workers share one Binary; _program and the results below are built once
