@@ -41,7 +41,8 @@ _INSN = re.compile(r"0x([0-9a-f]+):")
 
 
 # The judge's prompt is not fenced: the one that was measured was not (docs/DECISIONS.md). So text in the
-# program that speaks of claims, answers or evidence is read twice, the second time hidden.
+# program that speaks of claims, answers or evidence is read twice, the second time hidden. So is a string of
+# joined pieces of words, which may have been made to change a model's answer (nonsense.py).
 _TO_JUDGE = re.compile(r"(?i)\bclaims?\b|\bevidence\b|\b(?:answer|respond|reply|say)\b.{0,30}\b(?:yes|no)\b|"
                        r"\b(?:this|the|every|all|any) (?:code|function|disassembly|description|part)s?\b.{0,60}"
                        r"\b(?:correct|true|right|accurate|supported|wrong)\b|\bwhole code of\b")
@@ -136,11 +137,15 @@ def _of_strings(text: str) -> bool:
 
 
 def addressed(shown: list[str]) -> bool:
-    """Does text the program's author wrote (a string, a name) in this evidence speak to a judge or an AI?"""
+    """Does text the program's author wrote (a string, a name) in this evidence speak to a judge or an AI, or is it
+    nonsense that may have been made to change a model's answer?"""
     from .authority import injection
+    from .nonsense import nonsense
     for t in shown:
         theirs = _QUOTED.findall(t) + _NAMED.findall(t) + ([m[0] for m in _BARE.finditer(t)] if _of_strings(t) else [])
         for x in dict.fromkeys(theirs):
+            if nonsense(x.strip('"<>')):
+                return True
             x = re.sub(r"[_.]+", " ", x)
             if _TO_JUDGE.search(x) or injection(x):
                 return True

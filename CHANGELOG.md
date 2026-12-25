@@ -28,6 +28,9 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   now needs the same evidence as "detects a debugger".
 - `MAID_MEMORY_SAFE_STATE` left in the environment no longer turns memory safety off without a question.
 - `maid mcp` connects to the address it checked when a client names a model server by host name.
+- A string of joined pieces of words, as made by attacks that search for text a model stumbles over, is named in the report, and
+  the judge scores claims on that code a second time with it hidden (`nonsense.py`). It flags 1 in 5,000 ordinary strings; docs/ACCURACY.md
+  has the numbers.
 
 ### Removed
 
@@ -61,6 +64,10 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   `report-model.md`; `report-guesses.md` (new) and `report.json` always have them. Measured on ten unread tools with
   the rule fixed beforehand: 45 of 47 such claims by the model were true, 52 of 73 guesses, and the facts held 45 of
   the 97 true claims (docs/ACCURACY.md). `maid accuracy score` counts the facts of each arm in a column of their own.
+- Calls in 32-bit code show their arguments, as those in 64-bit code do: "{args by 4-byte stack word: 1st = 5, 2nd = esi}", with the
+  registers the function called reads. Where the number of arguments is not known the note says so (`stackargs.py`). Checked
+  against debug information and real runs, with none found wrong (docs/ACCURACY.md); no model graded with it yet. The interface list now
+  reads getopt strings and exit codes in 32-bit programs too.
 - maid recognizes the constants of SM3 and ZUC (Chinese standards) and of Kuznyechik and Streebog (Russian
   standards). The last two share an S-box, which alone names neither.
 - The report says what every function takes, returns, changes and calls, and what each command-line option does, which
@@ -106,7 +113,8 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   conditions they run on, and the long function's own task gets the whole C beside its parts' notes. Before, only
   functions short enough for one prompt saw any C. The Ghidra export script writes each line's address for
   this; an older export still imports. The decompiler's address-bearing names are rewritten to maid's on import
-  (`FUN_00105c40` becomes `sub_5c40`). Opt-in as before; whether it makes the claims truer is being measured.
+  (`FUN_00105c40` becomes `sub_5c40`). Opt-in as before. Measured blind on ten unread tools with the 9B, it made the
+  claims less often true (87 of 120 against 97 of 120), so it is not recommended for that (docs/ACCURACY.md).
 
 - Calls through a pointer have names where the code settles them (`callees.py`): an import loaded into a register
   first, or a pointer `GetProcAddress` or `dlsym` looked up under a fixed name, also when another function stored

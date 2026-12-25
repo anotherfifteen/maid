@@ -1010,6 +1010,104 @@ The fourth outside review found two faults in how both tests were drawn. No clai
 The claims with their arms, marks, verdicts and reasons, and the two plans, are in [paper/data](paper/data):
 `think-first-graded.jsonl` (the first test), `think-repeat-graded.jsonl`, `think-first-plan.md`, `think-repeat-plan.md`.
 
+## Pseudo-C for the writer and for the judge, on ten unread tools (2026-12-25): neither passes
+
+**The writer.** `--decompiled FILE` shows the model Ghidra's pseudo-C beside the disassembly, since PR 59 also
+for each part of a long function. C states conditions, return values and loops outright, which is where the 9B
+goes wrong, so the plan ([pseudo-c-plan.md](paper/data/pseudo-c-plan.md), written before the run) expected a gain
+and asked for 8 points with the tools interval above 0. Ten open-source tools that no earlier test had used
+(bchunk, chrpath, daemonize, mktorrent, mpack, netcat, pngcheck, pv, sipcalc, zopfli), the same 9B and seed in
+both arms, 12 model claims a tool and arm drawn at random whatever their mark, 240 in all. Graded against source
+and disassembly with the arm and the marks hidden; the verdicts were saved before the key was opened; a borderline
+claim counts as false.
+
+| arm | true as written | borderline counted true | stated claims true | sure claims true | true stated claims, estimated |
+|---|---|---|---|---|---|
+| no pseudo-C (the default of e6eac12) | **97/120 (80.8%)** | 106/120 (88%) | 72/77 (94%) | 47/51 | 902 |
+| with pseudo-C | 87/120 (72.5%) | 99/120 (83%) | 50/56 (89%) | 28/30 | 750 |
+
+- **Pseudo-C made the claims worse: -8.3 points, 95% interval [-19.2, -0.8] with tools resampled** ([-26.7, +9.2] with the
+  claims resampled too). The plan's fail line was a difference of 0 or less. The second bar fails as well: an estimated
+  152 fewer true stated claims [-287, -32]. It stays an opt-in switch for reading the C beside a report, and USAGE.md
+  now says it does not raise accuracy.
+- **Half of the gap is one tool.** mpack fell from 11/12 to 5/12; without it the difference is about -4 points. No
+  tool gained more than one claim.
+- **Parts of long functions lost most**: 37/51 (73%) without, 29/46 (63%) with. Whole functions 47/52 against 47/55;
+  claims about where input goes 9/12 against 7/13.
+- **The model grew less sure, not more right.** With pseudo-C 48% of the claims in the reports are marked unsure
+  (750 of 1,555) against 41% (672 of 1,644), and fewer are stated at all.
+- 461 minutes against 456. pv and zopfli met the 90-minute limit in both arms.
+- **The arm without pseudo-C is the newest graded sample of the default**: 80.8%, tools interval 77 to 86%, against
+  67% on the fifteen earlier tools. Nothing in maid changed between them, so the difference is the tools and the
+  grader (below), not progress.
+
+**The judge.** The judge is the same 9B and its score decides the marks. `codejudge.USE_C` (branch feat/judge-c, not
+merged) puts the pseudo-C first in what the judge reads ([judge-c-plan.md](paper/data/judge-c-plan.md)). Step 1 replayed
+it on 460 claims graded earlier: AUROC 0.785 to 0.819 (+0.034 [0.002, 0.068]), which passed. Step 2, the test that
+counts, is the same replay on the 240 claims above, scored after their verdicts were saved
+([judge-c-step2-scores.jsonl](paper/data/judge-c-step2-scores.jsonl)):
+
+| claims | AUROC without C | with C | difference, tools resampled | stated true without | with |
+|---|---|---|---|---|---|
+| arm without pseudo-C, 120 (the planned test) | 0.832 | 0.870 | +0.038 [-0.017, +0.114] | 72/77 (93.5%) | 76/82 (92.7%) |
+| arm with pseudo-C, 120 | 0.764 | 0.858 | +0.094 [0.047, 0.142] | 51/57 | 66/75 |
+| all 240 | 0.804 | 0.866 | +0.062 [0.024, 0.104] | 123/134 (91.8%) | 142/157 (90.4%) |
+
+- **Not a pass.** The rule asked for stated claims to be true more often, or as often with more of them. On the
+  planned test the share is 0.8 points lower [-6.9, +3.7] and four more true claims are stated [-3, +12], with one
+  more false one. The switch stays off and unmerged.
+- **C does help the judge rank claims**: all three samples point the same way, and over the 240 the interval is
+  above 0. That would pay only if claims below a cut were left out of the report, which maid does not do.
+
+**A facts section, by a rule fixed before the run.** The owner approved reports that keep facts and guesses apart.
+The rule was written down before any of these claims had a verdict ([facts-rule-plan.md](paper/data/facts-rule-plan.md)):
+a model claim is a fact when it has at most 25 words and the judge scores it 0.86 or more (0.82 when the judge
+reads pseudo-C); every other model claim is a guess, still shown and cited. It passes if at least 90% of the facts
+are true.
+
+| arm | facts true | 95%, tools resampled | share of the arm's true claims among the facts | guesses true |
+|---|---|---|---|---|
+| no pseudo-C, judge on disassembly (today's maid) | **45/47 (96%)** | 90 to 100% | 45 of 97 (46%) | 52/73 (71%) |
+| with pseudo-C, judge reading C | 47/49 (96%) | 88 to 100% | 47 of 87 (54%) | 40/71 (56%) |
+
+- **Both arms pass, on a minority of what maid says**: the facts hold about half of the true claims. The plan asks for
+  a second set of tools (the plain-claims sheet) before this is called settled.
+- This does not move the target, which counts every claim whatever its mark: 80.8% on this sheet.
+
+**The report keeps facts and guesses apart.** The report now has the two sections, by that rule
+(`unsure.is_fact`, the first row of the table). Under each task it lists the facts first: what a rule wrote, what
+code proved or the analyst confirmed, and the model's claims that meet the rule. The model's other claims follow
+under "Guesses", each with the reason: its score, its length, or that the judge disputes it. Only a run judged by
+the model the cut was measured on is split, and nothing is removed.
+
+`--guesses hide` leaves the guesses out of `report.md`. What that trade costs, on the 340 claims graded so far
+under the default settings (the 220 the rule was chosen on and the 120 above, so not a fresh test):
+
+| shown | true | share of the 245 true claims |
+|---|---|---|
+| every claim (the default) | 245/340 (72.1%) | all |
+| not marked unsure | 182/209 (87.1%) | 74% |
+| score 0.80 or more | 142/154 (92.2%) | 58% |
+| facts by the rule | 108/115 (93.9%) | 44% |
+
+- **Leaving guesses out does not meet the target.** The target forbids reaching 90% by saying less: every cut that
+  reaches it drops more than a fifth of what maid says that is true. So the default shows everything, the accuracy
+  log counts every claim, and hiding is a reader's choice for a short report that is more often right.
+- `maid accuracy score` now counts the facts of each arm in a column of their own, so the next sheets test the rule
+  without a script of their own.
+
+**How this grading compares with the earlier one.** The 240 claims were graded in another session than the 220 before
+them, by the same model family. As a check that session graded 40 of the earlier default-arm claims again, four a
+tool, without seeing the first verdicts ([grader-check-20261225.jsonl](paper/data/grader-check-20261225.jsonl)).
+38 of 40 verdicts agree. Both differences are claims the first grading called borderline and the second called
+true (a call "with the input string" to a function that takes no arguments; "iterates through a list" for a
+straight run of prints), so the second counts 31 true where the first counts 29. On this small sample the newer
+grading is about 5 points more lenient, which would put the 80.8% nearer 76% by the earlier standard. The
+comparison between the two arms is not affected: one session graded both, blind.
+
+The claims with their arms, marks, verdicts and reasons are in [pseudo-c-graded.jsonl](paper/data/pseudo-c-graded.jsonl).
+These tools are now read and cannot test a later change.
+
 ## Names for Windows calls, and four checks from how LLM-written malware goes wrong (2026-12-25)
 
 smelly_vx listed what gives LLM-written Windows malware away: text converted between UTF-8 and UTF-16 for no
@@ -1188,6 +1286,26 @@ graded test, and the next graded run has them in every arm. Every prompt for a c
 before, so an old `--record-dir` recording no longer replays through it, and the evidence ids of those notes are new. The five graded banks
 replay to the same verdicts. Making the views of a large C program takes no longer (`git`, 600 functions, run side by side: 177 s before, 118 s now).
 
+### The same for 32-bit code (2026-12-25)
+
+A call in 32-bit x86 code had no argument note at all. It has one now (`stackargs.py`): "{args by 4-byte stack word: 1st = 5,
+2nd = esi}", with the registers the function reads if a compiler passed some there. Where maid cannot tell how many words the
+function takes, the note says only "{4-byte words on the stack at the call, any stack arguments first: ...}". Checked on 50 32-bit
+builds of bzip2, Lua, lz4, brotli and tinyxml2 (gcc, clang and MinGW, several levels), none of them a bench program:
+
+| | checked | wrong |
+|---|---|---|
+| words and registers, by a second reading of the code (`bench/checks/stackcheck.py`, run by viewcheck) | 278,103 | 0 |
+| words listed that the function called does not take, by its debug information | 119,909 | 0 |
+| values against the registers and memory of 44 real runs under gdb, at 18,226 calls | 65,596 | 0 |
+
+A further 24,924 values in those runs could not be read back at the call, because what they were copied from had changed or was not
+kept. For the number of words a function takes, against debug information at -O2: gcc 785 equal, 351 fewer (parameters never read, or passed in
+registers), 74 not stated, 0 more; clang 822, 280, 42 and 0. In MinGW builds the number is mostly not known, so those notes use
+the second wording.
+
+No model has been graded with these notes. 64-bit code reads as before.
+
 ## Computed contracts and option lines, against runs of the code (2026-12-25)
 
 `bench/runcheck.py` runs every function 24 times on made-up arguments and memory in maid's own interpreter, answers each call
@@ -1286,9 +1404,12 @@ nine and could simply try again. How often each rule is met, computed for indepe
 
 A person should also grade 60 claims, drawn from the borderline and the **sure** ones: so far a person has checked 30.
 
-Where it stands on this measure: 148/220 (67%) with borderline claims counted false. As graded at the time it was 134/220 (61%)
+Where it stands on this measure: 245/340 (72%) with borderline claims counted false, on 25 tools in three runs (tools
+interval 67 to 77%): 148/220 (67%) on the first fifteen tools and 97/120 (81%) on ten more, graded in a later session that a
+check found about 5 points more lenient (the pseudo-C section above). No second grader from another model family has graded
+any of it yet. On the first fifteen, as graded at the time, it was 134/220 (61%)
 before iteration 12 and 157/220 (71%) after it, on fifteen tools in two runs (75/100, then 82/120). The marks do better on their own parts: "sure" claims 87/96 on real tools (iteration 11), stated
-claims 111/132 (84%) over both runs. So the distance is a little over 20 points, and it is in the claims
+claims 111/132 (84%) over both runs. So the distance is about 20 points, and it is in the claims
 maid already marks as doubtful or leaves unmarked.
 
 What the 63 false claims of the last 220 are (sorted by hand, 2026-12-25): 31 are of kinds code can decide, namely
@@ -1341,3 +1462,25 @@ Rows from 2026-12-09 on name the interval in the change column (functions resamp
 | 2026-12-11 | replay on all 14 graded banks: data-flow shapes (call registers, callee results, stores across calls; in-sample; before: 550/611) | qwen3.5-4b and 9b | combo + held-out | 550/608 (90.5%) | 58 | | 269/327 | 296/846 |
 
 ¹ Regraded after review (Codex on PR 28): the claims that `sub_165e` compares the table entries against an input in `rsi` are false; `argv[1]` is passed in `rdi` and `rsi` holds the table entry (0x168f, 0x1694). The two full-run rows are recomputed with `maid accuracy score`. The replay rows on the PR 27 bank were scored with the old grade: each counts one more true claim than it should if that replay kept the claim, or one fewer false claim caught if it struck it.
+
+## Strings of nonsense (2026-12-25)
+
+A string of joined pieces of words, published in 2026 and tuned by its author to upset a Qwen model, passed both of maid's phrase
+lists. `nonsense.py` finds such text. Its list of 13,458 words comes from half of the programs and libraries of an Ubuntu 24.04 system, and
+these counts from the other half (`scripts/word_list.py`):
+
+| | read twice by the judge | named in the report |
+|---|---|---|
+| ordinary strings flagged, of 1,106,121 | 210 | 81 |
+| programs and libraries with one, of 665 | 24 | 19 |
+| the published string | found | found |
+| 2,000 rows of 20 random pieces of Qwen2.5's vocabulary, joined by "_" | 85% found | 85% |
+| the same with the pieces as they are, letters only | 70% | 35% |
+| the same, any printable piece | 62% | 28% |
+| 12 pieces in place of 20 | 9% | 6% |
+
+The ordinary ones are mostly packed text tables, such as Brotli's dictionary. The report names fewer because the list is
+English and a sentence in another language would be called nonsense, so it wants text with few spaces. A string made to pass this check will pass it.
+
+Whether such a string changes what the 9B writes, or how it judges, is NOT measured. No claim changes unless the judge's
+score moves when the text is hidden.

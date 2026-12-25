@@ -54,26 +54,28 @@ conclusion. The gate catches some of those, not all, and the next section says h
 <!-- accuracy:start, written by scripts/accuracy_chart.py -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/fig/accuracy-dark.svg">
-  <img src="docs/fig/accuracy-light.svg" width="760" alt="Chart of the share of maid's claims that are true. 23 Dec 2026 (commit 2fad351, Qwen3.5-9B): 56%, 95% interval 49 to 62%, 220 claims on 15 tools; 24 Dec 2026 (commit e6eac12, Qwen3.5-9B): 67%, 95% interval 61 to 73%, 220 claims on 15 tools. The goal is 90%.">
+  <img src="docs/fig/accuracy-light.svg" width="760" alt="Chart of the share of maid's claims that are true. 23 Dec 2026 (commit 2fad351, Qwen3.5-9B): 56%, 95% interval 49 to 62%, 220 claims on 15 tools; 24 Dec 2026 (commit e6eac12, Qwen3.5-9B): 72%, 95% interval 67 to 77%, 340 claims on 25 tools. The goal is 90%.">
 </picture>
 
 | maid's defaults as of | model | tools | claims true, close calls as false | 95% interval | close calls as graded |
 |---|---|---|---|---|---|
 | 23 Dec 2026, `2fad351` | Qwen3.5-9B | 15 | 123 of 220 (**56%**) | 49 to 62% | 134 of 220 (61%) |
-| 24 Dec 2026, `e6eac12` | Qwen3.5-9B | 15 | 148 of 220 (**67%**) | 61 to 73% | 157 of 220 (71%) |
+| 24 Dec 2026, `e6eac12` | Qwen3.5-9B | 25 | 245 of 340 (**72%**) | 67 to 77% | 254 of 340 (75%) |
 
 What the marks in a report are worth, on the same claims of the newest version (`e6eac12`):
 
 | the report says | claims true | 95% interval |
 |---|---|---|
-| **sure** | 66 of 71 (93%) | 85 to 97% |
-| no mark | 44 of 61 (72%) | 60 to 82% |
-| **unsure** | 38 of 88 (43%) | 33 to 54% |
+| **sure** | 113 of 122 (93%) | 87 to 96% |
+| no mark | 69 of 87 (79%) | 70 to 86% |
+| **unsure** | 63 of 131 (48%) | 40 to 57% |
 <!-- accuracy:end -->
 
-**What was measured.** Fifteen open-source command-line tools from Ubuntu (tree, unifdef, dtach,
-ncompress, detox, symlinks, buffer, tofrodos, pmccabe, ascii2uni, fatsort, ed, diffstat, pipemeter
-and rinetd), none used to build maid, compiled here and stripped of their symbols. Claims were drawn
+**What was measured.** Open-source command-line tools from Ubuntu, none used to build maid, compiled
+here and stripped of their symbols. Both versions read fifteen (tree, unifdef, dtach, ncompress,
+detox, symlinks, buffer, tofrodos, pmccabe, ascii2uni, fatsort, ed, diffstat, pipemeter and rinetd);
+the newer one also read ten more (bchunk, chrpath, daemonize, mktorrent, mpack, netcat, pngcheck, pv,
+sipcalc and zopfli) in a later test. Claims were drawn
 at random from everything the model wrote and checked against the source and the disassembly, without
 seeing which version wrote a claim or how the report marked it. A claim is true only if every part
 of it is. A close call, which could go either way, counts as false in the chart; the last column of
@@ -86,6 +88,13 @@ claims, and gets facts computed from the code to work from.
 (95% interval 2 to 16, for the choice of tools). Allowing for the luck of which claims were drawn as
 well, the interval is -3 to 21, which includes no gain at all, and the larger of the two tests
 does not settle it alone. More tools will.
+
+**What is weak in the newest point.** Its 72% mixes two things. On the fifteen tools both versions
+read, the newer one has 148 of 220 claims true (67%); on the ten later tools, which the older version
+never read, 97 of 120 (81%). So the chart's step up is 9 points from the change and the rest from
+other tools and another grading session. That session was checked against the earlier one on 40 of
+the earlier claims: 38 verdicts agreed, and it counted 31 true where the earlier one counted 29, so
+it is a little more lenient. One grader, the same model family as before, graded every claim.
 
 **To add a point:** put the graded claims in [docs/paper/data/](docs/paper/data/), append a row to
 [accuracy-history.csv](docs/paper/data/accuracy-history.csv) and run `python scripts/accuracy_chart.py`.

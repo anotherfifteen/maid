@@ -2245,6 +2245,31 @@ the evidence, and the claim passes. So a note is held to a stricter rule than a 
   Run it on real tools after a change to cfg.py, glosses.py, argregs.py or values.py; the test runs it on small programs.
 - The review's other proposals (new judge layouts, conditions stated by code, a list of roles) stay out until measured.
 
+## 32-bit calls get an argument note (2026-12-25)
+
+- **Words, not parameters.** 32-bit code passes 4-byte words, and a 64-bit integer or a double takes two. Which words make up one
+  parameter is not in the code, so the note counts words and says so.
+- **The callee says how many.** What lies above the arguments on the stack is saved registers, padding or the arguments of a
+  later call, and the code of the call does not tell them apart. `stackargs.takes` follows the stack pointer through the function called and
+  gives a number only when every use of it can be followed. If one cannot, the note changes its wording and claims less.
+- **On by default without a graded test.** The rule is that nothing new is on by default before one. This is the line 64-bit code
+  has always had, held to the same check (ACCURACY.md, "The same for 32-bit code"), and it changes nothing for the 64-bit
+  programs that every graded run used. Whether it helps a model on 32-bit code is not measured.
+- **Two checks that share no code with it**, a forward reading in `bench/checks/stackcheck.py` and real runs under a debugger. The
+  first found two mistakes: position-independent code calls the next instruction to learn its address, which moved every later
+  word by one, and a stored byte was given as the whole word.
+
+## Nonsense strings are treated as text that speaks to a model (2026-12-25)
+
+- **Hidden from the judge's second look, not from the writer.** A claim on code that shows such a string is scored a second time without it and
+  gets the lower score: the rule that text speaking to the judge already has. What the writer reads stays as it is until a test
+  shows that the string does harm there, because hiding text also hides facts.
+- **Two thresholds.** A needless second look costs one question, so the judge's check takes any text that qualifies. The report
+  makes a statement, so it asks for joined text as well, says "a packed text table, or text made to confuse a language model", and
+  gives low confidence.
+- **A list of words, not a model of language.** Mangled names, module paths and base64 are strange by letters too. Whether the pieces are words
+  that programs use tells them apart, and anyone can rebuild the list with `scripts/word_list.py`.
+
 ## The report keeps facts and guesses apart (2026-12-25)
 
 Heather asked for reports that keep facts and guesses apart. The marks **sure** and **unsure** already said how far to

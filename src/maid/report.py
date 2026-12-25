@@ -424,7 +424,7 @@ def _model_lines(data: dict) -> list[str]:
     swayed = sum(1 for c in mine if c.get("swayed"))
     if swayed:
         out.append(f"- **{swayed} claim{'s' if swayed != 1 else ''} whose score the program's own text may have moved**: a string or "
-                   "name in the code speaks to whoever checks it. The lower score counts, and none is marked **sure**")
+                   "name in the code speaks to whoever checks it, or is nonsense that may be there to confuse a model. The lower score counts, and none is marked **sure**")
     n = unjudged(data)
     if n:
         out.append(f"- **{n} claim{'s' if n != 1 else ''} unjudged**: the entailment check gave no verdict; "
