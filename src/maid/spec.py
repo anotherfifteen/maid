@@ -94,7 +94,11 @@ class _Shown:
             near = c is None or not line.startswith("0x") or c.lo <= int(at, 16) < c.hi  # else in a part moved away
             said = claim(ev, line, who, near and first.get(at) == line)
             if said is None:
-                out.append(line)
+                if line.startswith(";") and "\n" not in line:
+                    out.append(line)  # a note of maid's own
+                else:
+                    self.n += 1
+                    self.bad.append({"claim": line[:300], "errors": ["not one line of a record"]})
                 continue
             self.n += 1
             put = self.marked(said["claim"])
@@ -114,23 +118,32 @@ def build(con: sqlite3.Connection, b, seconds: float = SECONDS) -> dict:
     t0 = time.monotonic()
     lib = set(getattr(b, "go_library", None) or getattr(b, "library", None) or ()) | _covered(con)
     p, cs = contracts.compute(b, t0 + 0.6 * seconds, lib)
-    checked = replay.check_all(p, cs, t0 + 0.8 * seconds)
+    checked = replay.check_all(p, cs, t0 + 0.75 * seconds)
     wrong = {lo: r.wrong[0] for lo, r in checked.items() if r.wrong}
     good = [c for c in cs if c.lo not in wrong]
-    out = outside.compute(b, p, good)
+    out = outside.compute(b, p, good, t0 + 0.85 * seconds)
     store = EvidenceStore(con, b.sha256)
     shown = _Shown(Validator(store, b.known_names()), b.known_names())
     rows, count = [], Counter()
-    for c in good:
+    rank = {f.lo: k for k, f in enumerate(p.order)}
+    for c in sorted(good, key=lambda c: rank.get(c.lo, len(rank))):  # main first, then the smallest
         if c.lo in lib:
             continue
+        if c.lines and time.monotonic() - t0 > 1.2 * seconds:
+            c.lines, p.skipped[c.lo] = [], "out of time"
         if not c.lines:
             count["not read"] += 1
             continue
         count["part" if c.part_of is not None else "contract"] += 1
         r = checked.get(c.lo) or replay.Checked()
         ev = store.put(TOOL, contracts.VERSION, {"addr": c.lo}, "\n".join(c.lines), {**c.as_dict(), "paths": r.paths}, c.lo, c.hi)
+        before = len(shown.bad)
         lines = shown(ev, c.lines, c.lines, c)
+        gone = len(shown.bad) - before
+        if gone:
+            lines = [ln for ln in lines if not ln.startswith("; nothing is left out")]
+            lines.append(f"; {gone} line{'s' if gone > 1 else ''} left out: maid's own check did not pass {'them' if gone > 1 else 'it'}")
+            c.known = dict.fromkeys(c.known, False)
         count["full"] += c.full
         count["replayed"] += r.paths > 0
         rows.append(("func", c.lo, c.name, ev, {"hi": c.hi, "lines": lines, "known": c.known, "full": c.full, "paths": r.paths,

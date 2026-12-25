@@ -773,6 +773,20 @@ class Binary:
                 at = buf.find(needle, at + 1)
         return sorted(set(out))[:limit]
 
+    def pointed_at(self) -> set[int]:
+        """Every address pointer_slots() would find a slot for: one pass over the data, for asking about many."""
+        if self.file_type in ("MH_OBJECT", "COFF_OBJ"):
+            return set()
+        out, width = set(self.relative_slots.values()), self.bitness // 8
+        for s in self.sections:
+            if s.exec or s.nobits or s.name.startswith(_META_SECTIONS):
+                continue
+            skip = -s.addr % width
+            buf = bytes(self.read(s.addr, s.size))[skip:]
+            buf = buf[:len(buf) // width * width]
+            out.update(v for v, in struct.iter_unpack("<Q" if width == 8 else "<I", buf))
+        return {a for a in out if a >= 0x1000}
+
     def got_pointer(self, slot: int) -> int | None:
         """The link-time value of an unnamed .got slot, if it points into code."""
         if slot in self.got_names:

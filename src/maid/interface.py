@@ -23,6 +23,7 @@ import re
 from .binary import escape
 from .glosses import call_args
 from .inventory import function_at
+from .names import safe_name
 
 GETOPT = ("getopt", "getopt_long", "getopt_long_only")
 EXITS = ("exit", "_exit", "_Exit", "quick_exit", "err", "errx", "verr", "verrx", "error")
@@ -167,7 +168,7 @@ def long_options(b, table: int) -> list[tuple[str, int, int | None, int]]:
         name_p = b.pointer_at(at) or int.from_bytes(raw[:ptr], "little")
         if not name_p:
             break
-        name = _cstr(b, name_p, 64)
+        name = safe_name(_cstr(b, name_p, 64) or "")  # the program's own text: it must not end a line of a record
         if not name:
             break
         has_arg = int.from_bytes(raw[ptr:ptr + 4], "little", signed=True)

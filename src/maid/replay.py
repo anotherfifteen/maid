@@ -167,5 +167,7 @@ def check_all(p: Program, contracts: list[Contract], deadline: float | None = No
             continue
         if deadline is not None and time.monotonic() > deadline:
             break
-        out[c.lo] = check(p, c, _Walker(p.b, max_paths=PATHS, visits=2, max_steps=1500, budget=20_000))
+        walker = _Walker(p.b, max_paths=PATHS, visits=2, max_steps=1500, budget=20_000)
+        walker.kept, walker.own = p.kept, p.own
+        out[c.lo] = check(p, c, walker)
     return out

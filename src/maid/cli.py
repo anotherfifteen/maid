@@ -534,9 +534,9 @@ def cmd_run(args) -> int:
         if not args.quiet:
             print(f"decompiled functions imported: {n}")
     res = coord.run()
-    if getattr(args, "contracts", "on") == "on" and res.status != "interrupted":
-        _describe(coord.con, coord.binary, args.quiet)
-    md, js = write(coord.con, args.out)
+    md, js = write(coord.con, args.out)  # before the contracts: whatever happens to them, the report is there
+    if getattr(args, "contracts", "on") == "on" and res.status != "interrupted" and _describe(coord.con, coord.binary, args.quiet):
+        md, js = write(coord.con, args.out)
     story = _story(coord.con, args.out)
     cov = res.coverage
     print(f"status: {res.status} in {res.elapsed:.1f}s | functions {cov.functions_done}/{cov.functions_total} "
@@ -1340,18 +1340,22 @@ def _story(con, out: str) -> str | None:
         return None
 
 
-def _describe(con, binary, quiet: bool = False) -> None:
+def _describe(con, binary, quiet: bool = False) -> bool:
     """The computed description of the program (spec.py), after the analysis: no model sees it. The run is
-    done, so whatever goes wrong here is a warning."""
+    done, so whatever goes wrong here is a warning. True when there is one to report."""
     from . import spec
 
     try:
         s = spec.build(con, binary)
     except Exception as e:  # noqa: BLE001 - see _story
         print(f"maid: contracts not computed: {type(e).__name__}: {e}", file=sys.stderr)
-        return
+        return False
+    except KeyboardInterrupt:
+        print("maid: contracts not computed: interrupted (`maid spec --db` computes them later)", file=sys.stderr)
+        return False
     if not quiet:
         print(spec.line(s))
+    return True
 
 
 def cmd_spec(args) -> int:
