@@ -185,6 +185,8 @@ def _words(b, blocks: list) -> int | None:
                     if _ESP in at:
                         at[_ESP] = _plus(at[_ESP], -4)
                     continue
+                if _in_register(b, ins, at):
+                    return None
                 pops = _call_pops(b, ins, windows)
                 sp = at.get(_ESP)
                 at = {r: v for r, v in at.items() if r not in _LOST_BY_CALL and r != _ESP}
@@ -194,7 +196,7 @@ def _words(b, blocks: list) -> int | None:
             if ins.flow in ("jump", "cjump") and not inside or \
                     ins.flow == "ijump" and not (ins.addr in tables and code.keys() >= set(tables[ins.addr][1])):
                 far = _handed_on(b, ins) if at.get(_ESP) == 0 else None
-                if far is None:
+                if far is None or _in_register(b, ins, at):
                     return None
                 most = max(most, far)
             for r in operands.written(d):
@@ -225,6 +227,11 @@ def _escapes(d, at: dict, new: dict) -> bool:
     return any(d.op_kind(k) == _K.REGISTER and _full(d.op_register(k)) in above
                and not (k == 0 and d.op_count > 1 and d.mnemonic in (_M.MOV, _M.LEA, _M.MOVZX, _M.MOVSX) or d.mnemonic == _M.POP)
                for k in range(d.op_count))
+
+
+def _in_register(b, ins, at: dict) -> bool:
+    """Whether a call or a jump out may hand on the address of a parameter in a register. No import takes one there."""
+    return any(at.get(r, _LOW) != _LOW and at[r] >= 4 for r in IN_REGS) and _import(b, ins) is None
 
 
 def _call_pops(b, ins, windows: bool) -> int | None:

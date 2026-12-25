@@ -138,6 +138,8 @@ def test_nothing_is_said_past_a_place_that_is_not_followed(tmp_path):
 
 @pytest.mark.parametrize("callee", [
     "lea eax, [esp+8]; push eax; call other; pop eax; ret",  # the address of a parameter goes on
+    "lea eax, [esp+4]; call other; ret",  # the same in a register, read at once by what it calls
+    "lea eax, [esp+4]; jmp other",
     "mov eax, [esp+eax*4+8]; ret",
     "mov esp, eax; mov eax, [esp+4]; ret",
     "mov eax, [esp+4]; jmp eax",
@@ -145,7 +147,7 @@ def test_nothing_is_said_past_a_place_that_is_not_followed(tmp_path):
     "push ebp; mov ebp, esp; test eax, eax; jz 1f; mov ebp, ebx\n1: mov eax, [ebp+8]; pop ebp; ret",
 ])
 def test_a_callee_that_cannot_be_followed_has_no_count(tmp_path, callee):
-    got = note(tmp_path, "push 9; push 7", callee, {"other": "mov eax, [esp+4]; mov eax, [eax]; ret"})
+    got = note(tmp_path, "push 9; push 7", callee, {"other": "mov eax, [eax]; ret"})
     assert "{4-byte words on the stack at the call, any stack arguments first: 1st = 7, 2nd = 9}" in got.replace("args in registers: ", ""), got
 
 
