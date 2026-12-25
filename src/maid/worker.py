@@ -321,13 +321,14 @@ class Worker(threading.Thread):
 
     def _verify(self, board: Board, store: EvidenceStore, validator: Validator, task: dict) -> None:
         judge = (self.judge_model or self.model) if self.judge_mode != "off" else None
-        if judge is not None and self.outage.skip_model():
+        absent = judge is not None and self.outage.skip_model()
+        if absent:
             judge = None
         checker = self.checker()
         cache = Cache(board.con, self.binary.sha256, checker)  # incremental re-checking (recheck.py)
         try:
             ok, reasons, claims, disputed = review(task, board.thread(task["id"]), store, validator, judge,
-                                                   self.judge_mode, checker, cache)
+                                                   self.judge_mode, checker, cache, absent)
             if judge is not None:
                 self.outage.ok()
         except ModelUnavailable:
@@ -335,8 +336,8 @@ class Worker(threading.Thread):
             if not self.outage.degraded():
                 raise
             judge = None
-            ok, reasons, claims, disputed = review(task, board.thread(task["id"]), store, validator, None, "off",
-                                                   checker, cache)
+            ok, reasons, claims, disputed = review(task, board.thread(task["id"]), store, validator, None,
+                                                   self.judge_mode, checker, cache, True)
         # What review decided goes to the thread only while this reviewer still holds the task, as one
         # transaction: a reviewer whose lease ran out used to post its disputes and an approval before
         # `approve` found the task taken.

@@ -226,6 +226,8 @@ gave no verdict, or, with `--judge-style cited`, it says many things at once. Th
 ([ACCURACY.md](ACCURACY.md), iteration 9). One marked **sure** scored 0.85 or more when the judge read the whole
 function; on 8 unread real tools 87 of 96 such claims were true, and 68 of 70 on generated test programs
 (iteration 11). It is a rate, not a proof. A claim with neither mark is in between: 44 of 64 true on the same tools.
+The rate is known for Qwen3.5-9B Q4_K_M, the default, so only a server that says it runs that file gets the mark; a report
+by another model counts its high scores in one line instead.
 
 ## maid recheck
 

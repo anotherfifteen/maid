@@ -23,6 +23,7 @@ from typing import Any
 
 from . import codejudge
 from .evidence import EvidenceStore
+from .recheck import JUDGE_MARKS, validate
 from .tools import VERSION
 from .validator import HEX_RE, INTERPRETIVE, Validator, norm
 
@@ -48,11 +49,11 @@ def covered(ranges: list[tuple[int, int]], lo: int, hi: int) -> bool:
 
 def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Validator,
            judge: Any = None, judge_mode: str = "all",
-           checker: Any = None, cache: Any = None) -> tuple[bool, list[str], list[dict], list[dict]]:
+           checker: Any = None, cache: Any = None, absent: bool = False) -> tuple[bool, list[str], list[dict], list[dict]]:
     """cache: a recheck.Cache; a claim whose code verdict it holds under the same key (the claim, the
-    content of its cited records, the binary, the task, the checking code) is not checked again."""
-    from .recheck import validate
-
+    content of its cited records, the binary, the task, the checking code) is not checked again.
+    absent: the run has a judge and it does not answer. The claims it would have been asked about are
+    marked unjudged, as when it gives no verdict."""
     attempt = task["attempts"]
     posted = latest(thread, "claim", attempt)
     claims = [b["claim"] for b in posted]
@@ -73,10 +74,40 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
         disputed += refuted
         if refuted and not checked:
             reasons.append("a symbolic check refuted every claim")
-    # the task's own requirements below are checked on what passed the code checks: the judge's
-    # verdict is a label (docs/ABLATION.md), so disputing a claim must not fail its task
-    accepted = list(checked)
-    if judge is not None and judge_mode != "off" and not reasons:
+    # The task's own requirements are checked on what passed the code checks, before the judge is asked: its
+    # verdict is a label (docs/ABLATION.md), so disputing a claim must not fail its task, and a task that goes
+    # back for rework needs no opinion on the claims it will write again
+    # The model must say what a function does. The rules may know only where it is: a function they
+    # can say nothing more about passes on its layout facts, as "accounted for" (review R4)
+    if task["kind"] == "func" and checked and all(c["kind"] == "data" for c in checked) and any(
+            c["claim"] not in by_rules for c in checked):
+        reasons.append("a function needs at least one behavior, relation, identity or hypothesis claim, "
+                       "not only layout facts")
+    parts = [c for c in (task.get("payload") or {}).get("chunks") or []
+             if c not in ((task.get("payload") or {}).get("missing") or [])]
+    if task["kind"] in ("func", "region", "chunk") and task["lo"] is not None:
+        lo, hi = task["lo"], task["hi"]
+        in_scope = any(
+            ci.get("addr") and lo <= int(ci["addr"], 16) < hi and _confirms(store.get(ci["ev"]), int(ci["addr"], 16))
+            for c in checked for ci in c["cites"]
+        ) or parts and any(  # a function read in parts: its parts' notes are its own code's
+            (rec := store.get(ci["ev"])) and rec["tool"] == "note.write" and (rec["args"] or {}).get("task") in parts
+            for c in checked for ci in c["cites"]
+        ) or any(
+            (rec := store.get(ci["ev"])) and rec["lo"] is not None and rec["lo"] < hi and rec["hi"] > lo
+            for c in checked for ci in c["cites"]
+        )
+        if not in_scope:
+            reasons.append(f"no claim cites evidence inside [{lo:#x}, {hi:#x})")
+        evs = [e for b in latest(thread, "evidence", attempt) for e in b["ev"]]
+        ranges = []
+        for e in evs:
+            rec = store.get(e)
+            if rec and rec["tool"] == "disasm.range" and rec["lo"] is not None:
+                ranges.append((rec["lo"], rec["hi"]))
+        if not parts and not covered(ranges, lo, hi):  # a function read in parts: the parts covered it
+            reasons.append(f"disassembly evidence does not cover all of [{lo:#x}, {hi:#x})")
+    if (judge is not None or absent) and judge_mode != "off" and not reasons:
         kept, ask = [], []
         for c in checked:
             if (c.get("check") or {}).get("result") == "proved":
@@ -89,10 +120,13 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
         proven = [e for b in latest(thread, "evidence", attempt) for e in b["ev"]
                   if (rec := store.get(e)) and rec["tool"] == "rules.proven"]
         scores: list = []
-        verdicts, reasons_by = judge_claims(store, judge, ask, proven, task=task, scores=scores)
+        if judge is None:
+            verdicts, reasons_by = [None] * len(ask), [("the judge did not answer", "")] * len(ask)
+        else:
+            verdicts, reasons_by = judge_claims(store, judge, ask, proven, task=task, scores=scores, cache=cache)
         if scores:  # how sure the judge is stays with the claim: the report states or doubts it by this
-            sure = {id(c): s for c, s in zip(ask, scores) if s is not None}
-            swap = {id(c): dict(c, sure=sure[id(c)]) for c in ask if id(c) in sure}
+            swap = {id(c): dict(c, sure=a.score, sure_by=a.by, **({"swayed": True} if a.swayed else {}))
+                    for c, a in zip(ask, scores) if a.score is not None}
             ask = [swap.get(id(c), c) for c in ask]
             checked = [swap.get(id(c), c) for c in checked]
         struck_by_judge = {id(c): dict(c, judge_reason=r, judge_line=ln) if (r or ln) else c
@@ -106,36 +140,6 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
         checked = [dict(c, judge="unjudged", judge_reason=unjudged[c["claim"]] or "no verdict")
                    if c["claim"] in unjudged else c for c in checked]
         disputed += by_judge  # labelled in the report; a task whose every claim is disputed still passes
-    # The model must say what a function does. The rules may know only where it is: a function they
-    # can say nothing more about passes on its layout facts, as "accounted for" (review R4)
-    if task["kind"] == "func" and accepted and all(c["kind"] == "data" for c in accepted) and any(
-            c["claim"] not in by_rules for c in accepted):
-        reasons.append("a function needs at least one behavior, relation, identity or hypothesis claim, "
-                       "not only layout facts")
-    parts = [c for c in (task.get("payload") or {}).get("chunks") or []
-             if c not in ((task.get("payload") or {}).get("missing") or [])]
-    if task["kind"] in ("func", "region", "chunk") and task["lo"] is not None:
-        lo, hi = task["lo"], task["hi"]
-        in_scope = any(
-            ci.get("addr") and lo <= int(ci["addr"], 16) < hi and _confirms(store.get(ci["ev"]), int(ci["addr"], 16))
-            for c in accepted for ci in c["cites"]
-        ) or parts and any(  # a function read in parts: its parts' notes are its own code's
-            (rec := store.get(ci["ev"])) and rec["tool"] == "note.write" and (rec["args"] or {}).get("task") in parts
-            for c in accepted for ci in c["cites"]
-        ) or any(
-            (rec := store.get(ci["ev"])) and rec["lo"] is not None and rec["lo"] < hi and rec["hi"] > lo
-            for c in accepted for ci in c["cites"]
-        )
-        if not in_scope:
-            reasons.append(f"no claim cites evidence inside [{lo:#x}, {hi:#x})")
-        evs = [e for b in latest(thread, "evidence", attempt) for e in b["ev"]]
-        ranges = []
-        for e in evs:
-            rec = store.get(e)
-            if rec and rec["tool"] == "disasm.range" and rec["lo"] is not None:
-                ranges.append((rec["lo"], rec["hi"]))
-        if not parts and not covered(ranges, lo, hi):  # a function read in parts: the parts covered it
-            reasons.append(f"disassembly evidence does not cover all of [{lo:#x}, {hi:#x})")
     return (not reasons, reasons, checked, disputed)
 
 
@@ -201,7 +205,7 @@ def symbolic(task: dict, claims: list[dict], by_rules: set[str], store: Evidence
 
 def judge_claims(store: EvidenceStore, judge: Any, ask: list[dict],
                  context: list[str] | None = None, tally: list | None = None, task: dict | None = None,
-                 scores: list | None = None) -> tuple[list, list[tuple[str, str]]]:
+                 scores: list | None = None, cache: Any = None) -> tuple[list, list[tuple[str, str]]]:
     """The judge's verdict on each claim (True, False, or None for no answer) and its (reason, line).
     Review and `maid accuracy replay` both judge through here, so a replay measures what a run does.
 
@@ -215,21 +219,22 @@ def judge_claims(store: EvidenceStore, judge: Any, ask: list[dict],
     `ask` (a graded score for measuring a judge: `maid accuracy replay` stores it). The verdicts are
     the same with or without it.
     task, scores: a judge that can say how sure it is reads the task's whole code instead (codejudge.py);
-    scores is then filled with its score per claim, and stays empty for any other judge."""
+    scores is then filled with its codejudge.Answer per claim, and stays empty for any other judge.
+    cache: a recheck.Cache for those scores. A replay passes none: it is there to ask again."""
     if not ask:
         return [], []
     if codejudge.usable(judge):
         try:
-            out = codejudge.judge(store, judge, ask, task, list(dict.fromkeys(context or [])))
+            out = codejudge.judge(store, judge, ask, task, list(dict.fromkeys(context or [])), cache)
         except codejudge.NoProbabilities as e:
             if e.always:
                 judge.judge_style = "cited"  # do not ask this server again in this run
         else:
             if tally is not None:
-                tally[:] = [[s, 1] if s is not None else [0, 0] for _, _, s in out]
+                tally[:] = [[a.score, 1] if a.score is not None else [0, 0] for a in out]
             if scores is not None:
-                scores[:] = [s for _, _, s in out]
-            return [v for v, _, _ in out], [(why, "") for _, why, _ in out]
+                scores[:] = out
+            return [a.ok for a in out], [(a.why, "") for a in out]
     texts = cited_lines(store, ask)  # the cited lines in context, never a prefix that cuts them off (M2.5)
     cited = {ci.get("ev") for c in ask for ci in c.get("cites", [])}
     extra = [ev for ev in dict.fromkeys(context or []) if ev not in cited and store.get(ev)]
@@ -381,7 +386,7 @@ def _window(lines: list[str], hits: set[int], around: int) -> list[str]:
     return body
 
 
-MARKS = ("check", "judge", "judge_reason", "sure")
+MARKS = ("check", *JUDGE_MARKS)
 
 
 def marks(claims: list[dict]) -> dict[str, dict]:

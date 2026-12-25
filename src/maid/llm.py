@@ -234,6 +234,7 @@ class OpenAICompatModel:
         self.reason_first = reason_first
         self.retry_delays = RETRY_DELAYS
         self.usage = Usage()
+        self._weights: str | None = None  # weights()
         self.session = requests.Session()
         from .authority import is_local
         if is_local(self.base_url):  # a local server: no proxy from the environment may sit in between
@@ -357,6 +358,7 @@ class OpenAICompatModel:
             if delay is None:
                 break
             time.sleep(delay)
+        self._weights = None
         raise ModelUnavailable(f"model server {self.base_url} unavailable: {last}")
 
     def act(self, messages: list[dict], schema: dict, ctx: Any = None, seed: int | None = None,
@@ -422,9 +424,17 @@ class OpenAICompatModel:
         record("judge-code", messages, {}, reply, {"model": self.model, "seed": self.seed})
         return reply
 
-    def judge_sure(self, claim: str, evidence: Any) -> float | None:
-        """How sure the model is that the claim is right, 0 to 1, or None for no answer. evidence(n): the
-        evidence text within 1/n of the room; a prompt the server refuses is asked again at half."""
+    def weights(self) -> str:
+        """The model file the server says it runs (/props), or "" when it does not say. Asked once, and
+        again after an outage: another model may have come back."""
+        if self._weights is None:
+            path = (self.props() or {}).get("model_path")
+            self._weights = os.path.basename(path.replace("\\", "/").rstrip("/")) if isinstance(path, str) else ""
+        return self._weights
+
+    def judge_sure(self, claim: str, evidence: Any) -> tuple[float | None, str]:
+        """(how sure the model is that the claim is right, 0 to 1, or None for no answer; which model it is).
+        evidence(n): the evidence text within 1/n of the room; a prompt the server refuses is asked again at half."""
         from . import codejudge
         err: ModelError | None = None
         for share in (1, 2):
@@ -437,7 +447,7 @@ class OpenAICompatModel:
             except ModelError as e:
                 err = e
                 continue
-            return None if right is None or wrong is None else (right + 1 - wrong) / 2
+            return None if right is None or wrong is None else (right + 1 - wrong) / 2, self.weights() or self.model
         raise codejudge.NoProbabilities(str(err), always=False)  # the first judge has its own budget and retry
 
     def judge_explained(self, claims: list[dict], evidence: list[str]) -> list[tuple[bool | None, str, str]]:
@@ -593,7 +603,10 @@ class FallbackModel:
     def judge_all(self, claims: list[dict], evidence: list[str]) -> list[bool | None]:
         return self._call("judge_all", claims, evidence)
 
-    def judge_sure(self, claim: str, evidence: Any) -> float | None:
+    def weights(self) -> str:
+        return self.models[0].weights() if hasattr(self.models[0], "weights") else ""
+
+    def judge_sure(self, claim: str, evidence: Any) -> tuple[float | None, str]:
         from .codejudge import NoProbabilities, usable
         if not all(usable(m) for m in self.models):
             raise NoProbabilities("a model of the pair cannot be asked this way")

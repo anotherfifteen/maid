@@ -1997,3 +1997,23 @@ The fourth review's findings on the measurements (M1 to M4). The corrected numbe
   some tools then take a night an arm.
 - **The blind sheet hides the mark and the arm, not the function name** (M4): the grader needs it to find the code. The
   key is a plain file: this guards against looking by accident, not against cheating.
+
+## What the whole-code judge's score may be used for (2026-12-25)
+
+The fourth review's findings on the judge (S5, A2, A3, A4, O2, O3). None of them changes a question, a cut or the
+evidence the default model was measured with.
+
+- **Text in the program that speaks to the judge** (S5). The judge's prompt is not fenced because the measured one
+  was not, and since iteration 11 its score also gives the **sure** mark. When a string or a name in the evidence talks
+  of claims, answers, evidence or to an AI, the claim is scored again with the program's strings and such names
+  hidden. The lower score counts, and a gap over 0.15 rules out **sure**. On 11 system tools (1,635 functions) no string
+  sets this off, so ordinary programs are judged as before. Hiding all strings always would be simpler; it needs
+  a graded replay first, since a true claim about a string would lose its evidence.
+- **Yes and No must be the answer** (A2). Below 0.9 of the first token between them there is no verdict. The 9B gave
+  them 0.998 or more on 1,678 recorded answers.
+- **The cut for sure belongs to one model file** (A3). 0.85 was measured on Qwen3.5-9B Q4_K_M. The score is stored with the
+  file the server names, and another model's claims are not marked. Older runs are read by the model they recorded.
+  0.70 is still used for every model: something has to divide stated from unsure.
+- **An absent judge leaves a mark on each claim** (A4), not only on the task.
+- **The judge is asked last** (O2), after the checks that can send a task back, and **a score is kept** (O3) under
+  the exact questions and the model file, in the run's own database. `maid accuracy replay` does not read it.

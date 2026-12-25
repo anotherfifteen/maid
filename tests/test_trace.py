@@ -339,3 +339,27 @@ def test_a_run_is_stopped_at_its_timeout(prog):
     assert not t.runs[0]["complete"] and "timed out" in t.runs[0]["why"]
     left = subprocess.run(["pgrep", "-f", "maid-trace-"], capture_output=True, text=True).stdout.split()
     assert not left
+
+
+def test_a_damaged_trace_line_costs_that_line(tmp_path):
+    """Review 4, O5: a line that is JSON but not an event raised a KeyError and ended the run."""
+    from maid import trace
+    good = [{"e": "enter", "f": 16, "a": [1, 2, 3, 4, 5, 6], "from": 5, "stack": [8]}, {"e": "ret", "f": 16, "v": 7},
+            {"e": "import", "n": "puts", "a": [1], "from": 9, "stack": [16], "s": {"0": "x"}},
+            {"e": "sys", "n": "openat", "a": [0, 0, 1], "stack": [16], "path": "/x"}, {"e": "exit", "code": 0}]
+    bad = ["7", "null", "[]", '"x"', "{", '{"e": "enter"}', '{"e": "enter", "f": "x", "a": []}', '{"e": "enter", "f": 1, "a": 3}',
+           '{"e": "enter", "f": 1, "a": [[]]}', '{"e": "ret", "f": 1}', '{"e": "ret", "f": 1, "v": []}', '{"e": "ret", "f": [], "v": 1}',
+           '{"e": "import"}', '{"e": "import", "n": {}}', '{"e": "sys", "n": "openat", "a": [1]}', '{"e": "sys", "n": "open", "a": ["a", "b"]}',
+           '{"e": "sys", "n": "connect", "sockaddr": 3}', '{"e": "import", "n": "system", "s": 4, "stack": [1]}',
+           '{"e": "enter", "f": 1, "a": [], "stack": ["x"]}', '{"e": "enter", "f": 1, "a": [], "stack": [1], "from": {}}',
+           '{"e": "capped", "f": {}}', "[" * 100_000, "\udcff"]
+    p = tmp_path / "t.jsonl"
+    lines = [json.dumps(x) for x in good]
+    p.write_text("\n".join([*bad, *lines[:-1], *bad, lines[-1], ""]), errors="surrogateescape")
+    clean = tmp_path / "c.jsonl"
+    clean.write_text("\n".join(lines))
+    got, want, run, ran = Trace(), Trace(), {}, {}
+    trace.read_events(str(p), None, got, run)
+    trace.read_events(str(clean), None, want, ran)
+    assert got.as_dict() == want.as_dict() and run.pop("skipped_lines") == 2 * len(bad) and run == ran and ran["complete"]
+
