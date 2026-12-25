@@ -72,7 +72,7 @@ class Facts:
     padded: set[int] = field(default_factory=set)  # returns where rax holds only what a push that aligned the stack put there
     kernel: list[int] = field(default_factory=list)  # system calls made without a library function
     hidden: bool = False  # an instruction reads or writes memory at an address this view cannot name
-    frame: list[tuple[int, int, X, int]] = field(default_factory=list)  # (instruction, block, address, bytes) stored in its own frame
+    frame: list[tuple[int, int, X, int, X | None]] = field(default_factory=list)  # (instruction, block, address, bytes, value) stored in its own frame
     linked: list[X] = field(default_factory=list)  # addresses it puts into its own frame, where others may find them
     vague: bool = False  # a branch or value rests on flags whose source is not known: it may read more
 
@@ -89,6 +89,7 @@ class Fact:
     addr: X | None = None  # for a write: where
     value: X | None = None  # what is written or returned
     step: tuple | None = None  # for a write that changes what is there: (add, sub, inc, dec, or, and, xor; by what)
+    way: bool = False  # one of the places this instruction writes to, each on other ways to it
 
 
 @dataclass
@@ -599,7 +600,7 @@ class Program:
         for m in x.mem:
             if m.write:
                 out.append((m.at, m.block, store(m.addr, m.size)))
-        out += [(at, blk, store(a, k)) for at, blk, a, k in x.frame]
+        out += [(at, blk, store(a, k)) for at, blk, a, k, _ in x.frame]
 
         def call(c: Site):
             g = self.own(c.target)
@@ -954,7 +955,7 @@ def gather(p: Program, flow: Flow) -> Facts:
                 if wr:
                     x.mem.append(Mem(ins.addr, a, n, True, value, blk))
             elif wr:
-                x.frame.append((ins.addr, blk, a, n))
+                x.frame.append((ins.addr, blk, a, n, value if isinstance(value, X) else None))
             if sb is not None and wr and isinstance(value, X) and (sb[1] < 0 or sb[0] is not S("rsp0")):
                 spills.append((ins.addr, value))
                 if n == 8 and value.op == "s" and value.a[0][:-1] in p.regs and sb[2]:
@@ -1027,7 +1028,7 @@ def gather(p: Program, flow: Flow) -> Facts:
     for m in x.mem:
         m.addr = td(m.addr)
         m.value = td(m.value) if isinstance(m.value, X) else (*m.value[:2], td(m.value[2])) if m.value else None
-    x.frame = [(at, blk, td(a), n) for at, blk, a, n in x.frame]
+    x.frame = [(at, blk, td(a), n, td(v) if v is not None else None) for at, blk, a, n, v in x.frame]
     x.tests = [(at, td(c), blk) for at, c, blk in x.tests]
     x.rets = [(at, td(v), blk) for at, v, blk in x.rets]
     spills = [(at, td(v)) for at, v in spills]
@@ -1416,6 +1417,23 @@ class _Maker:
             back(s, got)
         return bool(got)
 
+    def places(self, m: Mem) -> dict[X, list] | None:
+        """The variables one instruction writes to, each with the conditions of the ways it is that one: clang makes
+        `a = 1` and `b = 1` in two branches into one store through a pointer that the branches set, or a cmov does."""
+        flow, here = self.x.flow, (m.block, m.at)
+        got = flow.expand(m.addr, here, 16) if m.size and not isinstance(m.value, tuple) else None
+        out: dict[X, list] = {}
+        todo = [(a, path, []) for a, path in got or ()]
+        while todo:
+            a, path, picked = todo.pop(0)
+            if a.op == "ite" and path is not None and len(todo) < 16:
+                todo[:0] = [(a.a[1], path, [*picked, (a.a[0], m.at)]), (a.a[2], path, [*picked, (sx.lnot(a.a[0]), m.at)])]
+                continue
+            if a.op != "c" or path is None or self.w.at(a, m.size) is None:
+                return None
+            out.setdefault(a, []).append(flow.along(path, here) + picked)
+        return out if len(out) > 1 else None
+
     def writes(self) -> None:
         x, w = self.x, self.w
         rows: list[str] = []
@@ -1430,6 +1448,15 @@ class _Maker:
                 t = f"bytes from {q} on"
             if t is None or m.addr.op == "s" and m.addr.a[0].startswith("fs:"):
                 self.known["outputs"] = False
+                continue
+            if m.addr.op in ("s", "ite") and (ways := self.places(m)):
+                for a, conds in ways.items():
+                    t = f"writes {w.at(a, m.size)}"
+                    if isinstance(m.value, X) and (q := w.vague(w.then(m.value, m.block, m.at), char=m.value.w == 8)) != "?":
+                        t += f" = {q}"
+                    for k in conds:
+                        self.c.facts.append(Fact(m.at, "write", t, k, m.block, addr=a, way=True, value=m.value if isinstance(m.value, X) else None))
+                    rows.append(f"{m.at:#x}: {t}, only when {said}" if (said := w.any_of(conds)) else f"{m.at:#x}: {t}, on some ways")
                 continue
             v = m.value if m.value is None or isinstance(m.value, tuple) else w.then(m.value, m.block, m.at)
             if isinstance(v, tuple):

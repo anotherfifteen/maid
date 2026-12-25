@@ -58,6 +58,8 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   registers the function called reads. Where the number of arguments is not known the note says so (`stackargs.py`). Checked
   against debug information and real runs, with none found wrong (docs/ACCURACY.md); no model graded with it yet. The interface list now
   reads getopt strings and exit codes in 32-bit programs too.
+- maid recognizes the constants of SM3 and ZUC (Chinese standards) and of Kuznyechik and Streebog (Russian
+  standards). The last two share an S-box, which alone names neither.
 - The report says what every function takes, returns, changes and calls, and what each command-line option does, which
   messages the program prints and which exit status follows. All of it is computed from the code after the run
   (`contracts.py`, `outside.py`); no model writes or sees it. Each contract is checked a second way against single paths
@@ -118,6 +120,13 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Fixed
 
+- `maid spec` says what more options do: 95% of those that the help texts of 15 real tools name (85% before), and 92% on six
+  other tools (57% before; 60% before their causes were looked at). An option is now followed when its variable stays in a register or on the stack, when several
+  options share one write or one variable with a bit for each, when a function of the program compares the name, and when
+  all it changes is an argument of a call that runs anyway. `bench/optioncheck.py` keeps this score, and `bench/optionfuzz.py` tests the
+  lines on random programs: of 1,000 new ones 21 had a wrong line before and none has now, and 76% of what the options change is told (18% before).
+- Two options that getopt tells apart (`-r` and `-R` of fdupes) were merged when the help text's names looked alike.
+- The rebuild bench left out a report's summary whole when it was longer than its share. It is cut at a line now.
 - Computed contracts and option lines that were wrong. `bench/runcheck.py` runs each function on made-up arguments in maid's
   own interpreter and holds its lines against what happens: over 90 builds of 15 real tools 27 results and 185 option
   lines were wrong, over 84 builds of programs kept aside 26 results. Now none is.

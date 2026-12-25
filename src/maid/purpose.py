@@ -84,11 +84,11 @@ _BRANCH = r"\bj(?!mp\b)[a-z]{1,3} (?:short )?0x|\bset[a-z]{1,3} |\bcmov[a-z]{1,3
 _INDIRECT = (r"\b(?:jmp|call) (?:qword |dword )?(?:ptr )?(?:\[|[re]?[a-z]{2}\b|r\d+\b)|\bswitch\b|\bcase\b|"
              r"jump table|\btable of\b|\bjumptable\b|\bvm\.handlers\b|\(\*[\w.>-]+\)\s*\(|\bswitch\s*\(")
 _CIPHER_OP = (r"\bxor (?!(\w+), \1\b)[^;]*|\b(?:rol|ror|rcl|rcr)\b|\bpshufb\b|\baes\w*\b|\bsbox\b|s-box|"
-              r"<sig:|\b(?:RC4|AES|DES|TEA|XTEA|ChaCha\w*|Salsa\w*|Blowfish|Twofish|Serpent|Camellia|SM4|RC5|RC6)\b|"
+              r"<sig:|\b(?:RC4|AES|DES|TEA|XTEA|ChaCha\w*|Salsa\w*|Blowfish|Twofish|Serpent|Camellia|SM4|ZUC|Kuznyechik|RC5|RC6)\b|"
               r"\b(?:Crypt|BCrypt|EVP_)\w*|\^=|\w\s*\^\s*[\w(]")  # the last two: xor in decompiled C
 _HASH_OP = (r"\bimul\b|\bmul\b|\bshl\b|\bshr\b|\bxor (?!(\w+), \1\b)|\brol\b|\bror\b|\bcrc32\b|"
             r"\b0x1505\b|\b5381\b|\b0x811c9dc5\b|\b0x1000193\b|\b0x01000193\b|\b0xedb88320\b|\b65599\b|\b0x1003f\b|"
-            r"<sig:|\b(?:CRC32|CRC-32|Adler-?32|djb2|sdbm|FNV\w*|MD5|SHA\w*|MurmurHash\w*|xxHash\w*|SipHash)\b|"
+            r"<sig:|\b(?:CRC32|CRC-32|Adler-?32|djb2|sdbm|FNV\w*|MD5|SHA\w*|SM3|Streebog|MurmurHash\w*|xxHash\w*|SipHash)\b|"
             r"\b(?:MD5|SHA\d*)_\w+|\*\s*(?:0x21|33|0x1f|31|65599|0x1003f)\b|<<\s*\d|\^=|\w\s*\^\s*[\w(]")
 _LOOKUP = r"\bs-?box\b|\w\[\w+\]|\[[^\]]*\*\s*[1248][^\]]*\]|\[[^\]]*\+\s*r[a-z0-9]+\s*\]|\[rip[^\]]*\]|\btable\b|movs?x?d? \w+, (?:byte|word|dword) ptr \["
 _PARSE = _CMP + r"|\bmovzx\b|\b(?:strtol|strtoul|atoi|atol|sscanf|strtok\w*|strchr|strstr|strrchr|isdigit|isspace|isalpha)\b"

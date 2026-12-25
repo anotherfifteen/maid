@@ -306,6 +306,11 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     (ARIA and Square share it), TEA or RC5 on the golden-ratio constant, or SHA-256 or BLAKE2s
     on their shared initial state, is downgraded to a low hypothesis unless it cites a cue only
     that algorithm has. Naming the table itself ("uses the AES forward S-box") is not affected.
+    2026-12-25: SM3, ZUC, Kuznyechik and Streebog added. Before, maid found none of them in builds of GmSSL,
+    libgost and gost-engine; now all eleven that hold their constants are named. Kuznyechik and Streebog
+    share an S-box, so rule 5b covers them too. Over 3,270 system ELF files (2.9 GB) the new rules match
+    13, all of them programs or libraries that include crypto. The masked search for the three new
+    S-boxes, on every one of those files under 40 MB, gives no hit. Code that builds its tables at run time is not found.
 
 51. **Permission hierarchy (Heather's request).** Models read attacker-written text, so they get
     the read-only evidence tools of their task and nothing else, checked in code, not only by the
@@ -2072,6 +2077,21 @@ named an option and did not say what it does, and most functions had no statemen
   compares them with the running function.
 - **An option is named only when every character of it was compared.** `argv[i][2] == 'v'` is `--v...` after two
   dashes; with nothing known of what stands before it, it names no option.
+- **An option is followed through a variable wherever the compiler keeps it**: in memory, in a register or in a stack slot, as long as
+  every value it can take in the loop over the options comes from an option's branch or from before the loop. One write that
+  several branches share is split, one line for each option. Where the value is not known the line says "depends on", and where a
+  call runs either way it says what argument changes ("changed by -l: ... is given 1 as argument 2, not 0").
+- **What a compiler wrote out twice is one line of the source.** A compiler copies the code after a branch into both arms, and then
+  one copy of `puts("done")` runs with -x and the other without it. To a reader both are the same call, so neither "with -x" nor "not
+  with -x" is said of it. Where a copy may run in some other case the line says "depends on".
+- **An option gets a value only where that is sure.** `if (v) x = 4` in its branch, `x = y`, or a write that only happens after some
+  other option leaves the value unknown. Where only the low byte is known (`mov al, 1`, then all of eax is stored; clang 21 does it),
+  only what looks at that byte is decided by it.
+- **Two options stay two when getopt tells them apart**, whatever names a line of the help text puts side by side.
+- **Count options against the program's own help text** (`bench/optioncheck.py`), a list maid does not make. The earlier score, options
+  with an effect out of options listed, could not see an option that was never listed.
+- **Random programs test the option lines** (`bench/optionfuzz.py`). Fixtures only hold the shapes somebody thought of, and real tools cannot
+  be run here with every option. Thousands of small programs can, and they showed about ten kinds of mistake that 126 builds of real tools had not.
 - **Not modelled:** Go's registers, 32-bit code, results in two registers, what a call through an unknown pointer does.
 
 ## A model explains the computed description, off by default (2026-12-25)
