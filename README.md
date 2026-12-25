@@ -84,12 +84,6 @@ claims, and gets facts computed from the code to work from.
 well, the interval is -3 to 21, which includes no gain at all, and the larger of the two tests
 does not settle it alone. More tools will.
 
-**What is weak about it.** One grader did all of it: a Claude model, which also built the change. No
-second grader and no person has checked these claims yet. The rule for calling the goal met asks for
-a second grader from another model family, on at least 300 claims from 25 tools, with the 95%
-interval starting at 85% or more, and for a person to check 60 of them
-([the target](docs/ACCURACY.md#the-target-set-2026-12-24-nine-in-ten-claims-true-on-tools-maid-has-never-seen)).
-
 **To add a point:** put the graded claims in [docs/paper/data/](docs/paper/data/), append a row to
 [accuracy-history.csv](docs/paper/data/accuracy-history.csv) and run `python scripts/accuracy_chart.py`.
 It counts the claims itself, and redraws the chart and both tables.
