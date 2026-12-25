@@ -51,7 +51,7 @@ UNCONFINED = frozenset({"serve", "trust", "grant", "audit", "doctor", "sandbox",
 # the `maid trust` actions that parse the file; add, list and remove hash it or read the list
 TRUST_READS = frozenset({"check", "signals"})
 # argparse destinations the confined process may write (a folder, or the folder of a file)
-WRITE_DESTS = frozenset({"out", "db", "record_dir", "json", "kb"})
+WRITE_DESTS = frozenset({"out", "db", "runs", "record_dir", "json", "kb"})
 # the commands that teach the knowledge base, and those that only look things up in it
 KB_WRITERS = frozenset({"kb", "feedback"})
 KB_READERS = frozenset({"run", "worker", "bench", "eval", "compare-agents", "diff"})

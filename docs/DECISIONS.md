@@ -1983,3 +1983,17 @@ The rest of the fourth review's safety findings (S3, S6, S8, S9, S11, S12), each
   variable alone was enough before, so an old `export` turned the switch without a word.
 - **The checked address is the one used** (S12). An `https` name needs your grant instead: its certificate would
   not match the address.
+## How the accuracy target is measured (2026-12-25)
+
+The fourth review's findings on the measurements (M1 to M4). The corrected numbers are in docs/ACCURACY.md.
+
+- **The target rule is pooled** (M3): all runs since the defaults last changed, 300 claims on 25 tools, 90% true and the
+  interval from 85% up. Two separate runs at 90% turned away a model that is right 90% of the time two times in three, and
+  let a weaker one try until it passed. Changed before any run that aims at the target. Plans already written keep their own rule.
+- **Borderline is false** (M1), fixed before the run. The other reading is reported beside it.
+- **A second grader from another model family** (M1) is asked for in target runs only: most tests compare two arms
+  graded the same way, and a grader's lean falls on both.
+- **Arms are drawn from tasks each of them finished** (M2), by `maid accuracy sheet --blind`. No time limit would be simpler, and
+  some tools then take a night an arm.
+- **The blind sheet hides the mark and the arm, not the function name** (M4): the grader needs it to find the code. The
+  key is a plain file: this guards against looking by accident, not against cheating.

@@ -37,6 +37,8 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   registers the callee reads. Not measured on claims yet.
 - `--max-usd` (default 25): the most a run may spend on a hosted model, counted by the supervisor.
 
+- `maid accuracy sheet --blind`: a grading sheet without the marks or the arm each claim came from, drawn from tasks every arm
+  finished, with the key in a second file; `maid accuracy score --key` reads both and checks the accuracy target.
 - `--claims plain` (experimental, off): the writer is asked for single checked facts about functions and their
   parts, not purposes. Graded real-tool claims were true less often the longer they were and when they named a
   purpose; this is the switch for measuring whether asking differently helps.

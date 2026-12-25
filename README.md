@@ -218,8 +218,9 @@ to versions whose hashes were checked when it was made (`uv pip compile pyprojec
 PyPI cannot reach the analysis process without a change to this file. A plain `pip install .`
 also works and takes the newest compatible versions. For the tests: `pip install pytest && pytest`.
 
-The one optional extra is `maid[mlx]`: MLX for `maid serve --engine mlx` on Apple Silicon (it installs
-nothing elsewhere). The Ghidra scripts run inside Ghidra and need nothing from pip,
+Everything else is an optional extra: `maid[mlx]` for `maid serve --engine mlx` on Apple Silicon, `maid[claude]` and
+`maid[openai]` (or `maid[hosted]` for both) for hosted models, and `maid[unsafe]`, or its parts by name, for the C and C++
+backends that need `--memory-safe off`. The Ghidra scripts run inside Ghidra and need nothing from pip,
 and the Claude Code plugin is the repository itself. A local model needs llama.cpp's
 `llama-server` (see [docs/MODELS.md](docs/MODELS.md)); without one, maid runs on its rules alone.
 
