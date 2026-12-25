@@ -68,8 +68,10 @@ def make(runs: list[tuple[str, str, Any]], size: int, seed: int) -> tuple[list[d
 def join(sheet: list[dict], key: dict) -> list[dict]:
     """The graded rows with what the key says of them. A borderline claim is one the grader could have called
     either way."""
-    ids = [r["id"] for r in sheet]
-    if sorted(ids) != sorted(key["claims"]):
+    def said(i: str, r: dict, claim: str) -> tuple:
+        return i, r["program"], r["func"], claim  # every sheet numbers its claims from g0
+    if sorted(said(r["id"], r, r["claim"]) for r in sheet) != sorted(said(i, r, r["claim"]["claim"])
+                                                                     for i, r in key["claims"].items()):
         raise ValueError("the sheet and the key do not hold the same claims")
     if all(r.get("true") is None for r in sheet):
         raise ValueError('no claim is graded yet: set "true" to true or false')
@@ -104,17 +106,18 @@ def score(rows: list[dict], key: dict, seed: int = 1) -> dict:
         mine = [r for r in rows if r["arm"] == a]
         stated = [r for r in mine if r["mark"] != "unsure"]
         n_stated = sum(x["stated"] for x in key["reports"] if x["arm"] == a)
-        iv = _interval([by[a, p] for p in programs], _rate, seed)
+        on = [by[a, p] for p in programs if by[a, p]]
+        iv = _interval(on, _rate, seed)
         out["arms"][a] = {
-            "claims": len(mine), "true": sum(map(_holds, mine)), "borderline": sum(r["borderline"] for r in mine),
+            "claims": len(mine), "programs": len(on), "true": sum(map(_holds, mine)), "borderline": sum(r["borderline"] for r in mine),
             "rate": _rate([mine]), "interval": iv, "rate_if_borderline_counts": sum(bool(r["true"]) or r["borderline"]
                                                                                    for r in mine) / max(1, len(mine)),
             "marks": {m: [sum(_holds(r) for r in mine if r["mark"] == m), sum(r["mark"] == m for r in mine)]
                       for m in ("sure", "unmarked", "unsure")},
             "stated_in_reports": n_stated,
             "true_stated_estimate": round(n_stated * _rate([stated])),
-            "target_met": bool(len(mine) >= TARGET["claims"] and len(programs) >= TARGET["programs"] and iv
-                               and _rate([mine]) >= TARGET["rate"] and iv[0] >= TARGET["low"])}
+            "target_met": bool(not out["ungraded"] and len(mine) >= TARGET["claims"] and len(on) >= TARGET["programs"]
+                               and iv and _rate([mine]) >= TARGET["rate"] and iv[0] >= TARGET["low"])}
     first = key["arms"][0]
     for a in key["arms"][1:]:
         def gap(ps: list[str], a: str = a) -> float:
