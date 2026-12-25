@@ -1,7 +1,12 @@
 """The docs keep up with the code: every command, tool, MCP tool and module is documented."""
 
+import json
 import pathlib
 import re
+import subprocess
+import sys
+
+import pytest
 
 from maid.mcp_server import Server
 from maid.tools import TOOL_SPECS
@@ -38,3 +43,26 @@ def test_every_module_is_in_the_architecture_doc():
     for f in (ROOT / "src" / "maid").glob("*.py"):
         if f.name not in ("__init__.py", "__main__.py"):
             assert f.name in arch, f.name
+
+
+def test_the_accuracy_chart_shows_the_graded_claims():
+    """docs/paper/data/accuracy-history.csv, the claims it names, the charts and the README block agree."""
+    run = subprocess.run([sys.executable, str(ROOT / "scripts" / "accuracy_chart.py"), "--check"], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+
+
+def test_the_accuracy_chart_refuses_a_sheet_with_another_sheets_key(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import accuracy_chart
+
+    def key(claim):
+        return json.dumps({"claims": {"g0": {"arm": "new", "program": "ed", "func": "main", "mark": "sure",
+                                             "claim": {"claim": claim}}}})
+    monkeypatch.setattr(accuracy_chart, "DATA", tmp_path)
+    (tmp_path / "s.jsonl").write_text(json.dumps({"id": "g0", "program": "ed", "func": "main", "claim": "It returns 0.",
+                                                  "true": True, "borderline": False, "why": ""}))
+    (tmp_path / "s.key.json").write_text(key("It returns 0."))
+    assert [r["mark"] for r in accuracy_chart.claims("s.jsonl", "new")] == ["sure"]
+    (tmp_path / "s.key.json").write_text(key("It returns 1."))
+    with pytest.raises(SystemExit, match="do not hold the same claims"):
+        accuracy_chart.claims("s.jsonl", "new")

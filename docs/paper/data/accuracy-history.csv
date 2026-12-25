@@ -1,0 +1,7 @@
+graded,version,commit,model,test,arm,default,tools,claims,true,as_graded,graders,run,data
+2026-12-24,2026-12-23,2fad351,Qwen3.5-9B,think-first,old,yes,5,100,55,62,"one, Claude (built the change)",a24184d,think-first-graded.jsonl
+2026-12-24,2026-12-24,e6eac12,Qwen3.5-9B,think-first,both,yes,5,100,69,75,"one, Claude (built the change)",a24184d --values on --reason-first,think-first-graded.jsonl
+2026-12-24,2026-12-23,a24184d,Qwen3.5-9B,think-first,facts,no,5,100,59,63,"one, Claude (built the change)",a24184d --values on,think-first-graded.jsonl
+2026-12-25,2026-12-23,2fad351,Qwen3.5-9B,think-repeat,old,yes,10,120,68,72,"one, Claude (built the change)",e6eac12 --no-reason-first --values off,think-repeat-graded.jsonl
+2026-12-25,2026-12-24,e6eac12,Qwen3.5-9B,think-repeat,both,yes,10,120,79,82,"one, Claude (built the change)",e6eac12,think-repeat-graded.jsonl
+2026-12-25,2026-12-24,e6eac12,Qwen3.5-9B,think-repeat,think,no,10,120,74,80,"one, Claude (built the change)",e6eac12 --values off,think-repeat-graded.jsonl
