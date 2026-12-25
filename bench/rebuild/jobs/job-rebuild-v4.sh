@@ -19,7 +19,7 @@ command -v stage > /dev/null || stage() { :; }
 [ "$(id -u)" = 0 ] && [ "${ALLOW_ROOT:-0}" != 1 ] && { log "rebuild-v4: refusing to run as root"; exit 1; }
 export PYTHONPATH=$REPO/src MAID_KB=$O/no-kb.sqlite
 $PY -m maid explain --help > /dev/null 2>&1 || { log "rebuild-v4: $REPO has no maid explain"; exit 1; }
-if command -v serve > /dev/null; then serve "$M9" || exit 1; fi
+if [ "$(type -t serve)" = function ]; then serve "$M9" || exit 1; fi
 for p in ${PROGS:-dates huffman lru csvstat stackvm utf8 bigfact glob ledger maze roman bracket jo xxhsum cmark xq astyle}; do
   [ -s "$V3/maid/$p/maid.db" ] || { log "rebuild-v4: no finished v3 run of $p"; continue; }
   for arm in computed explained; do

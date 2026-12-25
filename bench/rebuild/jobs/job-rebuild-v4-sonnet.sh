@@ -18,7 +18,7 @@ R=$O/rebuilt-sonnet
 command -v log > /dev/null || log() { echo "$(date -u +%FT%TZ) $*" | tee -a "$O/job.log"; }
 command -v stage > /dev/null || stage() { :; }
 B=$REPO/bench/rebuild
-[ "$(id -u)" = 0 ] && [ "${ALLOW_ROOT:-0}" != 1 ] && { log "rebuild-v4-sonnet: refusing to run as root"; exit 1; }
+[ "$(id -u)" = 0 ] && { log "rebuild-v4-sonnet: refusing to run as root"; exit 1; }
 n=$(ls "$CASES"/*.jsonl 2>/dev/null | wc -l)
 [ "$n" -ge "${NCASES:-17}" ] || { log "rebuild-v4-sonnet: only $n case files in $CASES"; exit 1; }
 export PYTHONPATH=$REPO/src
