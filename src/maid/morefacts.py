@@ -17,7 +17,9 @@ A note that needs something this module cannot see (that a value is a file mode)
 
 from __future__ import annotations
 
+import bisect
 import re
+import struct
 from dataclasses import dataclass, field
 
 import iced_x86 as ix
@@ -528,6 +530,24 @@ class _Glob:
     indexed: bool = False  # used as the base of an array access
 
 
+_FIELD = 0x40  # what lies this close after a taken address may be a field of the structure that starts there
+
+
+def _stored_in_data(b, among: set[int]) -> set[int]:
+    """Which of these addresses the image itself holds as a pointer (a relative relocation, or an aligned
+    word of a data section): a static `int *alias = &flag;` takes the address as surely as a lea does."""
+    from .binary import _META_SECTIONS
+    out = among & b.reloc_targets
+    if not among or struct.pack("=I", 1) != struct.pack("<I", 1):  # pragma: no cover - big-endian hosts
+        return out
+    for s in b.sections:
+        if s.exec or s.nobits or s.name.startswith(_META_SECTIONS):
+            continue
+        buf = b.read(s.addr, s.size)
+        out |= among.intersection(memoryview(buf[:len(buf) - len(buf) % 8]).cast("Q"))
+    return out
+
+
 def _stores(b, ins) -> bool:
     """Whether the instruction writes its memory operand. Asked of the decoder, not read off the operand
     order: `call [0x4000]`, `jmp [0x4000]` and `div dword ptr [0x4000]` name the address first and only read it."""
@@ -588,20 +608,27 @@ def _globals(b, name) -> dict[int, str]:
                 if mn == "mov" and not first and w == 8 and st.deref is None:
                     reg = fam(ops[0])
                     for nxt in insns[k + 1:k + 9]:
-                        if re.search(rf"\[{reg}(?:[+\-*\]])", nxt.text.replace(" ", "")) and nxt.mnemonic != "lea":
+                        # as the base of an access: [rax], [rax+8], [rax+rcx*4]; not as an index, [rax*8+0x4000]
+                        if re.search(rf"\[{reg}(?:[+\-\]])", nxt.text.replace(" ", "")) and nxt.mnemonic != "lea":
                             st.deref = nxt.addr
                             break
                         if nxt.flow not in ("other", "cjump") or _dest(nxt.text) == reg:
                             break
+    for a in _stored_in_data(b, set(g)):  # `int *alias = &flag;`: the image holds the address
+        g[a].taken = True
+    known = sorted(a for a, st in g.items() if st.taken)  # addresses that go somewhere as pointers
     out = {}
     for a, st in g.items():
         if st.indexed or len(st.widths) != 1 or not (st.reads or st.writes):
             continue
         w = next(iter(st.widths))
-        # An address that is also taken (lea) may be the start of an array or be written through the pointer:
-        # then its width and "only these values are stored" are not known from the direct accesses.
+        # An address that is also taken (lea, or kept in data) may be the start of an array or be written
+        # through the pointer: its width and the values stored are then not known from the direct accesses.
+        # The same holds for what lies just after a taken address: a field of a structure passed by pointer.
+        k = bisect.bisect_right(known, a)
+        reachable = st.taken or (k > 0 and a - known[k - 1] <= _FIELD)
         only = (sorted(st.consts) if st.writes and st.consts and not st.other_store and not st.in_place
-                and not st.taken and len(st.consts) <= 4 else None)
+                and not reachable and len(st.consts) <= 4 else None)
         parts = []
         if st.deref is not None:
             parts.append(f"holds a pointer, used as an address at {st.deref:#x}")
@@ -611,7 +638,7 @@ def _globals(b, name) -> dict[int, str]:
             parts.append(f"changed in place at {st.in_place[0]:#x}")
         if only:
             top = 1 << (8 * w) if w <= 8 else 0  # 0xffffffff in a 4-byte variable is also -1: show both
-            parts.append("only " + ", ".join(f"{c:#x} ({c - top})" if top and c >= top >> 1 else str(c) for c in only) + " stored")
+            parts.append("its stores write only " + ", ".join(f"{c:#x} ({c - top})" if top and c >= top >> 1 else str(c) for c in only))
         elif not st.writes and not st.taken:
             if sec(a).name == ".data":
                 raw = b.read(a, w) if w <= 8 else b""
@@ -889,7 +916,8 @@ def notes(b, f, insns: list, name, linux: bool = True) -> dict[int, list[str]]:
                 n = arity(b, g, name)
                 if n is not None:
                     add(ins.addr, "reads no argument registers" if n == 0 else f"reads only {', '.join(_ARG_NAMES[:n])}")
-            if leaves and (g is not None and g.lo != f.lo or callee and _SUFFIX.search(callee)):
+            gone = g is not None and g.lo in p.noreturn or _exits(callee)  # nothing comes back from it
+            if leaves and not gone and (g is not None and g.lo != f.lo or callee and _SUFFIX.search(callee)):
                 add(ins.addr, f"a tail call: its result goes to {f.name}'s caller")
             continue
         # --- an address of a function used as a value

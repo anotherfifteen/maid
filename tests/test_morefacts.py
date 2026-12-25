@@ -188,6 +188,8 @@ def test_a_call_or_a_division_through_an_address_is_not_a_store(prog):
         note = p.globals.get(data[sym], "")
         assert "stored to at" not in note and "changed in place" not in note, (sym, note)
     assert "changed in place" in p.globals.get(data["counter"], "")  # counter++ does write
+    # flag = 1 directly, *alias = 2 through `int *alias = &flag;`: the address sits in data, so not "only 1 stored"
+    assert "only" not in p.globals.get(data["flag"], ""), p.globals.get(data["flag"])
     # line[0] = 1 and read(0, line, 64): the address is also passed on, so it is not "a 1-byte value, only 1 stored"
     assert "1-byte value" not in p.globals.get(data["line"], "") and "only" not in p.globals.get(data["line"], "")
 
