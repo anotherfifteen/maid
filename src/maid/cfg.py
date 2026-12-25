@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 import iced_x86 as ix
 
-from . import callees
+from . import callees, operands
 from .binary import Binary, Insn
 from .glosses import CANARY_RE
 
@@ -25,10 +25,10 @@ JCC = {
     "js": "<0", "jns": ">=0",
 }
 # Instructions whose zero and sign flags describe their own result, so "result of X == 0" is a true reading of
-# je/jne/js/jns after them. Not imul or mul (ZF and SF are undefined), bsf or bsr (ZF is about the source),
+# je/jne/js/jns after them. Not imul or mul (ZF and SF are undefined), lzcnt or tzcnt (SF is), bsf or bsr (ZF is about the source),
 # cmpxchg (ZF says whether it exchanged) or the rotates (they leave ZF and SF alone).
 RESULT_FLAGS = {"sub", "and", "or", "xor", "add", "inc", "dec", "neg", "shl", "sal", "shr", "sar", "adc", "sbb",
-                "popcnt", "lzcnt", "tzcnt", "andn", "blsi", "blsr", "blsmsk"}
+                "popcnt", "andn", "blsi", "blsr", "blsmsk"}
 # A scalar floating-point compare sets ZF, PF and CF as an unsigned compare would, and all three when either
 # operand is NaN: the jump taken after it, in terms of its two operands.
 FLOAT_CMP = {"ucomiss", "ucomisd", "comiss", "comisd", "vucomiss", "vucomisd", "vcomiss", "vcomisd",
@@ -39,6 +39,8 @@ FLOAT_JCC = {"ja": "{a} > {b}", "jnbe": "{a} > {b}", "jae": "{a} >= {b}", "jnb":
              "je": "{a} == {b} or either is NaN", "jz": "{a} == {b} or either is NaN",
              "jne": "{a} != {b} and neither is NaN", "jnz": "{a} != {b} and neither is NaN", "jp": "{a} or {b} is NaN", "jpe": "{a} or {b} is NaN",
              "jnp": "neither {a} nor {b} is NaN", "jpo": "neither {a} nor {b} is NaN"}
+# jumps that go by rcx, not by the flags
+BY_COUNT = {"loop": "rcx != 0 once this instruction has taken 1 from it", "jrcxz": "rcx == 0", "jecxz": "ecx == 0"}
 _STATUS = ix.RflagsBits.ZF | ix.RflagsBits.SF | ix.RflagsBits.CF | ix.RflagsBits.OF | ix.RflagsBits.PF
 NORETURN = {"exit", "_exit", "abort", "__stack_chk_fail", "_Exit", "ExitProcess", "__assert_fail", "err",
             "errx", "quick_exit", "longjmp", "__cxa_throw", "__fortify_fail", "pthread_exit", "ExitThread"}
@@ -83,6 +85,21 @@ def _strip_size(op: str) -> str:
     return op
 
 
+_BITS = (("byte ptr", 8), ("dword ptr", 32), ("qword ptr", 64), ("word ptr", 16))
+_REG_BITS = ((re.compile(r"r(?:\d+|[a-ds][ixp]|[sb]p)"), 64), (re.compile(r"e\w\w|r\d+d"), 32),
+             (re.compile(r"[a-d]x|[sd]i|[sb]p|r\d+w"), 16), (re.compile(r"[a-d][lh]|[sd]il|[sb]pl|r\d+b"), 8))
+
+
+def _negative(imm: str, first: str) -> str:
+    """An immediate as a signed compare with the operand `first` takes it: 0xfc against a byte is -0x4."""
+    bits = next((n for word, n in _BITS if first.startswith(word)), None) or \
+        next((n for r, n in _REG_BITS if r.fullmatch(first)), None)
+    if bits is None or not re.fullmatch(r"0x[0-9a-f]+|\d+", imm):
+        return imm
+    v = int(imm, 0)
+    return f"-{(1 << bits) - v:#x}" if v >> bits - 1 == 1 else imm
+
+
 def condition(setter: Insn | None, jcc: Insn) -> str:
     """The condition under which `jcc` is taken, in terms of the flag-setting instruction before it."""
     op = JCC.get(jcc.mnemonic)
@@ -90,6 +107,8 @@ def condition(setter: Insn | None, jcc: Insn) -> str:
         fops = [_strip_size(o) for o in _split_operands(setter.text)]
         if len(fops) == 2:
             return FLOAT_JCC[jcc.mnemonic].format(a=fops[0], b=fops[1]) + " (floating-point compare)"
+    if jcc.mnemonic in BY_COUNT:
+        return BY_COUNT[jcc.mnemonic]
     if op is None:
         return f"{jcc.mnemonic} taken"
     if setter is None:
@@ -102,6 +121,8 @@ def condition(setter: Insn | None, jcc: Insn) -> str:
         a, b = ops
         if op in ("<0", ">=0"):
             return f"({a} - {b}) {op[:-1]} 0"
+        if op in ("<", "<=", ">", ">="):  # signed: 0xfffffffc is -4 there
+            b = _negative(b, _split_operands(setter.text)[0])
         return f"{a} {op} {b}"
     if m == "test" and len(ops) == 2:
         a, b = ops
@@ -117,11 +138,8 @@ def condition(setter: Insn | None, jcc: Insn) -> str:
 
 def _flags(b: Binary, ins: Insn) -> tuple[int, int]:
     """(status flags the instruction changes in any way, status flags it reads), from the decoder."""
-    try:
-        i = ix.Decoder(b.bitness, b.read(ins.addr, ins.length), ip=ins.addr).decode()
-    except Exception:  # noqa: BLE001 - bytes that do not decode: say nothing about flags
-        return 0, 0
-    return i.rflags_modified & _STATUS, i.rflags_read & _STATUS
+    i = b.machine(ins.addr)
+    return (0, 0) if i is None else (i.rflags_modified & _STATUS, i.rflags_read & _STATUS)
 
 
 def setter_of(b: Binary, insns: list[Insn], k: int) -> Insn | None:
@@ -146,39 +164,23 @@ def setter_of(b: Binary, insns: list[Insn], k: int) -> Insn | None:
     return None
 
 
-_REG_RE = re.compile(r"\b(?:r\d+[dwb]?|[re]?[abcd]x|[abcd][lh]|[re]?[sd]il?|[re]?[sb]pl?)\b")
-_FULL = {"a": ix.Register.RAX, "b": ix.Register.RBX, "c": ix.Register.RCX, "d": ix.Register.RDX,
-         "si": ix.Register.RSI, "di": ix.Register.RDI, "bp": ix.Register.RBP, "sp": ix.Register.RSP,
-         **{f"r{n}": getattr(ix.Register, f"R{n}") for n in range(8, 16)}}
-_WRITES = (ix.OpAccess.WRITE, ix.OpAccess.COND_WRITE, ix.OpAccess.READ_WRITE, ix.OpAccess.READ_COND_WRITE)
-_INFO = ix.InstructionInfoFactory()
+def changed_since(b: Binary, insns: list[Insn], j: int, k: int) -> list[str]:
+    """What the compare at insns[j] names that is, or may be, something else by the jump at insns[k]: after
+    `cmp eax, 1; mov eax, ecx; jg` the condition is about the old eax, and after `cmp dword ptr [rdi], 5;
+    mov dword ptr [rdi], 0; je` about the old [rdi]. Empty when nothing it names is changed in between."""
+    regs, memory = operands.changed(b, insns, j, k)
+    d = b.machine(insns[j].addr)
+    if d is not None and d.fpu_stack_increment_info().increment:  # fcomip takes st away itself
+        regs = [operands.name(d.op_register(n)) for n in range(d.op_count)]
+    if memory:
+        regs += [_strip_size(o) for o in _split_operands(insns[j].text) if "[" in o]
+    return regs
 
 
-def _reg_family(reg: str) -> str:
-    m = re.fullmatch(r"r(\d+)[dwb]?", reg)
-    if m:
-        return "r" + m[1]
-    core = reg.lstrip("re")
-    return core[:1] if len(core) == 2 and core[1] in "lhx" else core.rstrip("l")
-
-
-def changed_since(b: Binary, insns: list[Insn], j: int, k: int) -> str | None:
-    """A register the compare at insns[j] names that an instruction between it and the jump at insns[k]
-    writes: after `cmp eax, 1; mov eax, ecx; jg` the condition is about the old eax. None when none is.
-    What an instruction writes is the decoder's word, so `cdq` counts for edx and `mul rsi` not for rsi."""
-    named = {_FULL[f]: r for r in _REG_RE.findall(insns[j].text) if (f := _reg_family(r)) in _FULL}
-    if not named:
-        return None
-    for ins in insns[j + 1:k]:
-        try:
-            d = ix.Decoder(b.bitness, b.read(ins.addr, ins.length), ip=ins.addr).decode()
-        except Exception:  # noqa: BLE001 - bytes that do not decode: nothing known about what they write
-            continue
-        for u in _INFO.info(d).used_registers():
-            full = ix.RegisterExt.full_register(u.register)
-            if u.access in _WRITES and full in named:
-                return named[full]
-    return None
+def as_it_was(names: list[str], addr: int) -> str:
+    if len(names) < 2:
+        return f" ({names[0]} as it was at {addr:#x})" if names else ""
+    return f" ({', '.join(names[:-1])} and {names[-1]} as they were at {addr:#x})"
 
 
 def _switches(b: Binary) -> dict[int, tuple[int, list[int]]]:
@@ -201,7 +203,7 @@ def build(b: Binary, lo: int, hi: int, names=None, max_blocks: int | None = MAX_
     leaders = {insns[0].addr}
     tables = _switches(b)
     for i, ins in enumerate(insns):
-        if ins.flow in ("jump", "cjump") and ins.target is not None and ins.target in at:
+        if ins.flow in ("jump", "cjump") and goes_to(b, ins) in at:
             leaders.add(ins.target)
         if ins.flow == "ijump" and ins.addr in tables:
             leaders.update(t for t in tables[ins.addr][1] if t in at)
@@ -215,7 +217,7 @@ def build(b: Binary, lo: int, hi: int, names=None, max_blocks: int | None = MAX_
                 break
             blocks.append(Block(ins.addr, []))
         blocks[-1].insns.append(ins)
-    jumped_to = {i.target for i in insns if i.flow in ("jump", "cjump")}
+    jumped_to = {goes_to(b, i) for i in insns if i.flow in ("jump", "cjump")}
     jumped_to |= {t for i in insns if i.flow == "ijump" and i.addr in tables for t in tables[i.addr][1]}
     for bl in blocks:
         bl.pad = all(i.pad for i in bl.insns) and bl.start not in jumped_to and bl.start != insns[0].addr
@@ -225,7 +227,7 @@ def build(b: Binary, lo: int, hi: int, names=None, max_blocks: int | None = MAX_
             continue
         last = bl.insns[-1]
         nxt = blocks[n + 1].start if n + 1 < len(blocks) else None
-        if last.flow in ("jump", "cjump") and last.target in starts:
+        if last.flow in ("jump", "cjump") and goes_to(b, last) in starts:
             bl.succs.append(last.target)
         if last.flow == "ijump" and last.addr in tables:
             bl.succs += [t for t in dict.fromkeys(tables[last.addr][1]) if t in starts]
@@ -233,19 +235,21 @@ def build(b: Binary, lo: int, hi: int, names=None, max_blocks: int | None = MAX_
             if last.flow != "jump":
                 bl.succs.append(nxt)
     index = {bl.start: bl for bl in blocks}
+    real: dict[int, int | None] = {}  # falling into alignment filler goes on at the next real block (loop heads are aligned)
+    after = None
+    for bl in reversed(blocks):
+        after = real[bl.start] = after if bl.pad else bl.start
     for bl in blocks:
-        bl.succs = list(dict.fromkeys(r for r in (_skip_pad(x, blocks, index) for x in bl.succs) if r))
+        bl.succs = list(dict.fromkeys(r for r in (real[x] for x in bl.succs) if r))
         for x in bl.succs:
             index[x].preds.append(bl.start)
     return blocks
 
 
-def _skip_pad(start: int, blocks: list[Block], index: dict[int, Block]) -> int | None:
-    """Falling into alignment filler continues at the next real block (loop heads are aligned)."""
-    k = next(i for i, b in enumerate(blocks) if b.start == start)
-    while k < len(blocks) and blocks[k].pad:
-        k += 1
-    return blocks[k].start if k < len(blocks) else None
+def goes_to(b: Binary, ins: Insn) -> int | None:
+    """Where a direct jump goes; None for a far jump, and in an object file for one the linker fills in (the
+    field then points at the next instruction)."""
+    return ins.target if b.reloc_in(ins) is None else None
 
 
 def _chk_fail_block(blocks: list[Block], start: int, names) -> Block | None:
@@ -273,6 +277,11 @@ def _noreturn_call(ins: Insn, names, b: Binary) -> bool:
     else:
         n = names(ins.target) or ""
     return n.split("@")[0].lstrip("_") in {x.lstrip("_") for x in NORETURN}
+
+
+def _elsewhere(b: Binary, ins: Insn) -> str:
+    t = goes_to(b, ins)
+    return f"{t:#x}" if t is not None else b.reloc_in(ins) or ins.text.split(None, 1)[-1]
 
 
 def render(b: Binary, lo: int, hi: int, label: str, names, strings, render_ins,
@@ -308,16 +317,20 @@ def render(b: Binary, lo: int, hi: int, label: str, names, strings, render_ins,
                 out.append(line)
                 pending = []
             elif ins.flow == "cjump":
-                t = ins.target
-                taken = f"{num[t]} at {t:#x}" if t in num else f"{t:#x} (outside the function)"
+                t = goes_to(b, ins)
+                taken = f"{num[t]} at {t:#x}" if t in num else _elsewhere(b, ins) + " (outside the function)"
                 fall = [x for x in bl.succs if x != t]
                 other = f"{num[fall[0]]} at {fall[0]:#x}" if fall else "fall through"
                 setter = setter_of(b, bl.insns, k)
                 cond = condition(setter, ins)
-                if setter is not None and setter.mnemonic in ("cmp", "test"):
-                    old = changed_since(b, bl.insns, bl.insns.index(setter), k)
-                    if old:  # the operands as they were: the register holds something else by the jump
-                        cond += f" ({old} as it was at {setter.addr:#x})"
+                if ins.mnemonic == "loop" and b.bitness == 32:
+                    cond = cond.replace("rcx", "ecx")
+                rel = b.reloc_in(setter) if setter is not None else None
+                if rel:  # an object file: the address the linker fills in is this symbol's
+                    cond += f" <{rel}@reloc>"
+                if setter is not None and (setter.mnemonic in ("cmp", "test") or setter.mnemonic in FLOAT_CMP):
+                    # the operands as they were: a register or memory holds something else by the jump
+                    cond += as_it_was(changed_since(b, bl.insns, bl.insns.index(setter), k), setter.addr)
                 fail = _chk_fail_block(blocks, t, names)
                 if fail is not None or (fall and _chk_fail_block(blocks, fall[0], names) is not None):
                     # whatever the compiler compares (clang: cmp rcx, [rsp+X]), a branch to
@@ -326,8 +339,9 @@ def render(b: Binary, lo: int, hi: int, label: str, names, strings, render_ins,
                         "stack canary unchanged (stack-protector check)"
                 out.append(f"{ins.addr:#x}: if ({cond}) goto {taken} else {other}")
             elif ins.flow == "jump":
-                t = ins.target
-                tgt = f"{num[t]} at {t:#x}" if t in num else (names(t) or f"{t:#x}") + " (tail jump)"
+                t = goes_to(b, ins)
+                tgt = f"{num[t]} at {t:#x}" if t in num else \
+                    ((names(t) if t is not None else None) or _elsewhere(b, ins)) + " (tail jump)"
                 out.append(f"{ins.addr:#x}: goto {tgt}")
             elif ins.flow == "ijump" and ins.addr in b.jump_table_details() and \
                     b.jump_table_details()[ins.addr].kind == "calls":

@@ -101,7 +101,7 @@ def main_of(b) -> int | None:
     function named main; None when neither is found (a Windows or Go binary, a static start-up)."""
     from . import interface
     for _name, _site, insns, k in interface._import_sites(b, ("__libc_start_main",)):
-        a = interface._addr(interface._args(insns, k, False).get(1))
+        a = interface._addr(interface._args(b, insns, k).get(1))
         if a is not None:
             return a
     for addr, (n, _size) in getattr(b, "symbols", {}).items():

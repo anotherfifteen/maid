@@ -119,6 +119,18 @@ def _atoms(x: X, out: set) -> None:
             _atoms(k, out)
 
 
+def _sources(*xs: X) -> set:
+    """What the expressions take from outside the function's inputs: loads from memory, results of calls."""
+    out: set = set()
+    todo = list(xs)
+    while todo:
+        x = todo.pop()
+        if x.op == "ld" or x.op == "s" and x.a[0].startswith("ret@"):
+            out.add(x)
+        todo += sx._kids(x)
+    return out
+
+
 class CondShapes:
     """The conditional shape of claimcheck.Checker."""
 
@@ -371,7 +383,7 @@ class CondShapes:
         return sc[0] if len(sc) == 1 else None
 
     # ------------------------------------------------------------------ the two together
-    def _table(self, f, pred: X, cons, only_if: bool = False) -> tuple[int, int, int, bool, list[int]]:
+    def _table(self, f, pred: X, cons, kind: str, only_if: bool = False) -> tuple[int, int, int, bool, list[int]]:
         """Samples with (condition, consequence) both, condition only, consequence only; whether every path
         the condition allows could be read; the addresses where the consequence happened without it."""
         both = only = other = 0
@@ -385,9 +397,13 @@ class CondShapes:
                 _atoms(p.ret, inner)
             splits = [[]] + [[_rel(op, y, k, bool(sg))] for y, k, sg in sorted(inner, key=str)[:3] for op in ("gt", "le")]
             sides = [sx.envs(16, [*p.cond, *q, x]) for q in splits for x in (pred, sx.lnot(pred))] + [sx.envs(48, p.cond)]
+            # a returned value read from memory or from a call, when neither the claim's condition nor the
+            # path's says what it is: its samples are guesses, and do not prove that the claim holds
+            free = kind == "ret" and p.ret is not None and _sources(p.ret) - _sources(pred, *p.cond)
             for e in itertools.chain(*sides):
                 got += 1
                 c, q = bool(sx.ev(pred, e)), cons(p, e)
+                q = None if free and c and q else q
                 if q is None:
                     sure = sure and not c and not only_if  # "only if" is about the other side too
                 elif c and q:
@@ -404,7 +420,7 @@ class CondShapes:
     def _decide(self, f, preds: list[X], cons, kind: str, only_if: bool = False) -> tuple[str | None, list[int]]:
         res, addrs = set(), []
         for pr in dict.fromkeys(preds):
-            both, only, other, sure, at = self._table(f, pr, cons, only_if)
+            both, only, other, sure, at = self._table(f, pr, cons, kind, only_if)
             if not both + only:
                 return None, []  # never true: a reading of the condition this function does not have
             if both and not only and sure and not (only_if and other):

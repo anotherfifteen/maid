@@ -82,7 +82,8 @@ def test_switch_tables_resolve_to_their_cases(tmp_path, cc, flags):
 
 class _Raw:
     """Enough of a Binary for cfg.setter_of: 64-bit code bytes at 0x1000."""
-    bitness = 64
+    bitness, reloc_ptrs = 64, {}
+    machine = Binary.machine
 
     def __init__(self, code):
         self.code = code
@@ -145,25 +146,49 @@ def test_the_setter_is_the_instruction_that_last_wrote_the_flags_the_jump_reads(
     assert condition(setter_of(b, insns, 1), insns[1]) == "je after imul eax, edx"
 
 
-def test_a_compared_register_changed_before_the_jump_is_said_so():
+def test_what_a_compare_named_and_the_jump_finds_changed_is_said_so():
+    from asmcode import Asm
     from maid.cfg import changed_since
 
-    b, insns = _block((bytes.fromhex("83f801"), "cmp eax, 1", "cmp", "other"),
-                      (bytes.fromhex("89c8"), "mov eax, ecx", "mov", "other"), _jcc(0x7f, "jg"))
-    assert changed_since(b, insns, 0, 2) == "eax"
-    b, insns = _block((bytes.fromhex("83f801"), "cmp eax, 1", "cmp", "other"),
-                      (bytes.fromhex("89ca"), "mov edx, ecx", "mov", "other"), _jcc(0x7f, "jg"))
-    assert changed_since(b, insns, 0, 2) is None
-    b, insns = _block((bytes.fromhex("41807c240120"), "cmp byte ptr [r12+1], 0x20", "cmp", "other"),
-                      (bytes.fromhex("4d8d642401"), "lea r12, [r12+1]", "lea", "other"), _jcc(0x74, "je"))
-    assert changed_since(b, insns, 0, 2) == "r12"
-    # what is written is the decoder's word: cdq writes edx without naming it, mul reads its operand
-    b, insns = _block((bytes.fromhex("83fa05"), "cmp edx, 5", "cmp", "other"),
-                      (bytes.fromhex("99"), "cdq", "cdq", "other"), _jcc(0x7f, "jg"))
-    assert changed_since(b, insns, 0, 2) == "edx"
-    b, insns = _block((bytes.fromhex("83fe05"), "cmp esi, 5", "cmp", "other"),
-                      (bytes.fromhex("8d4701"), "lea eax, [rdi+1]", "lea", "other"), _jcc(0x7f, "jg"))
-    assert changed_since(b, insns, 0, 2) is None
+    def between(cmp, *then):
+        c = Asm("; ".join([cmp, *then, "jg .+2"]))
+        return changed_since(c, c.insns, 0, len(then) + 1)
+    assert between("cmp eax, 1", "mov eax, ecx") == ["eax"]
+    assert between("cmp eax, 1", "mov edx, ecx") == []
+    assert between("cmp byte ptr [r12+1], 0x20", "lea r12, [r12+1]") == ["r12"]
+    # what is written is the decoder's word: cdq writes edx without naming it, lea reads its operand
+    assert between("cmp edx, 5", "cdq") == ["edx"]
+    assert between("cmp esi, 5", "lea eax, [rdi+1]") == []
+    # every one of them, not only the first
+    assert between("cmp eax, ebx", "mov ebx, 1", "mov eax, 2") == ["eax", "ebx"]
+    # a store over what was compared: `if (flag == 5) { flag = 1; ...` compiled to cmp, mov, jne
+    assert between("cmp dword ptr [rdi+4], 5", "mov dword ptr [rdi+4], 0") == ["[rdi+4]"]
+    assert between("cmp dword ptr [rdi+4], 5", "mov dword ptr [rdi+8], 0") == []
+    assert between("cmp dword ptr [rdi+4], 5", "mov dword ptr [rsi+8], 0") == ["[rdi+4]"]  # it may be the same place
+    # floating point: a vector register, and the x87 stack, which fcomip itself moves
+    assert between("comisd xmm1, xmm0", "movapd xmm1, xmm2") == ["xmm1"]
+    assert between("fcomip st, st(1)") == ["st", "st(1)"]
+    assert between("fcomi st, st(1)", "fstp st(0)") == ["st", "st(1)"]
+
+
+def test_a_signed_compare_shows_a_negative_number():
+    from asmcode import Asm
+
+    def shown(cmp, jump):
+        c = Asm(f"{cmp}; {jump} .+2")
+        return condition(c.insns[0], c.insns[1])
+    assert shown("cmp edi, -4", "jge") == "edi >= -0x4"
+    assert shown("cmp qword ptr [rdi+8], -1", "jl") == "[rdi+8] < -0x1"
+    assert shown("cmp al, 0x80", "jg") == "al > -0x80" and shown("cmp r9w, -2", "jle") == "r9w <= -0x2"
+    assert shown("cmp edi, -4", "jae") == "edi >=u 0xfffffffc" and shown("cmp edi, 4", "jge") == "edi >= 4"
+
+
+def test_a_jump_that_goes_by_rcx_is_not_given_a_compare():
+    from asmcode import Asm
+
+    c = Asm("cmp eax, 1; 1: loop 1b; jrcxz 1b")
+    assert condition(None, c.insns[1]) == "rcx != 0 once this instruction has taken 1 from it"
+    assert condition(None, c.insns[2]) == "rcx == 0"
 
 
 def test_no_view_of_the_sample_names_a_stale_setter(elf_pair, tmp_path):

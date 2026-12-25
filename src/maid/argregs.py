@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
+from collections import deque
 from dataclasses import dataclass, field
 
 import iced_x86 as ix
@@ -46,6 +47,7 @@ _KERNEL = {"syscall", "sysenter", "int"}  # reads the registers the system call 
 OPENS = {"open": 1, "open64": 1, "openat": 2, "openat64": 2}  # position of the flags: a mode follows if they create a file
 MAX_BYTES = 0x4000  # of one function: a longer one is not followed
 MAX_FUNCS = 20_000  # functions solved for one question
+MAX_WORK = 3_000_000  # blocks looked at for one question, counting each time: past it nothing is known
 
 
 MAY, SEEN, KEPT = range(3)  # may be read; is seen to be read; may still hold what it held on entry at a return
@@ -68,6 +70,7 @@ class _Func:
     writes: int = 0  # argument registers its own code may change
     calls: set[int] = field(default_factory=set)  # functions of the program it calls or jumps to
     variadic: bool = False
+    work: int = 0  # blocks looked at so far
 
 
 @dataclass
@@ -131,16 +134,16 @@ def _bare(name: str) -> str:
     return name.split("@")[0]
 
 
-def _arity(name: str, insns: list | None = None, k: int = 0) -> tuple[int, int] | None:
+def _arity(name: str, b=None, insns: list | None = None, k: int = 0) -> tuple[int, int] | None:
     """(fewest, most) arguments a call to an import reads, or None for any number. open and openat read a mode
-    when the flags create a file; insns and k, when given, are the code before the call, which may set them."""
+    when the flags create a file; insns and k, when given, are b's code before the call, which may set them."""
     at = OPENS.get(_bare(name))
     if at is None:
         n = import_arity(name)
         return None if n is None else (n, n)
     if insns is not None:
         code = [*insns[:k], dataclasses.replace(insns[k], flow="call")]
-        m = re.search(rf"{at + 1}(?:st|nd|rd|th) \w+ = (0x[0-9a-f]+|\d+)(?=,|\}})", glosses.call_args(code, k) or "")
+        m = re.search(rf"{at + 1}(?:st|nd|rd|th) \w+ = (0x[0-9a-f]+|\d+)(?=,|\}})", glosses.call_args(b, code, k) or "")
         if m:
             v = int(m[1], 0)
             n = at + (2 if v & 0x40 or v & 0x410000 == 0x410000 else 1)  # O_CREAT, O_TMPFILE
@@ -167,8 +170,8 @@ def _effect(b, ins, regs: tuple) -> tuple[_Step, int]:
     every = _bits(6, regs)
     if ins.pad:
         return _Step([0, 0, 0], [0, 0, 0]), 0
-    d = ix.Decoder(b.bitness, b.read(ins.addr, ins.length), ip=ins.addr).decode()
-    if d.is_invalid:
+    d = b.machine(ins.addr)
+    if d is None:
         return _Step([0, 0, 0], [every, 0, every]), every
     reads = whole = part = 0
     for u in _INFO.info(d).used_registers():
@@ -182,14 +185,91 @@ def _effect(b, ins, regs: tuple) -> tuple[_Step, int]:
             whole |= bit
         if u.access in _ANY_WRITE:
             part |= bit
-    if ins.mnemonic == "cpuid" or _sets(d):  # cpuid's ecx is a sub-leaf, often left unset
+    if _sets(d):
         reads = 0
     if ins.mnemonic in _KERNEL:
-        return _Step([whole, part, whole], [every, 0, 0]), part
+        # the fourth argument of a system call goes in r10: syscall itself writes rcx
+        rcx = 1 << regs.index(_R.RCX) if ins.mnemonic == "syscall" else 0
+        return _Step([whole, part, whole], [every & ~rcx, 0, 0]), part
     # `sete dl` leaves the rest of rdx the caller's, so it ends the register's life for one answer only: what is
     # read after it is not seen to be the argument. A push may save a register, align the stack or pass a
-    # seventh argument, and `xchg rsi, rbx` around cpuid saves rbx: neither is seen to read an argument.
-    return _Step([whole, part, whole], [reads, 0 if ins.mnemonic in ("push", "xchg") else reads, 0]), part
+    # seventh argument, and `xchg rsi, rbx` around cpuid saves rbx: neither is seen to read an argument. Nor is
+    # cpuid itself, whose ecx is a sub-leaf, often left unset.
+    return _Step([whole, part, whole], [reads, 0 if ins.mnemonic in ("push", "xchg", "cpuid") else reads, 0]), part
+
+
+def _odd_returns(b, blocks: list) -> set[int]:
+    """The `ret`s that do not surely go back to the caller: `push rax; ret` and `mov [rsp], rax; ret` (gcc's
+    and clang's guard against Spectre) jump to rax. For each block the distance of rsp, and of registers copied
+    from it, to where it was on entry; a register the ways in differ on is not known."""
+    code = {bl.start: bl for bl in blocks}
+    into: dict[int, dict] = {blocks[0].start: {_R.RSP: 0}}
+    work = [blocks[0].start]
+    ends: dict[int, bool] = {}
+    while work:
+        bl = code[work.pop()]
+        at = dict(into[bl.start])
+        for ins in bl.insns:
+            d = b.machine(ins.addr)
+            if d is None:
+                at = {}
+                continue
+            if ins.flow == "ret":
+                ends[ins.addr] = at.get(_R.RSP) != 0
+                break
+            if ins.flow in ("call", "icall"):  # leaves rsp and the saved registers as they were
+                continue
+            info = _INFO.info(d)
+            for m in info.used_memory():
+                off = at.get(ix.RegisterExt.full_register(m.base))
+                if m.access in _ANY_WRITE and off is not None and m.index == _R.NONE:
+                    off += _signed(m.displacement)
+                    if off < 8 and off + max(ix.MemorySizeInfo(m.memory_size).size, 1) > 0:
+                        return {i.addr for x in blocks for i in x.insns if i.flow == "ret"}
+            new = _moved(d, at)
+            for u in info.used_registers():
+                if u.access in _ANY_WRITE:
+                    at.pop(ix.RegisterExt.full_register(u.register), None)
+            at.update(new)
+        for t in bl.succs:
+            if t not in code:
+                continue
+            old = into.get(t)
+            both = at if old is None else {r: v for r, v in old.items() if at.get(r) == v}
+            if old is None or both != old:
+                into[t] = dict(both)
+                work.append(t)
+    # a `ret` no way seen here leads to is not known either
+    return {i.addr for bl in blocks for i in bl.insns if i.flow == "ret" and ends.get(i.addr, True)}
+
+
+def _signed(v: int) -> int:
+    return v - (1 << 64) if v >> 63 else v
+
+
+def _moved(d, at: dict) -> dict:
+    """The registers whose distance to the stack pointer on entry is known after the instruction, among those it writes."""
+    M, K = ix.Mnemonic, ix.OpKind
+    sp = at.get(_R.RSP)
+    if d.mnemonic == M.LEAVE:
+        return {_R.RSP: at[_R.RBP] + 8} if _R.RBP in at else {}
+    if d.mnemonic == M.ENTER:
+        return {_R.RSP: sp - 8 - d.immediate(0), _R.RBP: sp - 8} if sp is not None and not d.immediate(1) else {}
+    out = {}
+    if d.is_stack_instruction and sp is not None:  # push, pop
+        out[_R.RSP] = sp + d.stack_pointer_increment
+    if not d.op_count or d.op0_kind != K.REGISTER or ix.RegisterExt.size(d.op0_register) != 8:
+        return out
+    to = ix.RegisterExt.full_register(d.op0_register)
+    if d.mnemonic == M.MOV and d.op1_kind == K.REGISTER and d.op1_register in at:
+        out[to] = at[d.op1_register]
+    elif d.mnemonic == M.LEA and d.memory_index == _R.NONE and d.memory_base in at:
+        out[to] = at[d.memory_base] + _signed(d.memory_displacement)
+    elif d.mnemonic in (M.ADD, M.SUB) and to in at and d.op1_kind not in (K.REGISTER, K.MEMORY):
+        out[to] = at[to] + (1 if d.mnemonic == M.ADD else -1) * _signed(d.immediate(1))
+    elif d.mnemonic == M.POP and to == _R.RSP:
+        out.pop(_R.RSP, None)
+    return out
 
 
 def _join(steps: list[_Step], s: _Step) -> None:
@@ -214,25 +294,29 @@ def _read(b, f, regs: tuple) -> _Func | None:
     out = _Func()
     starts = {bl.start for bl in blocks}
     tables = b.jump_tables()
+    odd = _odd_returns(b, blocks)
     rax_set = False
     for bl in blocks:
         steps: list[_Step] = []
         last = bl.insns[-1]
-        if not bl.succs and last.flow not in ("ret", "jump", "ijump") and last.mnemonic not in ("ud2", "hlt", "int3") \
+        if last.flow not in ("ret", "jump", "ijump") and last.mnemonic not in ("ud2", "hlt", "int3") \
+                and (not bl.succs or last.flow == "cjump" and last.target != last.end and set(bl.succs) <= {last.target}) \
                 and not (last.flow in ("call", "icall") and cfg._noreturn_call(last, b.plt_names().get, b)):
             steps.append(_Step([0, 0, 0], [every, 0, every]))  # runs on into code that is not this function's
         for k in range(len(bl.insns) - 1, -1, -1):
             ins = bl.insns[k]
             if ins.flow in ("call", "icall", "jump", "cjump", "ijump", "ret", "invalid"):
                 s, wrote = _transfer(b, f, bl.insns, k, regs, starts, tables)
+                if ins.addr in odd:
+                    s, wrote = _Step([0, 0, 0], [every, 0, every]), every
                 if s is not None:
                     out.writes |= wrote
                     if s.callee is not None:
                         out.calls.add(s.callee)
                     _join(steps, s)
-                if ins.flow not in ("icall", "ijump"):
+                if ins.flow not in ("icall", "ijump", "cjump"):
                     continue
-                s, wrote = _effect(b, ins, regs)  # `call [rdi+8]` reads rdi itself
+                s, wrote = _effect(b, ins, regs)  # `call [rdi+8]` reads rdi itself, `loop` counts rcx down
             else:
                 s, wrote = _effect(b, ins, regs)
             out.writes |= wrote
@@ -257,18 +341,20 @@ def _transfer(b, f, insns: list, k: int, regs: tuple, starts: set[int], tables) 
         return _Step([every] * 3, [0, 0, every]), 0
     if ins.flow == "invalid":
         return _Step([0, 0, 0], [every, 0, every]), every
-    if ins.flow in ("jump", "cjump") and ins.target is not None and f.lo <= ins.target < f.hi:
+    here = b.reloc_in(ins) is None  # in an object file the linker fills in where it goes
+    if ins.flow in ("jump", "cjump") and ins.target is not None and f.lo <= ins.target < f.hi and here:
         return (None, 0) if ins.target in starts else (_Step([0, 0, 0], [every, 0, every]), every)
-    if ins.flow == "ijump" and ins.addr in tables:
-        return None, 0
+    if ins.flow == "ijump" and ins.addr in tables:  # a table of functions leads out of this one
+        inside = starts.issuperset(tables[ins.addr][1])
+        return (None, 0) if inside else (_Step([0, 0, 0], [every, 0, every]), every)
     # what is live after it and not through it: nothing after a jump out, everything after a conditional one
     out = [every] * 3 if ins.flow in ("jump", "ijump") else [0, 0, 0]
-    name = None if b.reloc_in(ins) else _import(b, ins)
+    name = _import(b, ins) if here else None
     if name is not None:
-        n = _arity(name, insns, k)
+        n = _arity(name, b, insns, k)
         return _Step(out if ins.flow == "cjump" else [every] * 3,
                      [every, 0, 0] if n is None else [_bits(n[1], regs), _bits(n[0], regs), 0]), every
-    g = function_starting(b, ins.target) if ins.target is not None and not b.reloc_in(ins) else None
+    g = function_starting(b, ins.target) if ins.target is not None and here else None
     if g is not None and g.kind == "func":  # what it reads and changes is added when solved
         return _Step(out, [0, 0, 0], g.lo, ins.flow == "call"), 0
     # code not known here: a call changes every argument register by convention, a jump may go on to anything
@@ -281,9 +367,10 @@ def _live(fn: _Func, a: int, of: dict[int, int], lost: dict[int, int], every: in
     registers each of them may change, or for MAY and KEPT the ones it may leave alone, taken from every."""
     at = {start: 0 for start, _, _ in fn.blocks}
     code = {start: (steps, succs) for start, steps, succs in fn.blocks}
-    work = [start for start, _, _ in fn.blocks]
+    work = dict.fromkeys(at)  # an ordered set
     while work:
-        start = work.pop()
+        start = work.popitem()[0]
+        fn.work += 1
         steps, succs = code[start]
         live = 0
         for t in succs:
@@ -299,7 +386,7 @@ def _live(fn: _Func, a: int, of: dict[int, int], lost: dict[int, int], every: in
             live = live & ~kill | use
         if live != at[start]:
             at[start] = live
-            work += [p for p in fn.preds.get(start, ()) if p not in work]
+            work.update(dict.fromkeys(fn.preds.get(start, ())))
     return at[fn.blocks[0][0]]
 
 
@@ -326,6 +413,7 @@ def _solve(b, target: int) -> _Solved:
         work.append((lo, True))
         if funcs[lo] is not None:
             work += [(c, False) for c in sorted(funcs[lo].calls, reverse=True)]
+    spent = [0]
     callers: dict[int, list[int]] = {}
     for lo, fn in funcs.items():
         for c in fn.calls if fn is not None else ():
@@ -334,15 +422,25 @@ def _solve(b, target: int) -> _Solved:
     def settle(known: dict[int, int], start: dict[int, int], value) -> dict[int, int]:
         """The least values that agree with each other; known: those of functions solved before."""
         got = {**known, **start}
-        todo = list(reversed(after))
+        todo = deque(after)
+        waiting = set(after)
         while todo:
-            lo = todo.pop()
-            if funcs[lo] is None:
+            lo = todo.popleft()
+            waiting.discard(lo)
+            fn = funcs[lo]
+            if fn is None:
                 continue
-            v = value(funcs[lo], got)
+            before = fn.work
+            v = value(fn, got)
+            spent[0] += fn.work - before + 1
+            if spent[0] > MAX_WORK:
+                raise _TooMuch
             if v != got[lo]:
                 got[lo] = v
-                todo += [c for c in callers.get(lo, ()) if c not in todo]
+                for c in callers.get(lo, ()):
+                    if c not in waiting:
+                        waiting.add(c)
+                        todo.append(c)
         return got
 
     def written(fn: _Func, got: dict[int, int]) -> int:
@@ -350,6 +448,26 @@ def _solve(b, target: int) -> _Solved:
         for c in fn.calls:
             mask |= got[c]
         return mask
+    try:
+        answers = _answers(done, funcs, settle, written, every)
+    except _TooMuch:  # a file made to take long: nothing is said about these functions
+        funcs = dict.fromkeys(funcs)
+        answers = [dict.fromkeys(funcs, v) for v in (every, every, every, 0)]
+    clobbers, kept, may, sure = answers
+    for lo, fn in funcs.items():
+        done.clobbers[lo], done.kept[lo] = clobbers[lo], kept[lo]
+        done.seen[lo] = None if fn is None else sure[lo]
+    for lo, fn in funcs.items():  # last: another thread takes a function in here as solved
+        done.may[lo] = None if fn is None else may[lo]
+    return done
+
+
+class _TooMuch(Exception):
+    pass
+
+
+def _answers(done: _Solved, funcs: dict, settle, written, every: int) -> tuple[dict, dict, dict, dict]:
+    """(clobbers, kept, may, seen) of funcs, each solved from the ones before it."""
     clobbers = settle(done.clobbers, {lo: every if fn is None else 0 for lo, fn in funcs.items()}, written)
     # one not followed may read everything, so what is live after a call of it does not matter
     kept = settle(done.kept, {lo: every if fn is None else 0 for lo, fn in funcs.items()},
@@ -360,9 +478,4 @@ def _solve(b, target: int) -> _Solved:
                  lambda fn, got: _live(fn, MAY, got, kept, every))
     sure = settle(old[1], dict.fromkeys(funcs, 0),
                   lambda fn, got: 0 if fn.variadic else _live(fn, SEEN, got, clobbers))
-    for lo, fn in funcs.items():
-        done.clobbers[lo], done.kept[lo] = clobbers[lo], kept[lo]
-        done.seen[lo] = None if fn is None else sure[lo]
-    for lo, fn in funcs.items():  # last: another thread takes a function in here as solved
-        done.may[lo] = None if fn is None else may[lo]
-    return done
+    return clobbers, kept, may, sure

@@ -663,6 +663,20 @@ class Binary:
                 return self.reloc_names[a]
         return None
 
+    def machine(self, addr: int):
+        """The decoder's own instruction at addr (its registers, flags and operands), or None. In an object file
+        the fields that refer to the file's own sections are filled in, as decode() shows them."""
+        raw = self.read(addr, 15)
+        if self.reloc_ptrs:
+            raw = bytearray(raw)
+            for a in range(addr, addr + len(raw) - 3):
+                if a in self.reloc_ptrs:
+                    val, pcrel = self.reloc_ptrs[a]
+                    raw[a - addr:a - addr + 4] = (val - a * pcrel & 0xFFFFFFFF).to_bytes(4, "little")
+            raw = bytes(raw)
+        ins = next(iter(ix.Decoder(self.bitness, raw, ip=addr)), None)
+        return None if ins is None or ins.code == ix.Code.INVALID else ins
+
     def in_code(self, a: int) -> bool:
         return any(s.contains(a) for s in self.code_sections)
 
@@ -872,7 +886,7 @@ class Binary:
         reading of the code must stop at one: another path joins there with its own register values."""
         if getattr(self, "_landings", None) is None:
             hit = {i.target for insns in self.sweep().values() for i in insns
-                   if i.flow in ("jump", "cjump") and i.target is not None}
+                   if i.flow in ("jump", "cjump") and i.target is not None and self.reloc_in(i) is None}
             for t in self.jump_table_details().values():
                 hit.update(t.targets)
             with self._lock:

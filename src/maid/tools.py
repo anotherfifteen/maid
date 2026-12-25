@@ -552,7 +552,7 @@ class Tools:
                 takes = argregs.at_call(self.b, insns[k])
             except Exception:  # noqa: BLE001 - without it every register set is listed
                 takes = None
-            return glosses.call_args(insns, k, self.b.format == "PE32+", self.b.landings(), takes)
+            return glosses.call_args(self.b, insns, k, takes)
         for n, page in enumerate(pages):
             lines = [f"; {label} [{start:#x}, {end:#x}) page {n + 1}/{len(pages)}"]
             if loop_line:

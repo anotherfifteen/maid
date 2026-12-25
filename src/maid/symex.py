@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 import iced_x86 as ix
 
 from .cfg import NORETURN
+from .libsigs import ONLY_READS
 
 _MN = {getattr(ix.Mnemonic, n): n.lower() for n in dir(ix.Mnemonic) if not n.startswith("_")}
 _CC = {getattr(ix.ConditionCode, n): n.lower() for n in dir(ix.ConditionCode) if not n.startswith("_")}
@@ -871,10 +872,40 @@ class Path:
     ret: X | None = None
     unmodelled: list[str] = field(default_factory=list)
     stored: list[tuple[int, X, X]] = field(default_factory=list)  # (instruction, address, value) of each store
+    later: dict[X, X] = field(default_factory=dict)  # a value read after memory changed -> the place (placed())
+
+
+def placed(v: X, later: dict[X, X]) -> tuple[X, bool]:
+    """(v with each value read after a change written as the place it was read from, whether there was one). v as
+    it is when that would write two readings of one place alike."""
+    out, had = v, False
+    for _ in range(4):  # a place may itself be named by such a value: [[a]+8]
+        put = {k: later[k] for k in _walk(out) if k in later}
+        if not put:
+            return out, had
+        if len(set(put.values())) < len(put) or any(k in _walk(out) for k in put.values()):
+            break
+        out, had = subst(out, put), True
+    return v, False
+
+
+def stack_base(a: X) -> tuple[X, int, bool] | None:
+    """(base, offset, exact) when a is an address in this function's frame: base is the stack pointer on
+    entry, or that rounded down to an alignment; exact is False when something else is added (an index)."""
+    c, terms = _lin_parts(a)
+    for t, k in terms.items():
+        if k == 1 and t.syms() == {"rsp0"}:
+            return t, signed(c, a.w), len(terms) == 1
+    return None
 
 
 class _State:
-    __slots__ = ("regs", "mem", "flags", "cond", "visits", "calls", "derefs", "writes", "trace", "unk", "n", "stored")
+    """escaped: stack base -> the lowest offset whose address the function gave away (stored, or passed to a call).
+    read: address -> how many stores and calls had happened when it was last read. lost: how many of the calls
+    may have written memory. later: the name given to a value read after such a change -> the place it was read
+    from; one table for all paths of a run."""
+    __slots__ = ("regs", "mem", "flags", "cond", "visits", "calls", "derefs", "writes", "trace", "unk", "n", "stored",
+                 "escaped", "read", "lost", "down", "later")
 
     def copy(self) -> "_State":
         s = _State()
@@ -883,11 +914,28 @@ class _State:
         s.derefs, s.writes, s.trace, s.unk, s.n = list(self.derefs), list(self.writes), list(self.trace), \
             list(self.unk), self.n
         s.stored = list(self.stored)
+        s.escaped, s.read, s.lost, s.down = dict(self.escaped), dict(self.read), self.lost, self.down
+        s.later = self.later
         return s
+
+
+KERNEL = ("syscall", "sysenter", "int")
+
+
+def hidden_write(code) -> bool:
+    """Whether an instruction the executor does not model writes memory beyond what its first operand says: through
+    rdi (movs, stos, ins, maskmovdqu), at many addresses (vpscatter), an unknown size (xsave), or the kernel."""
+    if _MN.get(code.mnemonic) in KERNEL:
+        return True
+    if not any(m.access in _WRITES for m in _INFO.info(code).used_memory()):
+        return False
+    plain = code.op_count and code.op_kind(0) == ix.OpKind.MEMORY and not code.is_vsib
+    return not plain or not ix.MemorySizeInfo(code.memory_size).size
 
 
 class Executor:
     """Paths through code of one binary. `run(start)` follows every branch from start."""
+    dated = False  # a subclass that names every read by its instruction needs no check for a second one
 
     def __init__(self, binary, max_paths: int = 256, visits: int = 2, max_steps: int = 4000,
                  budget: int = 200_000):
@@ -895,6 +943,7 @@ class Executor:
         self.bits = binary.bitness
         self.max_paths, self.visits, self.max_steps, self.budget = max_paths, visits, max_steps, budget
         self.win = win64(binary)
+        self.saved = set(GPR64) - set(CALLER_SAVED_WIN if self.win else CALLER_SAVED)  # a call leaves these as they were
         self._dec: dict[int, object] = {}
         self._fresh = 0
         names = binary.plt_names() if hasattr(binary, "plt_names") else {}
@@ -920,15 +969,46 @@ class Executor:
         c = callees.at(self.b, at)
         return c.name if c else None
 
+    def linked(self, ins) -> str | None:
+        """In an object file, the outside symbol the linker puts into this instruction: its target is not in it."""
+        names = getattr(self.b, "reloc_names", None)
+        return next((names[a] for a in range(ins.ip, ins.next_ip) if a in names), None) if names else None
+
+    def starts(self, t: int) -> str | None:
+        """The name of the function or import stub that starts at t; None for a start that is only a guess."""
+        if t in self._plt:
+            return self._plt[t]
+        if not hasattr(self.b, "sweep"):
+            return None
+        from .inventory import function_starting
+        f = function_starting(self.b, t)
+        return f.name if f is not None and f.source not in ("after-padding", "data-pointer", "pointer") else None
+
+    def leaves(self, t: int) -> bool:
+        """Whether a jump to t, outside the function, hands over to another one. Not so for the part of a function
+        that a compiler moved away (foo.cold), nor for a jump back out of it: there the path goes on."""
+        name = self.starts(t)
+        return name is not None and ".cold" not in name
+
+    def never_returns(self, target: int | None, name: str | None) -> bool:
+        if (name or "").lstrip("_") in _NORET:
+            return True
+        if target is None or target in self._plt or not hasattr(self.b, "sweep"):
+            return False
+        from .morefacts import no_return
+        return target in no_return(self.b)
+
     def fetch(self, pc: int):
         ins = self._dec.get(pc)
         if ins is None:
             sec = self.b.section_for(pc)
             if sec is None or not sec.exec or sec.nobits:
                 return None
-            raw = self.b.read(pc, 15)
-            ins = next(iter(ix.Decoder(self.bits, raw, ip=pc)))
-            if ins.code == ix.Code.INVALID:
+            if hasattr(self.b, "machine"):
+                ins = self.b.machine(pc)
+            else:
+                ins = next(iter(ix.Decoder(self.bits, self.b.read(pc, 15), ip=pc)))
+            if ins is None or ins.code == ix.Code.INVALID:
                 return None
             self._dec[pc] = ins
         return ins
@@ -943,6 +1023,7 @@ class Executor:
         s.mem, s.flags, s.cond, s.visits, s.calls = [], None, [], {}, []
         s.derefs, s.writes, s.trace, s.unk, s.n = [], [], [], [], 0
         s.stored = []
+        s.escaped, s.read, s.lost, s.down, s.later = {}, {}, 0, False, {}
         return s
 
     def getr(self, s: _State, reg) -> X:
@@ -1007,13 +1088,80 @@ class Executor:
                 raw = self.b.read(a.a[0], nbytes)
                 if len(raw) == nbytes:
                     return C(int.from_bytes(raw, "little"), nbytes * 8)
+        if not self.dated:
+            # `[a]` names what is at a. Read again after a call or a store that may have changed it, it is
+            # another value: `old = s->n; grow(s); return s->n - old` does not return 0
+            n = s.read.get(a)
+            s.read[a] = (len(s.stored), s.lost)
+            if n is not None and (n[1] != s.lost and self._reachable(s, a) or
+                                  any(self._meets(s, a, nbytes, sa, sv.w // 8) for _, sa, sv in s.stored[n[0]:])):
+                return self._later(s, "read again", a, nbytes)
         return Ld(a, nbytes)
+
+    def _later(self, s: _State, why: str, a: X, nbytes: int) -> X:
+        """What is at a after it may have changed: a value of its own. s.later has the place, to say it in words."""
+        v = self.fresh(why, nbytes * 8)
+        s.later[v] = Ld(a, nbytes)
+        return v
+
+    def _reachable(self, s: _State, a: X) -> bool:
+        """Whether code outside the function, or a store through a pointer, may change what is at a: all of memory
+        but this function's own frame, and there what lies at or above an address it gave away (an object starts at
+        its address and grows up; how far is not known)."""
+        sb = stack_base(a)
+        if sb is None:
+            return True
+        low = s.escaped.get(sb[0])
+        return bool(s.escaped) and (low is None or not sb[2] or sb[1] >= low)
+
+    def _meets(self, s: _State, a: X, na: int, b: X, nb: int) -> bool:
+        """Whether na bytes at a and nb bytes at b may have one in common."""
+        off = apart(a, b)
+        if off is not None:
+            return -na < off < nb
+        sa, sb = stack_base(a), stack_base(b)
+        if sa is not None and sb is not None:
+            return True
+        if sb is not None:
+            return False  # a push, a local variable: not what a pointer from outside leads to
+        return sa is None or self._reachable(s, a)
+
+    def _forget(self, s: _State, at: int, a: X | None = None, nbytes: int = 0) -> None:
+        """Memory may have changed: at a (a store through a pointer) or, with none, wherever other code can write
+        (a call). What was stored there is unknown from here on. A saved register stays: no correct program
+        changes one, whatever address it is above."""
+        mem = []
+        for e in s.mem:
+            sa, sn, sv = e
+            if a is not None:
+                hit = apart(sa, a) is None and self._meets(s, sa, sn, a, nbytes)
+            else:
+                hit = self._reachable(s, sa) and not (stack_base(sa) and (
+                    sv.op == "s" and sv.a[0][:-1] in self.saved or any(n.startswith(("fs:", "gs:")) for n in sv.syms())))
+            mem.append((sa, sn, self._later(s, f"changed@{at:#x}", sa, sv.w // 8)) if hit and (
+                not sv.opaque or sv in s.later) else e)
+        s.mem = mem
+
+    def _give(self, s: _State, v: X) -> None:
+        """v is seen by other code from here on: when it is the address of a stack slot, that slot may change."""
+        sb = stack_base(v) if v.w >= 32 and not v.opaque else None
+        if sb is not None:
+            s.escaped[sb[0]] = min(sb[1], s.escaped.get(sb[0], sb[1]))
+
+    def _outside(self, s: _State, at: int, args: list[X]) -> None:
+        """Code that is not followed runs here, with these arguments, and may write memory."""
+        for v in args:
+            self._give(s, v)
+        s.lost += 1
+        self._forget(s, at)
 
     def store(self, s: _State, a: X, nbytes: int, v: X, at: int) -> None:
         if v.depth > MAX_DEPTH:
             v = self.fresh("deep store", v.w)
         s.derefs.append((at, a, nbytes, "w"))
-        s.mem = [(sa, sn, sv) for sa, sn, sv in s.mem if sa != a]
+        self._give(s, v)
+        self._forget(s, at, a, nbytes)
+        s.mem = [e for e in s.mem if e[0] != a or e[1] > nbytes]  # of a wider one the rest is still there
         s.mem.append((a, nbytes, trunc(v, nbytes * 8)))
         s.stored.append((at, a, v))
 
@@ -1167,8 +1315,8 @@ class Executor:
     # ---------------------------------------------------------------- the run
     def run(self, start: int, lo: int | None = None, hi: int | None = None, stop=None, state: _State | None = None,
             case: dict[int, int] | None = None) -> list[Path]:
-        """Every path from start (up to the caps). lo/hi: the function's range (a jump outside is a
-        tail call). stop(addr, steps) -> True ends a path there ("stop"). case: {dispatch jump:
+        """Every path from start (up to the caps). lo/hi: the function's range (a jump from it to another
+        function is a tail call; one to code the compiler moved away, foo.cold, is followed). stop(addr, steps) -> True ends a path there ("stop"). case: {dispatch jump:
         table index}: at that indirect jump follow only that entry."""
         if lo is None:
             lo, hi = start, start + 0x100000
@@ -1195,6 +1343,12 @@ class Executor:
                 res = self.step(s, ins, lo, hi, case)
                 if res is None:
                     pc = ins.next_ip
+                    if ins.flow_control in (ix.FlowControl.CALL, ix.FlowControl.INDIRECT_CALL) and \
+                            (pc == hi or not lo <= pc < hi and self.starts(pc)):
+                        # the function's code ends with a call: the compiler knew that it does not return
+                        s.calls[-1].noreturn = True
+                        out.append(self._end(s, "exit", ins.ip))
+                        break
                     continue
                 kind, nxt = res
                 if kind == "end":
@@ -1230,7 +1384,7 @@ class Executor:
         return out
 
     def _end(self, s: _State, kind: str, addr: int, ret: X | None = None) -> Path:
-        return Path(kind, addr, s.cond, s.regs, s.calls, s.derefs, s.writes, s.trace, ret, s.unk, s.stored)
+        return Path(kind, addr, s.cond, s.regs, s.calls, s.derefs, s.writes, s.trace, ret, s.unk, s.stored, s.later)
 
     def _args(self, s: _State) -> list[X]:
         if self.bits == 64:
@@ -1240,12 +1394,14 @@ class Executor:
         return [self.load(s, trunc(add(sp, C(4 * k, 64)), 32), 4, 0) for k in range(4)]
 
     def _call(self, s: _State, ins, target: int | None, at: int) -> X:
-        name = self.name(target) if target is not None else self.indirect(at)
+        link = self.linked(ins)
+        target = None if link else target
+        name = link or (self.name(target) if target is not None else self.indirect(at))
         args = self._args(s)
         if self.bits == 32:
             s.derefs = s.derefs[:-4]  # reading the arguments is not the function using memory
         ret = S(f"ret@{at:#x}")
-        noret = (name or "").lstrip("_") in _NORET
+        noret = self.never_returns(target, name)
         s.calls.append(Call(at, target, name, args, ret, tuple(s.cond), noret, s.n, dict(s.regs)))
         for r in (CALLER_SAVED_WIN if self.win else CALLER_SAVED):
             if r != "rax":
@@ -1254,6 +1410,8 @@ class Executor:
         if self.bits == 32:
             s.regs["rdx"] = S(f"?clobbered edx@{at:#x}")
         s.flags = None
+        if name not in ONLY_READS or target is not None and target not in self._plt:
+            self._outside(s, at, args)
         return ret
 
     def step(self, s: _State, ins, lo: int, hi: int, case):
@@ -1263,6 +1421,9 @@ class Executor:
         w = self.width(ins, 0) if ins.op_count else 0
         nxt = ins.next_ip
         if mn in ("nop", "endbr64", "endbr32", "pause", "lfence", "mfence", "sfence") or mn.startswith("prefetch"):
+            return None
+        if ins.flow_control == ix.FlowControl.NEXT and self.linked(ins):  # an address the linker fills in
+            self._havoc(s, ins, at, mn)
             return None
         if mn == "mov":
             self.put(s, ins, 0, self.get(s, ins, 1, w))
@@ -1377,7 +1538,7 @@ class Executor:
             k = ins.op_kind(0)
             if k in _BRANCH:
                 t = ins.near_branch_target
-                if not (lo <= t < hi):  # a tail call
+                if self.linked(ins) or not lo <= t < hi and self.leaves(t):  # a tail call
                     self._call(s, ins, t, at)
                     if s.calls[-1].noreturn:
                         return "end", self._end(s, "exit", at)
@@ -1385,16 +1546,33 @@ class Executor:
                 return "branch", [(t, None)]
             return self._ijump(s, ins, at, case)
         elif ins.flow_control == ix.FlowControl.CONDITIONAL_BRANCH:
-            c = self.cond(s, _CC[ins.condition_code])
+            if self.linked(ins):
+                return "end", self._end(s, "unknown", at)
+            if mn in ("loop", "loope", "loopne", "jcxz", "jecxz", "jrcxz"):  # these go by rcx, not by a compare
+                cw = 64 if mn == "jrcxz" else 32 if mn == "jecxz" else 16 if mn == "jcxz" else self.bits
+                if mn.startswith("loop"):
+                    s.regs["rcx"] = ext("zext", sub(trunc(s.regs["rcx"], cw), C(1, cw)), 64)
+                c = cmp("eq", trunc(s.regs["rcx"], cw), C(0, cw))
+                if mn.startswith("loop"):
+                    c = lnot(c)
+                    if mn != "loop":
+                        c = land(c, self.cond(s, "e" if mn == "loope" else "ne"))
+            else:
+                c = self.cond(s, _CC[ins.condition_code])
             t = ins.near_branch_target
             return "branch", [(nxt, lnot(c)), (t, c)]
         elif ins.flow_control in (ix.FlowControl.INDIRECT_CALL,):
             self._call(s, ins, None, at)
         elif mn in ("cpuid", "rdtsc", "rdtscp", "syscall", "int", "sysenter"):
+            args = [s.regs[r] for r in ("rbx", "rcx", "rdx")]
             for r in ("rax", "rbx", "rcx", "rdx"):
                 s.regs[r] = S(f"?{mn}.{r}@{at:#x}")
             s.unk.append(f"{at:#x}: {mn}")
             s.flags = None
+            if mn in KERNEL:  # read() and the like write where they are told to
+                self._outside(s, at, [s.regs[r] for r in ("rdi", "rsi", "r10", "r8", "r9")] + args)
+        elif mn in ("cld", "std"):
+            s.down = mn == "std"
         elif mn in ("hlt", "ud2", "int3"):
             return "end", self._end(s, "exit", at)
         else:
@@ -1437,11 +1615,17 @@ class Executor:
             a, v = trunc(s.regs["rdi"], self.bits), self.fresh(f"{mn}@{at:#x}", 8)
             if n:
                 s.derefs.append((at, a, size, "w"))
+                if s.down:  # after std it moves down from there
+                    a = trunc(add(s.regs["rdi"], C(size - n, 64)), self.bits)
+                self._forget(s, at, a, n)
                 s.mem.append((a, n, v))  # one byte's name for all of it: load() gives each read its own
                 s.stored.append((at, a, v))
         elif ins.op_count and ins.op_kind(0) == ix.OpKind.MEMORY:
             nb = ix.MemorySizeInfo(ins.memory_size).size or 8
             self.store(s, self.addr_of(s, ins), nb, self.fresh(f"{mn}@{at:#x}", nb * 8), at)
+        if hidden_write(ins) and not (ins.is_string_instruction and ins.op_kind(0) in _ES_DI):
+            self._outside(s, at, [])
+            s.mem = [(a, n, self.fresh(f"{mn}@{at:#x}", v.w)) for a, n, v in s.mem]
         for u in _INFO.info(ins).used_registers():
             fam = _REGNAME.get(ix.RegisterExt.full_register(u.register))
             if u.access in _WRITES and fam in s.regs:

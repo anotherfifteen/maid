@@ -469,14 +469,15 @@ class Checker(MoreShapes, LoopShapes, ArithShapes, FlowShapes, StoreShapes, Cond
 
     def _values_under(self, rets, fixed: dict) -> set[int] | None:
         """The 32-bit values the paths allowed by `fixed` return, over sampled inputs; None if no path is, or if
-        one returns a call's result that neither the condition nor its form pins down. A callee is not an
-        input: samples of what it returns are guesses, and "under that condition it returns 0 or 1 or 127"
-        refuted a true "returns -4 if rdi is zero" where the callee always returns -4."""
+        one returns a call's result, or what it finds in memory, that neither the condition nor its form pins
+        down. Neither is an input: samples of what a callee returns are guesses, and "under that condition it
+        returns 0 or 1 or 127" refuted a true "returns -4 if rdi is zero" where the callee always returns -4,
+        and a true "returns 1234 if rdi is zero" where a variable that holds 1234 is returned."""
         fx = {k: v for k, v in fixed.items() if k != "_said"}
         got: set[int] = set()
         for p, r in rets:
             seen = {sx.ev(r, e) & 0xffffffff for e in sx.envs(24, p.cond, fx)}
-            if len(seen) > 1 and _from_call(r, fx) and possible(r) is None:
+            if len(seen) > 1 and _outside(r, fx) and possible(r) is None:
                 return None
             got |= seen
         return got or None
@@ -584,7 +585,7 @@ class Checker(MoreShapes, LoopShapes, ArithShapes, FlowShapes, StoreShapes, Cond
                 continue
             name, fn, _ = op
             rets = [p.ret for p in paths]
-            if any(r is None or r.opaque for r in rets):
+            if any(r is None or r.opaque or _from_call(r, {}) for r in rets):  # a helper may do it: not seen here
                 continue
             held, undecided = False, False
             for a in ARGREGS:
@@ -1066,6 +1067,11 @@ class Checker(MoreShapes, LoopShapes, ArithShapes, FlowShapes, StoreShapes, Cond
 def _from_call(r: X, fixed: dict) -> bool:
     """r depends on what a call returned, and the claim's condition does not say what that was."""
     return any(n.startswith("ret@") and n not in fixed for n in r.syms())
+
+
+def _outside(r: X, fixed: dict) -> bool:
+    """r depends on something that is not an input of the function: what a call returned or memory held."""
+    return _from_call(r, fixed) or bool(_loads(r))
 
 
 def _loads(x: X) -> list[X]:

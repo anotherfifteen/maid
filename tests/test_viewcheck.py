@@ -1,64 +1,104 @@
 """Every computed line a writer is shown, on compiled fixtures, judged by bench/checks/viewcheck.py."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
 
 import pytest
+from asmcode import Asm
 from conftest import CC, HERE
 
 sys.path.insert(0, os.path.join(HERE, "..", "bench", "checks"))
 import viewcheck  # noqa: E402
 
+PROGRAMS = ("returns", "cond", "flow", "shapes", "morefacts", "dated")
 
-@pytest.mark.parametrize("opt", ["-O0", "-O2", "-Os"])
-@pytest.mark.parametrize("name", ["returns", "cond", "flow", "shapes", "morefacts"])
-def test_no_line_shown_to_a_writer_is_wrong(tmp_path, name, opt):
+
+def compiled(folder, name, opt):
     if shutil.which(CC) is None:
         pytest.skip(f"{CC} not available")
-    exe = str(tmp_path / name)
+    exe = str(folder / f"{name}{opt}")
     subprocess.run([CC, opt, "-g", "-w", "-o", exe, os.path.join(HERE, "fixtures", f"{name}.c"), "-lm"], check=True)
+    return exe
+
+
+@pytest.mark.parametrize("more", [False, True])
+@pytest.mark.parametrize("opt", ["-O0", "-O2", "-Os"])
+@pytest.mark.parametrize("name", PROGRAMS)
+def test_no_line_shown_to_a_writer_is_wrong(tmp_path, name, opt, more):
     said, wrong = 0, []
-    for f, rows in viewcheck.check(exe):
+    for f, rows in viewcheck.check(compiled(tmp_path, name, opt), more=more):
         said += len(rows)
         wrong += [(f.name, hex(addr), kind, text, why) for kind, addr, text, why, _ in rows
                   if why is not None and not kind.endswith("extra")]
     assert said > 10 and not wrong, wrong
 
 
-def test_the_checker_finds_each_kind_of_wrong_line():
-    """The script is only worth its verdict if it objects: each line here is false of the code beside it."""
-    from maid.binary import Insn
+OPPOSITE = {"==": "!=", "!=": "==", "<": ">=", ">=": "<", ">": "<=", "<=": ">",
+            "<u": ">=u", ">=u": "<u", ">u": "<=u", "<=u": ">u"}
+REL = r"(==|!=|<=u|<u|>=u|>u|<=|<|>=|>)"
 
-    class B:
-        bitness, format = 64, "ELF64"
-        code = bytes.fromhex("4801c6" "48d1fe" "7400" "488d3d00000000" "eb00" "0f44fe" "e800000000")
 
-        def read(self, a, n):
-            return self.code[a:a + n]
+def _more(m):
+    """The number one larger, whichever way it is written."""
+    return m[1] + hex(int(m[2], 0) + 1) + m[3]
 
-        def sweep(self):
-            return {}
 
-        def jump_table_details(self):
-            return {}
-    insns = [Insn(0, 3, "add rsi, rax", "add", "other"), Insn(3, 3, "sar rsi, 1", "sar", "other"),
-             Insn(6, 2, "je short 0x8", "je", "cjump", 8), Insn(8, 7, "lea rdi, [0xf]", "lea", "other"),
-             Insn(15, 2, "jmp short 0x11", "jmp", "jump", 17), Insn(17, 3, "cmove edi, esi", "cmove", "other"),
-             Insn(20, 5, "call 0x19", "call", "call", 25)]
-    c = viewcheck.Code(B())
-    (_, _, why, _), = viewcheck.conditions(c, insns, "0x6: if (result of add rsi, rax == 0) goto B1 at 0x8 else B2")
-    assert why == "the flags come from `sar rsi, 1`"
-    (_, _, why, _), = viewcheck.conditions(c, insns, "0x6: if (result of sar rsi, 1 == 0) goto B1 at 0x8 else B2")
-    assert why is None
+# what is planted: (the function of viewcheck.py that must object, the pattern, what takes its place)
+PLANTED = {
+    "the opposite condition": ("conditions", rf"(if \(.*? ){REL}( )", lambda m: m[1] + OPPOSITE[m[2]] + m[3]),
+    "the operands swapped": ("conditions", r"(if \()(\w+)( (?:<|<=|>|>=)u? )(0x\w+|\d+)(\))",
+                             lambda m: m[1] + m[4] + m[3] + m[2] + m[5]),
+    "signed for unsigned": ("conditions", r"(if \([^&)]* (?:<|<=|>|>=))u( 0x\w+| \d+)(\))", lambda m: m[1] + m[2] + m[3]),
+    "another constant": ("conditions", r"(if \(\w+ (?:<|<=|>|>=|==|!=)u? )(0x\w+|\d+)(\))", _more),
+    "another target": ("conditions", r"(goto (?:B\d+ at )?)(0x\w+)(.*)", _more),
+    "no word of a change since": ("conditions", r"( \([^()]* as (?:it was|they were) at )(0x\w+\))(\))", lambda m: m[3]),
+    "no word of an old source": ("arguments", r"( as it was at )(0x\w+)([,}])", lambda m: m[3]),
+    "another number passed": ("arguments", r"(= )(0x\w+|\d+)([,}])", _more),
+    "another register passed": ("arguments", r"(= )(r\w+|e\w+)([,}])", lambda m: m[1] + ("rbx" if m[2] != "rbx" else "rax") + m[3]),
+    "another place read": ("arguments", r"(= value at \[r\w+[+-])(0x\w+|\d+)(\][,}])", _more),
+    "computed elsewhere": ("arguments", r"(computed at )(0x\w+)([,}])", _more),
+    "a jump out left out": ("returns", r"(; eax .*: )(.*\| )?trunc32\(ret@0x\w+\)(?: \| )?(.*)", None),
+    "another number returned": ("returns", r"(; eax when it returns: )(0x\w+|\d+)()$", _more),
+    "another number given": ("received", r"(= )(0x\w+|\d+)(: a constant)", _more),
+}
 
-    def note(text):
-        (_, _, why, _), = viewcheck.arguments(c, insns, f"0x14: call 0x19  ; {{args: {text}}}")
-        return why
-    assert "does not copy its operand" in note("1st edi = esi")
-    assert note("1st rdi computed at 0x11") is None
-    assert "the last to write it" in note("1st rdi computed at 0x8")
-    assert "not set between" in note("2nd rsi = rax")
-    c.lands.add(20)
-    assert "a jump lands" in note("1st rdi computed at 0x11")
+
+@pytest.fixture(scope="module")
+def programs(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("viewcheck")
+    return [compiled(folder, name, opt) for name in PROGRAMS for opt in ("-O0", "-O2")]
+
+
+@pytest.mark.parametrize("planted", PLANTED)
+def test_the_checker_finds_a_planted_mistake(programs, monkeypatch, planted):
+    """The script is only worth its verdict if it objects: one kind of mistake is put into the text it reads."""
+    which, pattern, new = PLANTED[planted]
+    real, changed, found = getattr(viewcheck, which), [], []
+
+    def judge(c, code, text, *rest):
+        if getattr(code, "name", "").endswith("register_tm_clones"):  # returns by a compare that cannot fail
+            return
+        for ln in text.splitlines():
+            if new is None:  # the results of tail calls are taken out of a return line that has something else too
+                out = {f"{a:#x}" for a in viewcheck.Ways(c, code.lo, code.hi, *rest).out}
+                keep = [v for v in ln.split(": ", 1)[-1].split(" | ") if not set(re.findall(r"ret@(0x\w+)", v)) & out]
+                bad = ln.split(": ", 1)[0] + ": " + " | ".join(keep) if ln.startswith("; eax") and keep else ln
+            else:
+                bad = re.sub(pattern, new, ln, count=1)
+            for *_, why, _ in real(c, code, bad, *rest):
+                if bad != ln:
+                    changed.append((ln, bad))
+                    if why is not None:
+                        found.append((ln, bad))
+                        break
+            yield from ()
+    monkeypatch.setattr(viewcheck, which, judge)
+    for exe in programs:
+        for _ in viewcheck.check(exe, dwarf=False):
+            pass
+    missed = [c for c in dict.fromkeys(changed) if c not in found]
+    # a number that reached the call in another register, or from before a jump, is one the script cannot vouch for
+    assert found and len(missed) <= (len(found) // 10 if which == "received" else 0), (len(found), missed[:5])

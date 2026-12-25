@@ -67,11 +67,14 @@ def origin(binary, v: sx.X, regs: tuple[str, ...], reads: dict[str, set[str]] | 
     return ""
 
 
-def _received(binary, k: int, regs: tuple[str, ...], v: sx.X, reads: dict[str, set[str]] | None = None) -> str:
+WHEN = " as it was when read"  # said of a place in memory that other code may have written since the function began
+
+
+def _received(binary, k: int, regs: tuple[str, ...], v: sx.X, reads: dict[str, set[str]] | None = None, when: str = "") -> str:
     """One argument of a call line: which it is, its value and where that comes from."""
     where = origin(binary, v, regs, reads)
     dec = f" = {v.const}" if v.const is not None and 9 < v.const < 0x1000 else ""
-    return f"{ORD[k]} {regs[k]} = {sx.show(v)}{dec}" + (f": {where}" if where else "")
+    return f"{ORD[k]} {regs[k]} = {sx.show(v)}{dec}{when}" + (f": {where}" if where else "")
 
 
 def render(binary, f, ex: sx.Executor) -> tuple[list[str], dict]:
@@ -88,6 +91,9 @@ def render(binary, f, ex: sx.Executor) -> tuple[list[str], dict]:
     for p in paths:
         prev = 0
         for c in p.calls:
+            if not f.lo <= c.site < f.hi:  # in code moved away from the function: its lines are not shown
+                prev = c.n
+                continue
             set_here = {fam for _, fam, _, n in p.writes if prev < n <= c.n}
             row = calls.setdefault(c.site, {"name": c.name or (f"sub_{c.target:x}" if c.target else "through a pointer"), "args": {}})
             takes = arity(c.name) if c.name else None
@@ -108,10 +114,10 @@ def render(binary, f, ex: sx.Executor) -> tuple[list[str], dict]:
                     # in a lower register says this one is no argument: a caller sets them all
                     sure = argregs.seen(binary, c.target)
                     if k in sure or k in reads and r in set_here and not gap:
-                        row["args"].setdefault(k, set()).add(c.args[k])
+                        row["args"].setdefault(k, set()).add(sx.placed(c.args[k], p.later))
                     gap = gap or r not in set_here and not own
                 elif r in set_here or takes is not None:  # a known import reads every register it takes
-                    row["args"].setdefault(k, set()).add(c.args[k])
+                    row["args"].setdefault(k, set()).add(sx.placed(c.args[k], p.later))
                 elif not own:
                     break
             prev = c.n
@@ -120,14 +126,14 @@ def render(binary, f, ex: sx.Executor) -> tuple[list[str], dict]:
         row = calls[site]
         parts = []
         for k in sorted(row["args"]):
-            vals = row["args"][k]
+            vals = {v for v, _ in row["args"][k]}
             if len(vals) != 1:
                 continue  # it differs between paths: the instruction lines say more than a list would
             v = next(iter(vals))
             text = sx.show(v)
             if v.opaque or len(text) > MAX_VALUE:
                 continue
-            parts.append(_received(binary, k, regs, v))
+            parts.append(_received(binary, k, regs, v, when=WHEN if any(late for _, late in row["args"][k]) else ""))
         if parts:
             lines.append(f"{site:#x}: call {row['name']}  ; {{{'; '.join(parts)}}}")
             result["calls"].append({"site": site, "name": row["name"], "args": parts})
@@ -145,13 +151,15 @@ def render(binary, f, ex: sx.Executor) -> tuple[list[str], dict]:
         result["buffers"] = [{"site": s, "call": nm, "at": sx.show(a)} for s, nm, a in bufs[:6]]
     # a path that ends in a jump to another function hands the caller that function's result (ret@ the jump):
     # left out, `if (mode == 1) return helper(x); return 0;` read "eax when it returns: 0"
-    rets = [sx.trunc(p.ret, 32) for p in done if p.end in ("ret", "tail") and p.ret is not None]
+    ends = [sx.placed(sx.trunc(p.ret, 32), p.later) for p in done if p.end in ("ret", "tail") and p.ret is not None]
+    rets = [r for r, _ in ends]
     if rets and not cut:
-        shown = list(dict.fromkeys(sx.show(r) for r in rets if not r.opaque))
+        late = {r for r, when in ends if when}
+        shown = list(dict.fromkeys(sx.show(r) + WHEN * (r in late) for r in rets if not r.opaque))
         if all(r is sx.trunc(S("rax0"), 32) for r in rets):
             lines.append("; eax when it returns: untouched on every path (the function returns no value of its own)")
             result["returns"] = ["none"]
-        elif shown and len(shown) <= 6 and all(len(t) <= MAX_VALUE for t in shown) and not any(r.opaque for r in rets):
+        elif shown and len(shown) <= 6 and all(len(sx.show(r)) <= MAX_VALUE for r in rets) and not any(r.opaque for r in rets):
             lines.append("; eax when it returns: " + " | ".join(shown))
             result["returns"] = shown
     if not lines:
@@ -173,6 +181,7 @@ class _Dated(sx.Executor):
     """An executor whose loads say which instruction read them: `[a]@0x..`. Two reads of one address are
     then two values, since a store or a call may lie between them. reads keeps, for each such name, the
     names its address was computed from."""
+    dated = True
 
     def __init__(self, binary):
         super().__init__(binary)

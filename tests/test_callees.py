@@ -151,7 +151,7 @@ def test_imports_are_named_in_the_block_view(win):
     cxx = "?flush@?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@XZ"
     call = next(i for i in win.b.decode(f.lo, f.hi) if slot in i.refs)
     win.b.got_names[slot] = cxx
-    assert callees._slot(win.b, call).label(win.b) == cxx + "@iat"  # @ inside the name is no version suffix
+    assert callees.slot(win.b, call).label(win.b) == cxx + "@iat"  # @ inside the name is no version suffix
     win.b.got_names[slot] = "OutputDebugStringA"
     for name in ("CreateFileA", "MultiByteToWideChar", "CreateFileW", "WideCharToMultiByte", "OutputDebugStringA"):
         assert f"{name}@iat" in view, view
@@ -226,13 +226,12 @@ def test_a_function_named_in_a_message_is_not_a_call():
 
 
 def test_an_argument_copied_from_a_register_overwritten_since_says_so():
-    from types import SimpleNamespace as I
+    from asmcode import Asm
     from maid.glosses import call_args
 
-    def ins(addr, text, flow="other"):
-        return I(text=text, flow=flow, refs=[], addr=addr)
-    code = [ins(0x10, "mov rcx, rax"), ins(0x13, "mov rax, rbx"), ins(0x16, "call rax", "icall")]
-    assert call_args(code, 2, win64=True) == "{args: 1st rcx = rax as it was at 0x10}"
+    for form in ("PE32+", "COFF"):  # Windows passes the first argument in rcx, in an object file too
+        c = Asm("mov rcx, rax; mov rax, rbx; call rax", format=form)
+        assert call_args(c, c.insns, 2) == "{args: 1st rcx = rax as it was at 0x1000}"
 
 
 def test_a_peb_read_counts_as_settled_only_when_every_use_is_noted():
@@ -252,9 +251,9 @@ def test_a_call_through_a_table_of_imports_is_not_named_after_its_first_slot(win
     from types import SimpleNamespace as I
     slot = next(iter(win.b.got_names))
     call = I(flow="icall", refs=[slot], addr=1, text=f"call dword ptr [eax*4+{slot:#x}]")
-    assert callees._slot(win.b, call) is None
+    assert callees.slot(win.b, call) is None
     call.text = f"call dword ptr [{slot:#x}]"
-    assert callees._slot(win.b, call).how == "slot"
+    assert callees.slot(win.b, call).how == "slot"
 
 
 def test_a_system_call_number_is_noted_only_when_nothing_else_writes_it():
@@ -270,93 +269,86 @@ def test_a_system_call_number_is_noted_only_when_nothing_else_writes_it():
 
 
 def test_an_argument_copy_notices_every_way_its_source_is_written():
-    from types import SimpleNamespace as I
-    from maid.glosses import call_args
+    from asmcode import note
 
-    def args(text):
-        code = [I(text=t, flow=f, refs=[], addr=a) for a, t, f in
-                ((0x10, "mov rdi, rdx", "other"), (0x13, text, "other"), (0x16, "call 0x40", "call"))]
-        return call_args(code, 2)
-    for text in ("mul rcx", "cqo", "xchg rbx, rdx", "mov dh, 0x1", "xor edx, edx"):
-        assert "1st rdi = rdx as it was at 0x10" in args(text), text
+    for text in ("mul rcx", "cqo", "xchg rbx, rdx", "mov dh, 1", "xor edx, edx", "xgetbv", "rdtsc", "cmpxchg8b [rbx]",
+                 "mulx rdx, rcx, rcx"):
+        assert "1st rdi = rdx as it was at 0x1000" in note("mov rdi, rdx; " + text), text
     for text in ("imul rcx, rbx", "mov rbx, rdx", "test rdx, rdx"):
-        assert "1st rdi = rdx" in args(text) and "as it was" not in args(text), text
-
-
-def _code(*rows):
-    from types import SimpleNamespace as I
-    return [I(text=t, flow=f, refs=list(r), addr=a) for a, t, f, r in
-            ((row + ("other", ()))[:4] if len(row) < 4 else row for row in rows)]
+        assert "1st rdi = rdx" in note("mov rdi, rdx; " + text) and "as it was" not in note("mov rdi, rdx; " + text), text
 
 
 def test_an_argument_is_not_named_across_a_jump_landing():
     """jhead built by clang -O2: `lea rdi, [A]; jmp L; lea rdi, [B]; L: call`. The note read back from the call
     and said the first argument is B, which holds only when control falls through; by the jump it is A. One
     call note in 25 on 126 builds of real tools named a value this way (checked against the decoder)."""
+    from asmcode import Asm
     from maid.glosses import call_args
 
-    code = _code((0x10, "lea rdi, [0x1055c]", "other", (0x1055c,)), (0x17, "jmp short 0x20", "jump", ()),
-                 (0x19, "lea rdi, [0x10570]", "other", (0x10570,)), (0x20, "call 0x40", "call", ()))
-    assert call_args(code, 3) == "{args: 1st rdi = address 0x10570}"  # with no landing data it cannot know
-    assert call_args(code, 3, lands=frozenset({0x20})) is None
+    c = Asm("lea rdi, [rip+0x555]; jmp 1f; lea rdi, [rip+0x555]; 1: call .+0x100")
+    assert call_args(c, c.insns, 3) is None
     # what is set after the landing is still named, what was set before it is not
-    code = _code((0x10, "mov esi, 0x1"), (0x15, "mov edi, 0x2"), (0x1a, "call 0x40", "call", ()))
-    assert call_args(code, 2, lands=frozenset({0x15})) == "{args: 1st edi = 0x2}"
-    assert call_args(code, 2, lands=frozenset({0x10})) == "{args: 1st edi = 0x2, 2nd esi = 0x1}"
+    c = Asm("test eax, eax; je 1f; mov esi, 1; 1: mov edi, 2; call .+0x100")
+    assert call_args(c, c.insns, 4) == "{args: 1st edi = 2}"
+    c = Asm("test eax, eax; je 1f; nop; 1: mov esi, 1; mov edi, 2; call .+0x100")
+    assert call_args(c, c.insns, 5) == "{args: 1st edi = 2, 2nd esi = 1}"
 
 
 def test_an_argument_value_is_stated_only_for_a_copy_an_address_or_a_zeroing():
     """`sub edx, esi` and `cmove rdx, rax` used to read "edx = esi as it was at ..." and "rdx = rax as it was at
     ..." when the source changed before the call: the first is a difference, the second may not happen."""
-    from maid.glosses import call_args
+    from asmcode import note as of
 
     def note(text):
-        return call_args(_code((0x10, text), (0x13, "mov esi, 0x5"), (0x18, "xor eax, eax"), (0x1a, "call 0x40", "call", ())), 3)
+        return of(text + "; mov esi, 5; xor eax, eax")
     for text, reg in (("sub edx, esi", "edx"), ("add rdx, rax", "rdx"), ("cmove rdx, rax", "rdx"), ("cmovae edx, esi", "edx"),
                       ("imul rdx, rax", "rdx"), ("or edx, eax", "edx")):
-        assert note(text) == f"{{args: 2nd esi = 0x5, 3rd {reg} computed at 0x10}}", text
-    assert note("mov rdx, rax") == "{args: 2nd esi = 0x5, 3rd rdx = rax as it was at 0x10}"
-    assert note("lea rdx, [rax+8]") == "{args: 2nd esi = 0x5, 3rd rdx = rax+8 as it was at 0x10}"
-    assert note("movzx edx, al") == "{args: 2nd esi = 0x5, 3rd edx = al as it was at 0x10}"
+        assert note(text) == f"{{args: 2nd esi = 5, 3rd {reg} computed at 0x1000}}", text
+    assert note("mov rdx, rax") == "{args: 2nd esi = 5, 3rd rdx = rax as it was at 0x1000}"
+    assert note("lea rdx, [rax+8]") == "{args: 2nd esi = 5, 3rd rdx = rax+8 as it was at 0x1000}"
+    assert note("movzx edx, al") == "{args: 2nd esi = 5, 3rd edx = al as it was at 0x1000}"
+    # a part of the register written after the copy: the whole is no copy any more
+    assert note("mov edx, ecx; or dh, 8") == "{args: 2nd esi = 5, 3rd rdx computed at 0x1002}"
+    assert note("mov edx, ecx; mov dh, 2") == "{args: 2nd esi = 5, 3rd rdx computed at 0x1002}"
+    # an instruction that reads through the register it writes
+    assert of("mov rdi, [rdi+8]") == "{args: 1st rdi = value at [rdi+8] as it was at 0x1000}"
+    assert of("lea rsi, [rsi+1]") == "{args: 2nd rsi = rsi+1 as it was at 0x1000}"
 
 
 def test_a_register_written_without_being_named_is_not_given_its_old_value():
     """tree built by gcc -O2: `mov ecx, 0x1b; lea rdi, [buf]; rep stosq; mov rdi, rbx; ...; call`. The note said
     the fourth argument is 0x1b; `rep stosq` leaves rcx at 0. And `mul rsi` reads rsi: it does not write it."""
-    from maid.glosses import call_args
+    from asmcode import note
 
-    code = _code((0x10, "mov ecx, 0x1b"), (0x15, "lea rdi, [0x17640]", "other", (0x17640,)), (0x1c, "rep stosq [rdi]"),
-                 (0x1f, "mov rsi, rbx"), (0x22, "call 0x40", "call", ()))
-    assert call_args(code, 4) == "{args: 1st rdi computed at 0x1c, 2nd rsi = rbx, 4th rcx computed at 0x1c}"
-    code = _code((0x10, "mov edx, 0x5"), (0x15, "cdq"), (0x16, "call 0x40", "call", ()))
-    assert call_args(code, 2) == "{args: 3rd rdx computed at 0x15}"
-    code = _code((0x10, "mov rsi, 0x7"), (0x17, "mul rsi"), (0x1a, "call 0x40", "call", ()))
-    assert call_args(code, 2) == "{args: 2nd rsi = 0x7, 3rd rdx computed at 0x17}"
-    code = _code((0x10, "mov edi, 0x7"), (0x15, "xchg rax, rdi"), (0x17, "call 0x40", "call", ()))
-    assert call_args(code, 2) == "{args: 1st rdi computed at 0x15}"
-    code = _code((0x10, "mov esi, 0x7"), (0x15, "movsd xmm0, [rsp+8]"), (0x1b, "call 0x40", "call", ()))
-    assert call_args(code, 2) == "{args: 2nd esi = 0x7}"  # the SSE move, not the string instruction
+    assert note("mov ecx, 0x1b; lea rdi, [rip+0x200]; rep stosq; mov rsi, rbx") == \
+        "{args: 1st rdi computed at 0x100c, 2nd rsi = rbx, 4th rcx computed at 0x100c}"
+    assert note("mov edx, 5; cdq") == "{args: 3rd rdx computed at 0x1005}"
+    assert note("mov rsi, 7; mul rsi") == "{args: 2nd rsi = 7, 3rd rdx computed at 0x1007}"
+    assert note("mov edi, 7; xchg rax, rdi") == "{args: 1st rdi computed at 0x1005}"
+    assert note("mov esi, 7; movsd xmm0, [rsp+8]") == "{args: 2nd esi = 7}"  # the SSE move, not the string instruction
+    assert note("mov edx, 5; pcmpistri xmm0, xmm1, 0") == "{args: 3rd edx = 5, 4th rcx computed at 0x1005}"
 
 
 def test_an_argument_read_from_a_place_that_changed_says_when():
     """`mov esi, [rdi]; lea rdi, [name]; call` read "2nd esi = value at [rdi]", and by the call rdi is the name.
     A push moves rsp, so an address taken before it is no longer rsp plus the same number."""
-    from maid.glosses import call_args
+    from asmcode import note
 
-    def note(first, then):
-        return call_args(_code((0x10, first), (0x13, then), (0x1a, "call 0x40", "call", ())), 2)
-    assert note("mov esi, dword ptr [rdi]", "mov rdi, rbx") == "{args: 1st rdi = rbx, 2nd esi = value at [rdi] as it was at 0x10}"
-    assert note("mov esi, dword ptr [rdi]", "mov rax, rbx") == "{args: 2nd esi = value at [rdi]}"
-    assert note("lea rsi, [rsp+0x20]", "push rax") == "{args: 2nd rsi = address of stack rsp+0x20 as it was at 0x10}"
-    assert note("mov rsi, [rsp+0x20]", "push rax") == "{args: 2nd rsi = value at [rsp+0x20] as it was at 0x10}"
+    assert note("mov esi, [rdi]; mov rdi, rbx") == "{args: 1st rdi = rbx, 2nd esi = value at [rdi] as it was at 0x1000}"
+    assert note("mov esi, [rdi]; mov rax, rbx") == "{args: 2nd esi = value at [rdi]}"
+    assert note("lea rsi, [rsp+0x20]; push rax") == "{args: 2nd rsi = address of stack rsp+0x20 as it was at 0x1000}"
+    assert note("mov rsi, [rsp+0x20]; push rax") == "{args: 2nd rsi = value at [rsp+0x20] as it was at 0x1000}"
     # a store to the place that was read, whole or in part, and one beside it
-    assert note("mov rsi, [rsp+0x20]", "mov dword ptr [rsp+0x24], 0x0").endswith("as it was at 0x10}")
-    assert note("mov rsi, [rsp+0x20]", "mov dword ptr [rsp+0x28], 0x0") == "{args: 2nd rsi = value at [rsp+0x20]}"
-    assert note("mov rsi, [rsp+0x20]", "cmp dword ptr [rsp+0x20], 0x0") == "{args: 2nd rsi = value at [rsp+0x20]}"
-    assert note("mov r8d, [0x183dc]", "mov dword ptr [0x183dc], 0x0").endswith("[0x183dc] as it was at 0x10}")
-    assert note("mov rsi, qword ptr fs:[0x28]", "mov rax, rbx") == "{args: 2nd rsi = value at fs:[0x28]}"
+    assert note("mov rsi, [rsp+0x20]; mov dword ptr [rsp+0x24], 0").endswith("as it was at 0x1000}")
+    assert note("mov rsi, [rsp+0x20]; mov dword ptr [rsp+0x28], 0") == "{args: 2nd rsi = value at [rsp+0x20]}"
+    assert note("mov rsi, [rsp+0x20]; cmp dword ptr [rsp+0x20], 0") == "{args: 2nd rsi = value at [rsp+0x20]}"
+    assert note("mov r8d, [rip+0x100]; mov dword ptr [rip+0xf6], 0").endswith("[0x1107] as it was at 0x1000}")
+    # sixteen bytes, which the disassembly does not say, and one through another register, which may be the same place
+    assert note("mov rsi, [rsp+0x20]; movups [rsp+0x18], xmm0").endswith("as it was at 0x1000}")
+    assert note("mov rsi, [rbx]; mov dword ptr [rax], 0").endswith("as it was at 0x1000}")
+    assert note("mov rsi, fs:[0x28]; mov rax, rbx") == "{args: 2nd rsi = value at fs:[0x28]}"
     # cmpxchg leaves what it found in rax
-    assert note("mov rsi, rax", "lock cmpxchg [rbx], rcx") == "{args: 2nd rsi = rax as it was at 0x10}"
+    assert note("mov rsi, rax; lock cmpxchg [rbx], rcx") == "{args: 2nd rsi = rax as it was at 0x1000}"
 
 
 def test_landings_are_where_jumps_and_tables_go(elf_pair):

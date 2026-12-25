@@ -125,10 +125,10 @@ def test_call_lines_name_only_the_arguments_the_callee_reads(prog, built):
     insns = prog.b.decode(f.lo, f.hi)
     k = next(i for i, x in enumerate(insns) if x.flow in ("call", "jump") and x.target is not None and "open" in (prog.tools.name(x.target) or ""))
     as_call = insns[:k] + [dataclasses.replace(insns[k], flow="call")]
-    assert "2nd esi" in glosses.call_args(as_call, k) and "3rd edx" in glosses.call_args(as_call, k)
-    two = glosses.call_args(as_call, k, takes=frozenset({0, 1}))
+    assert "2nd esi" in glosses.call_args(prog.b, as_call, k) and "3rd edx" in glosses.call_args(prog.b, as_call, k)
+    two = glosses.call_args(prog.b, as_call, k, takes=frozenset({0, 1}))
     assert "3rd" not in two and "2nd esi" in two
-    assert glosses.call_args(as_call, k, takes=frozenset({0})) is None
+    assert glosses.call_args(prog.b, as_call, k, takes=frozenset({0})) is None
     assert argregs.at_call(prog.b, as_call[k]) == {0, 1, 2}  # open may read a third
     # gcc keeps x in edi across the call to bump(), which it knows leaves edi alone: after_call still reads rdi
     assert prog.reads("after_call") == {0}

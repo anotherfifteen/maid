@@ -18,6 +18,8 @@ A note that needs something this module cannot see (that a value is a file mode)
 from __future__ import annotations
 
 import bisect
+import collections
+import functools
 import re
 import struct
 from dataclasses import dataclass, field
@@ -242,16 +244,27 @@ class Program:
     noreturn: set[int] = field(default_factory=set)  # starts of functions that never return
     globals: dict[int, str] = field(default_factory=dict)  # address -> note text
     code: dict[int, dict[int, object]] = field(default_factory=dict)  # function start -> {addr: Insn}
+    at: dict[str, list[int]] = field(default_factory=dict)  # section -> the addresses in its sweep
 
 
 MAX_FUNCS = 20000
 MAX_STEPS = 4000
 
 
+def _swept(b, p: Program, f) -> list:
+    """f's instructions out of the sweep of its section, which is there already; [] when it does not start one at f."""
+    sec = b.section_for(f.lo)
+    insns = b.sweep().get(sec.name, []) if sec is not None else []
+    if sec is not None and sec.name not in p.at:
+        p.at[sec.name] = [i.addr for i in insns]
+    k = bisect.bisect_left(p.at[sec.name], f.lo) if insns else 0
+    return insns[k:bisect.bisect_left(p.at[sec.name], f.hi)] if k < len(insns) and insns[k].addr == f.lo else []
+
+
 def _insns(b, p: Program, f) -> dict[int, object]:
     if f.lo not in p.code:
         try:
-            p.code[f.lo] = {i.addr: i for i in b.decode(f.lo, f.hi)}
+            p.code[f.lo] = {i.addr: i for i in _swept(b, p, f) or b.decode(f.lo, f.hi)}
         except Exception:  # noqa: BLE001 - undecodable bytes: no facts about this function
             p.code[f.lo] = {}
     return p.code[f.lo]
@@ -267,10 +280,15 @@ def _bare(name: str | None) -> str:
     return _SUFFIX.sub("", name or "").split("@")[0]
 
 
-def _exits(name: str | None) -> bool:
+@functools.lru_cache(maxsize=1)
+def _ending() -> frozenset[str]:
     from .cfg import NORETURN
+    return frozenset(x.lstrip("_") for x in NORETURN)
+
+
+def _exits(name: str | None) -> bool:
     n = _bare(name)
-    return bool(n) and n.lstrip("_") in {x.lstrip("_") for x in NORETURN}
+    return bool(n) and n.lstrip("_") in _ending()
 
 
 def _returns(b, p: Program, f, name) -> bool:
@@ -291,9 +309,9 @@ def _returns(b, p: Program, f, name) -> bool:
         if ins.flow == "call":
             if ins.target is not None and (ins.target in p.noreturn or _exits(name(ins.target))):
                 continue
-        elif ins.flow == "icall":
+        elif ins.flow == "icall":  # through an import's own slot: to follow a register to one costs too much here
             from . import callees
-            c = callees.at(b, ins.addr)
+            c = callees.slot(b, ins)
             if c is not None and _exits(c.name):
                 continue
         elif ins.flow in ("jump", "cjump"):
@@ -479,6 +497,25 @@ def _globals(b, name) -> dict[int, str]:
     return out
 
 
+def no_return(b) -> set[int]:
+    """The starts of functions that never come back to their caller, computed once for a binary."""
+    got = getattr(b, "_no_return", None)
+    if got is None:
+        p = Program()
+        funcs = [f for f in inventory(b) if f.kind == "func" and not _stub(b, f)]
+        todo = funcs if b.bitness == 64 and len(funcs) <= MAX_FUNCS else []
+        users = collections.defaultdict(list)  # function -> those that call it or jump to it
+        for f in todo:
+            for t in {i.target for i in _insns(b, p, f).values() if i.flow in ("call", "jump", "cjump")}:
+                users[t].append(f)
+        while todo:  # a wrapper of a wrapper of exit: only those that lead to one just found are looked at again
+            new = {f.lo for f in todo if f.lo not in p.noreturn and not _returns(b, p, f, b.name_of)}
+            p.noreturn |= new
+            todo = list({f.lo: f for t in new for f in users[t]}.values())
+        got = b._no_return = p.noreturn
+    return got
+
+
 def program(b, name) -> Program:
     """Facts that need every function: computed once for a binary and kept on it."""
     cached = getattr(b, "_morefacts", None)
@@ -487,11 +524,7 @@ def program(b, name) -> Program:
     p = Program()
     funcs = [f for f in inventory(b) if f.kind == "func" and not _stub(b, f)]
     if b.bitness == 64 and len(funcs) <= MAX_FUNCS:
-        for _ in range(6):  # a wrapper of a wrapper of exit: until nothing changes
-            new = {f.lo for f in funcs if f.lo not in p.noreturn and not _returns(b, p, f, name)}
-            if not new:
-                break
-            p.noreturn |= new
+        p.noreturn = no_return(b)
         try:
             p.globals = _globals(b, name)
         except Exception:  # noqa: BLE001 - optional notes
@@ -735,7 +768,7 @@ def notes(b, f, insns: list, name, linux: bool = True) -> dict[int, list[str]]:
         if ins.flow in ("call", "icall") or leaves:
             if sysv and linux and bare in CONST_ARGS and callee and _SUFFIX.search(callee):
                 as_call = insns[:k] + [dataclasses.replace(ins, flow="call")]
-                for m in _CALL_ARG.finditer(glosses.call_args(as_call, k, lands=b.landings()) or ""):
+                for m in _CALL_ARG.finditer(glosses.call_args(b, as_call, k) or ""):
                     idx, v = int(m[1]) - 1, int(m[2], 0)
                     what, table = CONST_ARGS[bare].get(idx, (None, None))
                     val = None if what is None else table(v) if callable(table) else table.get(v)

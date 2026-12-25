@@ -100,12 +100,14 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Fixed
 
-- Computed facts shown to the model that were wrong. On 23 real tools, 253 of 1,178 functions had at least one; now none
+- Computed facts shown to the model that were wrong. On 23 real tools, 301 of 1,178 functions had at least one; now none
   that `bench/checks/viewcheck.py` can find. A branch condition could name a `cmp` that a later `add` or `and`
   had overruled, or a register that had changed since. An argument note could hold on only one of the ways
   into the call. "Returns ..." left out the paths that end in a jump to another function.
 - A call line lists an argument register only when the function called may read it (`argregs.py`), in the
   disassembly and in `values.view`, for every run. `--facts more` states the registers themselves, no longer a count.
+- The symbolic executor kept what a local variable held across a call that was given its address (`sscanf(s, "%d", &x)`), so
+  the return line gave the old value and a true claim about the new one was refuted.
 - The symbolic executor kept the old contents of a buffer after `rep stos` or `rep movs` filled it, and the old value of
   registers such an instruction or a one-operand `mul` changes.
 - A run could end as "stalled" (exit code 1) with every function done. The coverage figures were read in

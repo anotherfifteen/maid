@@ -50,7 +50,8 @@ def test_call_lines_list_what_the_callee_takes(built):
 
 class _Raw:
     """Enough of a Binary for argregs: functions of raw 64-bit code laid out by name."""
-    bitness, format, from_segments = 64, "ELF64", False
+    bitness, format, from_segments, reloc_ptrs = 64, "ELF64", False, {}
+    machine = Binary.machine
 
     def __init__(self, **funcs: str):
         self.code, self.at, self._func_by_start = b"", {}, {}
@@ -154,12 +155,9 @@ def test_functions_that_call_each_other_have_one_answer_whichever_is_asked_first
 
 
 def test_the_call_note_leaves_out_a_register_the_callee_cannot_read():
-    from types import SimpleNamespace as I
+    from asmcode import note
 
-    from maid.glosses import call_args
-
-    code = [I(text=t, flow=f, refs=[], addr=a) for a, t, f in
-            ((0x10, "mov ecx, 0x7", "other"), (0x15, "mov rdi, rbx", "other"), (0x18, "call 0x40", "call"))]
-    assert call_args(code, 2) == "{args: 1st rdi = rbx, 4th ecx = 0x7}"
-    assert call_args(code, 2, takes=frozenset({0})) == "{args: 1st rdi = rbx}"
-    assert call_args(code, 2, takes=frozenset()) is None
+    code = "mov ecx, 7; mov rdi, rbx"
+    assert note(code) == "{args: 1st rdi = rbx, 4th ecx = 7}"
+    assert note(code, takes=frozenset({0})) == "{args: 1st rdi = rbx}"
+    assert note(code, takes=frozenset()) is None

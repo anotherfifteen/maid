@@ -1089,30 +1089,34 @@ earlier finding or a verdict. The runs in this file are older than that rule; no
 ## Wrong facts in what the writer reads (2026-12-25)
 
 The fifth outside review found that maid's own computed notes were sometimes false, so a model that copied them
-faithfully wrote a false claim. `bench/checks/viewcheck.py` now checks every condition, argument note and return
-line of a program against the decoder: is the flag setter the last instruction that writes the flags the jump reads,
-does the note hold on every way into the call, does the value still hold when the call is made. For return lines it checks
-that no way out of the function is left out, not the value itself. On 23 real
-tools used in earlier runs, 1,178 functions, before and after:
+faithfully wrote a false claim. `bench/checks/viewcheck.py` now reads those lines back and judges them by the decoder. It
+evaluates each condition on pairs of numbers beside the flags the compare would set, asks whether what a line names still
+holds when the jump or the call is reached, and whether a return line names every way out of the function. Fourteen kinds of planted
+mistake (an opposite condition, a number off by one, a wrong register, a way out left out...) are each found, with one limit: a
+number that reaches a call through a jump or a saved register is not checked. Nor is a returned value that takes more than a load to
+compute; `tests/test_symex_diff.py` covers those on another emulator. On 23 real tools used in earlier runs, 1,178 functions,
+before and after, by the same script:
 
 | | before | after |
 |---|---|---|
-| functions shown at least one wrong fact | 253 (21%) | 0 |
-| argument notes wrong | 533 of 15,370 | 0 of 14,749 |
-| block conditions wrong | 69 of 10,273 | 0 of 10,273 |
+| functions shown at least one wrong fact | 301 (26%) | 0 found |
+| argument notes wrong | 624 of 15,370 | 0 of 14,750 |
+| block conditions wrong | 69 of 10,395 | 0 of 10,395 |
 | conditions with no comparison named | 120 | 85 |
-| return lines wrong | 49 of 579 | 0 of 692 |
+| return lines wrong | 44 of 579 | 0 of 695 |
+| arguments of another function's calls listed as this one's (`values.view`) | 228 of 10,864 | 0 of 10,507 |
 | registers listed that the function called does not take: notes | 124 of 2,639 | 17 of 2,488 |
-| the same, `values.view` | 210 of 1,962 | 33 of 1,848 |
+| the same, `values.view` | 210 of 1,962 | 32 of 1,851 |
 
 The last two rows compare with the debug information the tools were built with. The repository's own test programs (gcc and clang,
-five levels, 220 builds) show no wrong fact after the change either. What was wrong:
+five levels, 220 builds) show none after the change either. "0 found" is what this script can see. A store through one pointer
+over what was read through another, or a jump into the middle of a stretch whose table maid did not find, would pass it. What was wrong:
 
 - **Conditions.** `cmp` was taken as the setter over an `add` or `and` that came after it, and a register
   changed between the compare and the jump was named as if it still held the value compared. Now: "eax == 5 (eax as it was at 0x…)".
   A floating-point `jne` is not taken for a NaN, and the text says so.
 - **Argument notes.** They read the lines above the call, also across a place other code jumps to, where the register
-  may hold something else: 415 of the 533. A copied source that changed before the call is now marked with
+  may hold something else: 415 of the 624. A copied source that changed before the call is now marked with
   the address it was copied at.
 - **Return lines.** A path that ends in a jump to another function was left out, so "returns 0" read as the whole
   story. It now also reads "what sub_… returns".
@@ -1121,13 +1125,16 @@ five levels, 220 builds) show no wrong fact after the change either. What was wr
 - **String instructions in the symbolic executor.** Not in the review, found while checking it: after `rep stos` the
   executor kept the old contents of the buffer it had filled and the old rdi and rcx, so a function that cleared a
   field and read it back "returned" the value from before.
+- **Memory after a call.** Found by the review of this change: the executor kept what a local variable held across a call that
+  was given its address, so `int x = 0; sscanf(s, "%d", &x); return x;` "returned 0", and a true claim that it returns
+  the number read was refuted. A call now makes everything it can reach unknown, and the line says "[a] as it was when read".
 
 Which registers a function reads, against debug information: of 985 functions of the twenty real tools, 611 equal,
 36 lower (parameters the code never reads, or on the stack), 336 not stated, 2 higher (both really read the register).
 The count it replaces: 541, 39, 403 and 2.
 
 What this does NOT show is a gain in claims. Of the 255 false claims among 820 graded ones from three earlier runs on these tools, about eight
-repeat one of these facts (one reader), so expect a point at most. The symbolic check gives the same verdict on all 820 as before. These are corrections of false statements, so they are on without a
+repeat one of these facts (one reader), so expect a point at most. The symbolic check, which settles only four of the 820, gives the same verdicts as before. These are corrections of false statements, so they are on without a
 graded test, and the next graded run has them in every arm. Every prompt for a changed function differs from
 before, so an old `--record-dir` recording no longer replays through it, and the evidence ids of those notes are new. The five graded banks
 replay to the same verdicts. Making the views of a large C program takes about an eighth longer (`git`, 600 functions: 147 s and 166 s).
