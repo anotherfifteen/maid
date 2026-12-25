@@ -1,0 +1,878 @@
+{
+ "net_isolated": true,
+ "programs": {
+  "astyle": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 3,
+   "by_kind": {
+    "normal": [
+     2,
+     36
+    ],
+    "edge": [
+     1,
+     2
+    ],
+    "error": [
+     0,
+     2
+    ]
+   },
+   "fails": [
+    {
+     "id": "000",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "001",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "002",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "003",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "004",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    }
+   ],
+   "rate": 0.075,
+   "line_rate": 0.1693
+  },
+  "bigfact": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 0,
+   "by_kind": {
+    "normal": [
+     0,
+     36
+    ],
+    "edge": [
+     0,
+     2
+    ],
+    "error": [
+     0,
+     2
+    ]
+   },
+   "fails": [
+    {
+     "id": "000",
+     "want_rc": 0,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "001",
+     "want_rc": 0,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "002",
+     "want_rc": 0,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "003",
+     "want_rc": 0,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "004",
+     "want_rc": 0,
+     "got_rc": 1,
+     "timeout": false
+    }
+   ],
+   "rate": 0.0,
+   "line_rate": 0.0
+  },
+  "bracket": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 0,
+   "by_kind": {
+    "normal": [
+     0,
+     32
+    ],
+    "edge": [
+     0,
+     4
+    ],
+    "error": [
+     0,
+     4
+    ]
+   },
+   "fails": [
+    {
+     "id": "000",
+     "want_rc": 1,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "001",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "002",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "003",
+     "want_rc": 1,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "004",
+     "want_rc": 1,
+     "got_rc": 1,
+     "timeout": false
+    }
+   ],
+   "rate": 0.0,
+   "line_rate": 0.0
+  },
+  "cmark": {
+   "code": false,
+   "compiled": false,
+   "cases": 40,
+   "pass": 0,
+   "by_kind": {},
+   "fails": [],
+   "rate": 0.0
+  },
+  "csvstat": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 1,
+   "by_kind": {
+    "normal": [
+     0,
+     32
+    ],
+    "edge": [
+     1,
+     5
+    ],
+    "error": [
+     0,
+     3
+    ]
+   },
+   "fails": [
+    {
+     "id": "000",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "001",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "002",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "003",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "004",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    }
+   ],
+   "rate": 0.025,
+   "line_rate": 0.05
+  },
+  "dates": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 1,
+   "by_kind": {
+    "normal": [
+     0,
+     36
+    ],
+    "edge": [
+     1,
+     3
+    ],
+    "error": [
+     0,
+     1
+    ]
+   },
+   "fails": [
+    {
+     "id": "000",
+     "want_rc": 0,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "001",
+     "want_rc": 0,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "002",
+     "want_rc": 1,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "003",
+     "want_rc": 1,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "004",
+     "want_rc": 0,
+     "got_rc": 1,
+     "timeout": false
+    }
+   ],
+   "rate": 0.025,
+   "line_rate": 0.025
+  },
+  "glob": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 15,
+   "by_kind": {
+    "normal": [
+     13,
+     34
+    ],
+    "error": [
+     2,
+     4
+    ],
+    "edge": [
+     0,
+     2
+    ]
+   },
+   "fails": [
+    {
+     "id": "000",
+     "want_rc": 0,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "001",
+     "want_rc": 0,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "003",
+     "want_rc": 0,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "006",
+     "want_rc": 0,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "008",
+     "want_rc": 0,
+     "got_rc": 1,
+     "timeout": false
+    }
+   ],
+   "rate": 0.375,
+   "line_rate": 0.425
+  },
+  "huffman": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 0,
+   "by_kind": {
+    "normal": [
+     0,
+     34
+    ],
+    "error": [
+     0,
+     1
+    ],
+    "edge": [
+     0,
+     5
+    ]
+   },
+   "fails": [
+    {
+     "id": "000",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "001",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "002",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "003",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "004",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    }
+   ],
+   "rate": 0.0,
+   "line_rate": 0.0
+  },
+  "jo": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 17,
+   "by_kind": {
+    "normal": [
+     12,
+     34
+    ],
+    "edge": [
+     4,
+     4
+    ],
+    "error": [
+     1,
+     2
+    ]
+   },
+   "fails": [
+    {
+     "id": "000",
+     "want_rc": 0,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "001",
+     "want_rc": 0,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "002",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "004",
+     "want_rc": 0,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "006",
+     "want_rc": 0,
+     "got_rc": 1,
+     "timeout": false
+    }
+   ],
+   "rate": 0.425,
+   "line_rate": 0.4781
+  },
+  "ledger": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 0,
+   "by_kind": {
+    "normal": [
+     0,
+     36
+    ],
+    "edge": [
+     0,
+     3
+    ],
+    "error": [
+     0,
+     1
+    ]
+   },
+   "fails": [
+    {
+     "id": "000",
+     "want_rc": 1,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "001",
+     "want_rc": 1,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "002",
+     "want_rc": 1,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "003",
+     "want_rc": 1,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "004",
+     "want_rc": 1,
+     "got_rc": 0,
+     "timeout": false
+    }
+   ],
+   "rate": 0.0,
+   "line_rate": 0.0
+  },
+  "lru": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 0,
+   "by_kind": {
+    "normal": [
+     0,
+     35
+    ],
+    "edge": [
+     0,
+     2
+    ],
+    "error": [
+     0,
+     3
+    ]
+   },
+   "fails": [
+    {
+     "id": "000",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "001",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "002",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "003",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "004",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    }
+   ],
+   "rate": 0.0,
+   "line_rate": 0.01
+  },
+  "maze": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 0,
+   "by_kind": {
+    "normal": [
+     0,
+     33
+    ],
+    "edge": [
+     0,
+     3
+    ],
+    "error": [
+     0,
+     4
+    ]
+   },
+   "fails": [
+    {
+     "id": "000",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "001",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "002",
+     "want_rc": 2,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "003",
+     "want_rc": 1,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "004",
+     "want_rc": 2,
+     "got_rc": 1,
+     "timeout": false
+    }
+   ],
+   "rate": 0.0,
+   "line_rate": 0.0
+  },
+  "roman": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 8,
+   "by_kind": {
+    "normal": [
+     7,
+     36
+    ],
+    "edge": [
+     1,
+     3
+    ],
+    "error": [
+     0,
+     1
+    ]
+   },
+   "fails": [
+    {
+     "id": "001",
+     "want_rc": 1,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "002",
+     "want_rc": 1,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "003",
+     "want_rc": 1,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "004",
+     "want_rc": 0,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "005",
+     "want_rc": 1,
+     "got_rc": 1,
+     "timeout": false
+    }
+   ],
+   "rate": 0.2,
+   "line_rate": 0.3438
+  },
+  "stackvm": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 0,
+   "by_kind": {
+    "normal": [
+     0,
+     28
+    ],
+    "edge": [
+     0,
+     4
+    ],
+    "error": [
+     0,
+     8
+    ]
+   },
+   "fails": [
+    {
+     "id": "000",
+     "want_rc": 0,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "001",
+     "want_rc": 0,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "002",
+     "want_rc": 0,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "003",
+     "want_rc": 11,
+     "got_rc": 1,
+     "timeout": false
+    },
+    {
+     "id": "004",
+     "want_rc": 0,
+     "got_rc": 1,
+     "timeout": false
+    }
+   ],
+   "rate": 0.0,
+   "line_rate": 0.075
+  },
+  "utf8": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 0,
+   "by_kind": {
+    "normal": [
+     0,
+     30
+    ],
+    "error": [
+     0,
+     9
+    ],
+    "edge": [
+     0,
+     1
+    ]
+   },
+   "fails": [
+    {
+     "id": "000",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "001",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "002",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "003",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "004",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    }
+   ],
+   "rate": 0.0,
+   "line_rate": 0.025
+  },
+  "xq": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 0,
+   "by_kind": {
+    "normal": [
+     0,
+     33
+    ],
+    "error": [
+     0,
+     4
+    ],
+    "edge": [
+     0,
+     3
+    ]
+   },
+   "fails": [
+    {
+     "id": "000",
+     "want_rc": 0,
+     "got_rc": 3,
+     "timeout": false
+    },
+    {
+     "id": "001",
+     "want_rc": 0,
+     "got_rc": 2,
+     "timeout": false
+    },
+    {
+     "id": "002",
+     "want_rc": 0,
+     "got_rc": 3,
+     "timeout": false
+    },
+    {
+     "id": "003",
+     "want_rc": 0,
+     "got_rc": 3,
+     "timeout": false
+    },
+    {
+     "id": "004",
+     "want_rc": 0,
+     "got_rc": 3,
+     "timeout": false
+    }
+   ],
+   "rate": 0.0,
+   "line_rate": 0.125
+  },
+  "xxhsum": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 19,
+   "by_kind": {
+    "normal": [
+     17,
+     34
+    ],
+    "edge": [
+     1,
+     4
+    ],
+    "error": [
+     1,
+     2
+    ]
+   },
+   "fails": [
+    {
+     "id": "000",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "002",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "005",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "006",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "007",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    }
+   ],
+   "rate": 0.475,
+   "line_rate": 0.475
+  }
+ }
+}

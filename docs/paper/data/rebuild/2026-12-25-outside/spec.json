@@ -1,0 +1,227 @@
+{
+ "net_isolated": true,
+ "programs": {
+  "bigfact": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 40,
+   "by_kind": {
+    "normal": [
+     36,
+     36
+    ],
+    "edge": [
+     2,
+     2
+    ],
+    "error": [
+     2,
+     2
+    ]
+   },
+   "fails": [],
+   "rate": 1.0,
+   "line_rate": 1.0
+  },
+  "csvstat": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 32,
+   "by_kind": {
+    "normal": [
+     24,
+     32
+    ],
+    "edge": [
+     5,
+     5
+    ],
+    "error": [
+     3,
+     3
+    ]
+   },
+   "fails": [
+    {
+     "id": "000",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "006",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "012",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "016",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    },
+    {
+     "id": "017",
+     "want_rc": 0,
+     "got_rc": 0,
+     "timeout": false
+    }
+   ],
+   "rate": 0.8,
+   "line_rate": 0.955
+  },
+  "dates": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 40,
+   "by_kind": {
+    "normal": [
+     36,
+     36
+    ],
+    "edge": [
+     3,
+     3
+    ],
+    "error": [
+     1,
+     1
+    ]
+   },
+   "fails": [],
+   "rate": 1.0,
+   "line_rate": 1.0
+  },
+  "glob": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 40,
+   "by_kind": {
+    "normal": [
+     34,
+     34
+    ],
+    "error": [
+     4,
+     4
+    ],
+    "edge": [
+     2,
+     2
+    ]
+   },
+   "fails": [],
+   "rate": 1.0,
+   "line_rate": 1.0
+  },
+  "huffman": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 40,
+   "by_kind": {
+    "normal": [
+     34,
+     34
+    ],
+    "error": [
+     1,
+     1
+    ],
+    "edge": [
+     5,
+     5
+    ]
+   },
+   "fails": [],
+   "rate": 1.0,
+   "line_rate": 1.0
+  },
+  "lru": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 40,
+   "by_kind": {
+    "normal": [
+     35,
+     35
+    ],
+    "edge": [
+     2,
+     2
+    ],
+    "error": [
+     3,
+     3
+    ]
+   },
+   "fails": [],
+   "rate": 1.0,
+   "line_rate": 1.0
+  },
+  "stackvm": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 39,
+   "by_kind": {
+    "normal": [
+     28,
+     28
+    ],
+    "edge": [
+     4,
+     4
+    ],
+    "error": [
+     7,
+     8
+    ]
+   },
+   "fails": [
+    {
+     "id": "038",
+     "want_rc": 17,
+     "got_rc": 15,
+     "timeout": false
+    }
+   ],
+   "rate": 0.975,
+   "line_rate": 0.975
+  },
+  "utf8": {
+   "code": true,
+   "compiled": true,
+   "cases": 40,
+   "pass": 40,
+   "by_kind": {
+    "normal": [
+     30,
+     30
+    ],
+    "error": [
+     9,
+     9
+    ],
+    "edge": [
+     1,
+     1
+    ]
+   },
+   "fails": [],
+   "rate": 1.0,
+   "line_rate": 1.0
+  }
+ }
+}
