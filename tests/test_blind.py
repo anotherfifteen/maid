@@ -105,6 +105,25 @@ def test_each_arm_needs_its_own_programs_and_every_verdict():
     assert blind.score(rows, key)["arms"]["x"]["target_met"] and not blind.score(rows[1:], key)["arms"]["x"]["target_met"]
 
 
+def test_the_reports_true_claims_are_estimated_program_by_program():
+    rows, key = _graded(0.5, 2, 12)
+    for r in rows:
+        r["true"] = r["program"] == "p0"
+    key["reports"] = [{"arm": "x", "program": "p0", "stated": 1000}, {"arm": "x", "program": "p1", "stated": 12}]
+    assert blind.score(rows, key)["arms"]["x"]["true_stated_estimate"] == 1000
+
+
+def test_a_truer_arm_that_says_much_less_does_not_meet_the_target():
+    rows, key = _graded(1.0, 25, 12)
+    arms = [dict(r, arm=a) for a in ("base", "short") for r in rows]
+    both = {"arms": ["base", "short"], "claims": dict(enumerate(arms)),
+            "reports": [dict(x, arm=a, stated=n) for a, n in (("base", 100), ("short", 50)) for x in key["reports"]]}
+    s = blind.score(arms, both)["arms"]
+    assert s["base"]["target_met"] and s["short"]["reaches_target_rate"] and not s["short"]["target_met"]
+    text = blind.markdown(blind.score(arms, both), "0")
+    assert "met by base." in text and "short: true enough" in text
+
+
 def test_a_key_of_another_sheet_is_refused(tmp_path, runs):
     _, rows, key = sheet(tmp_path, runs)
     with pytest.raises(ValueError, match="same claims"):
