@@ -1067,8 +1067,8 @@ points to (samecode.py). Rerun with `bench/kbmatch/match.py --strip`:
   changed between versions. Another compiler or optimisation level rarely gives the same code.
 - The measurement found a mistake in the digest itself: expat's `findEncoding` and `findEncodingNS` differ in one byte
   of a table that is reached over two pointers. All data a function leads to now counts, up to 64 KB; past that there is no digest.
-- Not covered: C++ and Rust libraries, Windows files, 32-bit code. A function that calls C-library code inside a static
-  binary often has no digest, since some of that code can't be followed, and then matches are only similar.
+- Not covered: C++ and Rust libraries, Windows files, 32-bit code. Three in four functions of a statically linked C library have no
+  digest, since some code they call can't be followed, and object files have none; matches there are only similar.
 - Without a knowledge base nothing changes: 2,477 recorded claims of 42 runs replayed through the old and the new rules give the
   same result for each one (306 true and 42 false of the graded ones kept).
 

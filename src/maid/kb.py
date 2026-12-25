@@ -263,7 +263,7 @@ def pin(run: sqlite3.Connection, b) -> None:
     """Record which revision a run of the binary b reads (meta `kb`, the last item of the list): a later
     `kb learn` or verdict does not change what a run in progress is told, and the report can name
     what it knew. A resumed run goes on with its revision, or records the new one when that is gone.
-    twins: the files in it that are this same program (kbhistory.twins), so that grading can refuse."""
+    twins: the files in it that are this same program or a build of it (kbhistory.twins), so that grading can refuse."""
     from .db import get_meta, set_meta
     from .kbhistory import twins
     old = json.loads(get_meta(run, "kb") or "[]")

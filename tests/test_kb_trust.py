@@ -419,7 +419,7 @@ def test_an_evaluation_reads_no_knowledge_base_unless_told(elf_pair, tmp_path, c
     assert not con.execute("SELECT 1 FROM evidence WHERE tool = 'kb.match'").fetchone()
     # named, but it holds this very program: the score would measure what it was told
     assert cli(["eval", stripped, full, "--out", str(tmp_path / "e2"), "--kb", known]) == 2
-    assert "a build that shares" in capsys.readouterr().err
+    assert "of the program's" in capsys.readouterr().err
     assert cli(["eval", stripped, full, "--out", str(tmp_path / "e3"), "--kb", str(tmp_path / "none")]) == 2
 
 
@@ -448,8 +448,8 @@ def test_claims_the_knowledge_base_helped_with_are_not_graded(builds, tmp_path, 
     sheet, _, notes = blind.make([("kb", "p", run), ("off", "p", other)], 10_000, 1)  # out of both arms
     assert sheet and not any(r["lo"] == lo for r in sheet) and any("2 tasks left out" in n for n in notes)
     from maid.db import set_meta
-    set_meta(run, "kb", json.dumps([{"rev": 1, "twins": {"ab" * 32: "this very file"}}]))
-    with pytest.raises(ValueError, match="this very file"):
+    set_meta(run, "kb", json.dumps([{"rev": 1, "twins": {"ab" * 32: "12 of the program's 20 functions"}}]))
+    with pytest.raises(ValueError, match="12 of the program"):
         blind.make([("kb", "p", run)], 10, 1)
 
 
@@ -457,3 +457,15 @@ def test_names():
     assert base_name("inflate.constprop.0") == base_name("__inflate") == base_name("inflate@@ZLIB_1.2") == "inflate"
     assert says("this is `__inflate`", "inflate") and not says("inflateEnd", "inflate") and not says("my_inflate", "inflate")
     assert says("computes a CRC-32", "crc32_z") and not says("computes an MD5", "crc32_z")
+
+
+def test_a_large_program_is_compared_only_with_files_that_could_be_it(builds, monkeypatch):  # noqa: F811
+    con = kb.connect(create=True)
+    other = Binary(builds["two"])
+    kb.add_binary(con, other, "crypt")
+    monkeypatch.setattr(kbhistory, "LARGE", 5)
+    b = Binary(builds["strip"])
+    assert "of the program's" in kbhistory.twins(con, b)[other.sha256]
+    _only(con, "encrypt", "decrypt")
+    monkeypatch.setattr(kbhistory, "_digests", lambda b: pytest.fail("it reads every function of the program"))
+    assert kbhistory.twins(con, b) == {}

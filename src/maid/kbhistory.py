@@ -24,6 +24,7 @@ from . import kb
 from .names import algorithms, base_name
 
 TWIN = 0.5  # share of one program's functions another file must hold to be a build of it
+LARGE = 5000  # functions; the digests of all of them in a larger program take minutes
 
 
 # -------------------------------------------------------------------------------------- disagreement
@@ -225,35 +226,49 @@ def forget(con: sqlite3.Connection, sha: str) -> int:
 
 # ------------------------------------------------------------------------------- held-out programs
 def _digests(b) -> set[str]:
-    """The digests of the functions a knowledge base could hold (kb.describe takes them)."""
+    """The digests of the functions a knowledge base could hold."""
     from .inventory import inventory
     from .samecode import digest
-    out = set()
-    for f in inventory(b):
-        if f.kind == "func":
-            _, prof, n = kb.features(b, f.lo, f.hi)
-            if n >= kb.MIN_INSNS and prof:
-                out.add(digest(b, f.lo))
-    return out - {None}
+    return {digest(b, f.lo) for f in inventory(b) if f.kind == "func" and _knowable(b, f)} - {None}
+
+
+def _knowable(b, f) -> bool:
+    """kb.describe takes the function."""
+    _, prof, n = kb.features(b, f.lo, f.hi)
+    return n >= kb.MIN_INSNS and bool(prof)
+
+
+def _far_larger(b, rows: int) -> bool:
+    """A large program of which a file with this many facts can't be a build: by far too few functions. A
+    knowledge base could hold about as many as a sample of 500 says."""
+    from .inventory import inventory
+    funcs = [f for f in inventory(b) if f.kind == "func"]
+    if len(funcs) <= LARGE:
+        return False
+    some = funcs[::len(funcs) // 500 + 1]
+    return rows < TWIN / 2 * sum(_knowable(b, f) for f in some) * len(funcs) / len(some)
 
 
 def twins(con: sqlite3.Connection, b) -> dict[str, str]:
-    """sha256 -> why, for each file the knowledge base read that is this program: the same file, or a
-    build that shares half of its functions."""
-    ds = _digests(b)
-    by: dict[str, set[str]] = {}
+    """sha256 -> how much, for each file the knowledge base read that is this program: the file itself or
+    a build that shares at least half of its functions."""
+    by: dict[str, list[str | None]] = {}
     for t in ("entries", "analyst"):
         for r in con.execute(f"SELECT digest, json_extract(provenance, '$.sha256') s FROM {t} WHERE retired IS NULL"):
-            by.setdefault(r["s"] or "", set()).add(r["digest"])
-    return {s: "this very file" if s == b.sha256 else f"a build that shares {len(got & ds)} of its {len(ds)} functions"
-            for s, got in by.items() if s and (s == b.sha256 or ds and len(got & ds) >= TWIN * len(ds))}
+            if r["s"]:
+                by.setdefault(r["s"], []).append(r["digest"])
+    if not by or _far_larger(b, max(map(len, by.values()))):
+        return {}
+    ds = _digests(b)
+    return {s: f"{len(ds.intersection(got))} of the program's {len(ds)} functions" for s, got in by.items()
+            if ds and len(ds.intersection(got)) >= TWIN * len(ds)}
 
 
 def hold_out(con: sqlite3.Connection, b) -> str:
     """Keep a program aside for testing maid. Facts read in it, or in a build that shares half of its
     functions, are refused from now on, and those stored already are retired."""
     ds = _digests(b)
-    same = twins(con, b)
+    same = {*twins(con, b), b.sha256}
     with kb.revision(con, "kb holdout", file=os.path.basename(b.path or ""), sha256=b.sha256) as rev:
         con.execute("INSERT OR IGNORE INTO holdout(sha256, name, digests, key, rev) VALUES(?,?,?,?,?)",
                     (b.sha256, os.path.basename(b.path or ""), json.dumps(sorted(ds)), b.sha256, rev))
@@ -284,12 +299,14 @@ def refuse_held_out(con: sqlite3.Connection, b) -> None:
 def told(run: sqlite3.Connection) -> tuple[str | None, set[int]]:
     """How the knowledge base touched a run whose claims are to be graded: (why the whole run cannot be
     graded, the function addresses whose claims cannot be). A run that was handed names read in the
-    same program, or an earlier finding on the same code, repeats an answer instead of giving one."""
+    same program, or an earlier finding on the same or similar code, repeats an answer instead of giving one."""
     from .db import from_db, get_meta
+    own = get_meta(run, "sha256")
     known = {from_db(r["lo"]) for r in run.execute("SELECT lo, result FROM evidence WHERE tool = 'kb.match' AND lo IS "
                                                    "NOT NULL")
-             if any("analyst" in m or m.get("source") in ("analysis", "analyst") for m in json.loads(r["result"]) or [])}
+             if any("analyst" in m or m.get("source") in ("analysis", "analyst") or own in (m.get("shas") or [])
+                    for m in json.loads(r["result"]) or [])}
     for p in json.loads(get_meta(run, "kb") or "[]"):
-        for sha, why in (p.get("twins") or {}).items():
-            return f"the knowledge base it read holds facts from {why} (sha256 {sha[:12]})", known
+        for sha, share in (p.get("twins") or {}).items():
+            return f"the knowledge base it read holds {share}, from the file with sha256 {sha[:12]}", known
     return None, known

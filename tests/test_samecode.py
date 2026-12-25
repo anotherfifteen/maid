@@ -64,7 +64,7 @@ def _build(d, name, extra, body, *flags):
     (d / "lib.c").write_text(LIB)
     protos = "\n".join(f"int {n}();" for n in NAMES if n != "sort_len") + "\nvoid sort_len();"
     (d / f"{name}.c").write_text(MAIN % (protos + extra, body))
-    subprocess.run([CC, "-O1", "-w", "-o", str(d / name), str(d / f"{name}.c"), str(d / "lib.c"), *flags], check=True)
+    subprocess.run([CC, "-std=gnu17", "-O1", "-w", "-o", str(d / name), str(d / f"{name}.c"), str(d / "lib.c"), *flags], check=True)
     return str(d / name)
 
 
@@ -127,6 +127,7 @@ def test_code_that_is_not_known_has_no_digest(builds):
 
 TABLES = r"""
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 struct kind { const char *name; const struct kind *next; unsigned char type[200]; };
 static const struct kind plain_b = {"utf-16", 0, {[58] = 1}}, plain_a = {"latin-1", &plain_b, {[58] = 1}};
@@ -138,7 +139,11 @@ __attribute__((noinline)) int find_space(const char *n) {
     int r = 0x1234; for (const struct kind *k = &space_a; k; k = k->next) if (!strcmp(k->name, n)) r += k->type[n[1]]; return r; }
 __attribute__((noinline)) int sum_a(int n) { int r = 0x999; for (int i = 0; i < n; i++) r += big_a[i]; puts("sum"); return r; }
 __attribute__((noinline)) int sum_b(int n) { int r = 0x999; for (int i = 0; i < n; i++) r += big_b[i]; puts("sum"); return r; }
-int main(int c, char **v) { return find_plain(v[0]) + find_space(v[0]) + sum_a(c) + sum_b(c); }
+static void *(*const use_a[2])() = {(void *(*)())malloc, (void *(*)())free};
+static void *(*const use_b[2])() = {(void *(*)())strdup, (void *(*)())free};
+__attribute__((noinline)) int via_a(int n) { for (int i = 0; i < 2; i++) if (use_a[i](n + 0x777) == 0) puts("none"); return n; }
+__attribute__((noinline)) int via_b(int n) { for (int i = 0; i < 2; i++) if (use_b[i](n + 0x777) == 0) puts("none"); return n; }
+int main(int c, char **v) { return find_plain(v[0]) + find_space(v[0]) + sum_a(c) + sum_b(c) + via_a(c) + via_b(c); }
 """
 
 
@@ -150,9 +155,13 @@ def test_all_of_a_table_and_what_it_points_to_counts(tmp_path):
     d = []
     for flags in ([], ["-no-pie"]):
         exe = str(tmp_path / "t")
-        subprocess.run([CC, "-O1", "-fPIE", "-w", "-o", exe, str(tmp_path / "t.c"), *flags], check=True)
+        subprocess.run([CC, "-std=gnu17", "-O1", "-fPIE", "-w", "-o", exe, str(tmp_path / "t.c"), *flags], check=True)
         b = Binary(exe)
-        got = {f.name: digest(b, f.lo) for f in inventory(b) if f.name in ("find_plain", "find_space", "sum_a", "sum_b")}
-        assert None not in got.values() and len(set(got.values())) == 4
+        got = {f.name: digest(b, f.lo) for f in inventory(b)
+               if f.name in ("find_plain", "find_space", "sum_a", "sum_b", "via_a", "via_b")}
+        assert None not in got.values() and len(set(got.values())) == 6
         d.append(got)
     assert d[0]["sum_a"] == d[1]["sum_a"] and d[0]["find_plain"] == d[1]["find_plain"]
+    subprocess.run([CC, "-std=gnu17", "-O1", "-w", "-c", "-o", exe, str(tmp_path / "t.c")], check=True)
+    b = Binary(exe)  # not linked yet: where its references go is not in the bytes
+    assert {digest(b, f.lo) for f in inventory(b) if f.kind == "func"} == {None}

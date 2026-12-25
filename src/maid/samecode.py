@@ -13,14 +13,15 @@ The digest covers, in order, every instruction of the function with what it refe
     (where they could only be guessed, by the guess),
   - an import by name; a direct callee, tail call or function address by that function's own digest,
     so two functions are the same only if everything they call directly or further down is the same,
-  - a string by its text; other data by its bytes, by all the data its pointers lead to, and by which of
-    the function's globals it is (first, second, ...). A table ends where the next thing that the file
-    refers to begins.
+  - a string by its text; other data by its bytes, by all the data, functions and imports its pointers
+    lead to, and by which of the function's globals it is (first, second, ...). A table ends where the
+    next thing that the file refers to begins.
 
 Only addresses are left out, because they are layout. What the digest cannot see it says nothing about:
 which global variable a function uses (two getters for two counters are the same code), and what a function
-pointer holds at run time. A function with bytes that are no instructions, or a branch to nowhere known, has
-no digest at all.
+pointer holds at run time. A function with bytes that are no instructions, or a branch or a pointer to
+code that belongs to no known function, has no digest at all. Neither has anything in an object file: what
+it refers to is filled in by the linker.
 Any change to a callee changes the digest, so another compiler or version usually gives another digest:
 that match stays "similar" and backs a hypothesis, not an identity.
 """
@@ -42,6 +43,7 @@ _WIDE = re.compile(r"\b(?:xmm|ymm|zmm)\d+")
 _R64 = re.compile(r"\b(?:r[a-ds][xip]|r[sb]p|r\d+)\b")
 _PTR = {"byte": 1, "word": 2, "dword": 4, "qword": 8, "xmmword": 16, "ymmword": 32, "zmmword": 64}
 MAX_CASES = 4096
+MAX_SCAN = 1 << 24  # bytes of one section searched for stored addresses
 MAX_DATA = 1 << 16  # bytes of data one reference may lead to
 
 
@@ -72,45 +74,53 @@ class SameCode:
     def __init__(self, b):
         self.b = b
         inventory(b)
-        self._own: dict[int, tuple[list, tuple[int, ...]] | None] = {}  # start -> (tokens, functions referred to)
+        # start -> (hash of the code with its functions as "the first, the second", those functions in order)
+        self._own: dict[int, tuple[str, tuple[int, ...]] | None] = {}
         self._done: dict[int, str | None] = {}
-        self._webs: dict[tuple[int, int], tuple[tuple, list[int]] | None] = {}
-        fixed = min((s.addr for s in b.sections if s.addr), default=0) >= 0x10000
-        self._referred = sorted({*b.xref_index(), *b.relative_slots.values(), *(self._stored() if fixed else ())})
-        self._imm_is_addr = fixed  # in a file that loads anywhere, an immediate is a number, never an address
+        self._webs: dict[tuple[int, int], tuple[str, tuple[int, ...]] | None] = {}  # the same for data
+        self._large: set[int] = set()  # data that leads to more than MAX_DATA bytes
+        self._index: dict[int, dict[int, int]] = {}  # function start -> instruction address -> its position
+        # an object file does not say yet what it refers to: its fields are filled in by the linker
+        self._unlinked = b.file_type in ("ET_REL", "MH_OBJECT", "COFF_OBJ")
+        self._lo = min((s.addr for s in b.sections if s.addr), default=0)
+        self._hi = max((s.end for s in b.sections), default=0)
+        self._imm_is_addr = self._lo >= 0x10000  # in a file that loads anywhere, an immediate is a number
+        stored = self._stored() if self._imm_is_addr else ()
+        self._referred = sorted({*b.xref_index(), *b.relative_slots.values(), *stored})
 
     def digest(self, lo: int) -> str | None:
         """The digest of the function that starts at lo; None when part of its code is not known."""
+        if self._unlinked:
+            return None
         if lo not in self._done:
             self._solve(lo)
         return self._done.get(lo)
 
     def _stored(self) -> set[int]:
         """The addresses stored in the data of a file that loads at one address, which lists no relocations."""
-        b, step = self.b, self.b.bitness // 8
-        lo = min(s.addr for s in b.sections if s.addr)
-        hi = max(s.end for s in b.sections)
-        out = set()
+        b, step, lo, hi = self.b, self.b.bitness // 8, self._lo, self._hi
+        out: set[int] = set()
         for s in b.sections:
-            if s.addr and not s.exec and not s.nobits:
+            if s.addr and not s.exec and not s.nobits and s.size <= MAX_SCAN:
                 raw = b.read(s.addr, s.size)
                 out.update(v for (v,) in struct.iter_unpack("<Q" if step == 8 else "<I", raw[:len(raw) // step * step])
                            if lo <= v < hi)
         return out
 
     # ------------------------------------------------------------------ one function
-    def _place(self, a: int, callees: list[int]):
+    def _place(self, a: int, callees: dict[int, int]):
         """Another function's start, or a place inside one (a .cold part jumps back into its parent)."""
         f = function_at(self.b, a)
         if f is None:
             return None
-        callees.append(f.lo)
+        fn = ("fn", callees.setdefault(f.lo, len(callees)))
         if a == f.lo:
-            return ("fn", a)
-        k = sum(1 for i in self.b.decode(f.lo, a) if not i.pad)
-        return (("fn", f.lo), "after", k)
+            return fn
+        if f.lo not in self._index:
+            self._index[f.lo] = {i.addr: k for k, i in enumerate(i for i in self.b.decode(f.lo, f.hi) if not i.pad)}
+        return (fn, "after", self._index[f.lo].get(a, a - f.lo - (1 << 32)))  # or the middle of an instruction
 
-    def _data(self, ins, a: int, index: dict[int, int], order: dict[int, int], callees: list[int]):
+    def _data(self, ins, a: int, index: dict[int, int], order: dict[int, int], callees: dict[int, int]):
         """What the function refers to at a, without where it is."""
         b = self.b
         if function_starting(b, a) is not None:
@@ -129,7 +139,7 @@ class SameCode:
         if a in b.got_names:
             return ("slot", b.got_names[a])
         width = _width(ins)
-        if width == MAX_DATA and self._pointer(a) is None:
+        if width == MAX_DATA and self._address(a, b.read(a, b.bitness // 8)) is None:
             text = self._short(a)
             if text is not None:
                 return ("str", text)
@@ -142,29 +152,37 @@ class SameCode:
         web = self._webs[a, end]
         if web is None:
             return None
-        callees.extend(web[1])
-        return ("data", k, web[0])
+        return ("data", k, web[0], tuple(callees.setdefault(f, len(callees)) for f in web[1]))
 
-    def _web(self, a: int, end: int) -> tuple[tuple, list[int]] | None:
-        """(the data from a to end and all data its pointers lead to, numbered as they are met; the functions
-        they point to). None when it is more than MAX_DATA bytes: then nobody compared all of it."""
+    def _web(self, a: int, end: int) -> tuple[str, tuple[int, ...]] | None:
+        """(a hash of the data from a to end and all data its pointers lead to, numbered as they are met; the
+        functions they point to). None when it is more than MAX_DATA bytes: then nobody compared all of it."""
         b, step = self.b, self.b.bitness // 8
-        found, todo, callees, size, web = {a: 0}, [a], [], 0, []
+        found, todo, size, web = {a: 0}, [a], 0, []
+        callees: dict[int, int] = {}
         for x in todo:
             sec = b.section_for(x)
             stop = min(end if x == a else x + MAX_DATA, self._next(x), sec.end)
             size += stop - x
-            if size > MAX_DATA:
+            if size > MAX_DATA or x in self._large:
+                self._large.add(a)
                 return None
-            out = []
+            raw, out = b.read(x, stop - x), []
             for at in range(x, stop, step):
-                p = self._pointer(at) if at % step == 0 and stop - at >= step else None
+                word = raw[at - x:at - x + step]
+                if at in b.got_names:
+                    out.append(("slot", b.got_names[at]))
+                    continue
+                p = self._address(at, word) if at % step == 0 and len(word) == step else None
                 to = b.section_for(p) if p is not None else None
                 text = None if to is None or to.exec or to.nobits else b.string_at(p)
                 if to is None:
-                    out.append(b.read(at, min(step, stop - at)))
+                    out.append(word)
                 elif to.exec:
-                    out.append(self._place(p, callees) or ("code", None))
+                    place = self._place(p, callees)
+                    if place is None:
+                        return None  # nowhere known
+                    out.append(place)
                 elif to.nobits:
                     out.append(("zero", None))
                 elif text and len(text) >= 4 or (text := self._short(p)) is not None:
@@ -177,13 +195,16 @@ class SameCode:
             while len(out) > 1 and isinstance(out[-1], bytes) and not any(out[-1]):
                 out.pop()  # zeros at the end may be the padding before the next thing
             web.append(tuple(out))
-        return tuple(web), callees
+        return _hash(web), tuple(callees)
 
-    def _pointer(self, a: int) -> int | None:
-        """The address stored at a, when it is one of this file."""
-        p = self.b.pointer_at(a)
-        ok = p is not None and (a in self.b.relative_slots or p >= 0x10000 and self.b.section_for(p) is not None)
-        return p if ok else None
+    def _address(self, a: int, word: bytes) -> int | None:
+        """The address stored at a, where the file has these bytes; None when that is a number."""
+        p = self.b.relative_slots.get(a)
+        if p is None:
+            p = int.from_bytes(word, "little")
+            if p < 0x10000 or not self._lo <= p < self._hi:
+                return None
+        return p if self.b.section_for(p) is not None else None
 
     def _cases(self, a: int, index: dict[int, int]) -> tuple[int, ...]:
         """A table of offsets from its own start to instructions of this function: a switch whose size the
@@ -210,7 +231,7 @@ class SameCode:
         k = bisect.bisect_right(self._referred, a)
         return self._referred[k] if k < len(self._referred) else a + MAX_DATA
 
-    def _tokens(self, lo: int) -> tuple[list, tuple[int, ...]] | None:
+    def _code(self, lo: int) -> tuple[str, tuple[int, ...]] | None:
         if lo in self._own:
             return self._own[lo]
         self._own[lo] = None
@@ -223,7 +244,7 @@ class SameCode:
         tables = b.jump_table_details()
         starts = {t.table for a, t in tables.items() if f.lo <= a < f.hi}
         order: dict[int, int] = {}
-        callees: list[int] = []
+        callees: dict[int, int] = {}
         out: list = []
         for i in insns:
             if i.flow == "invalid":
@@ -232,8 +253,8 @@ class SameCode:
                 t = i.target
                 if t in index:
                     out.append((i.mnemonic, "at", index[t]))
-                elif t in plt or b.reloc_in(i):
-                    out.append((i.mnemonic, "import", plt.get(t) or b.reloc_in(i)))
+                elif t in plt:
+                    out.append((i.mnemonic, "import", plt[t]))
                 else:
                     place = self._place(t, callees) if t is not None else None
                     if place is None:
@@ -264,7 +285,7 @@ class SameCode:
                 text = _HEX.sub(lambda m: "ADDR" if int(m[0], 16) in refs or int(m[0], 16) >= 0x100
                                 and int(m[0], 16) not in i.imms else m[0], text)
             out.append((text, tuple(told)))
-        self._own[lo] = (out, tuple(dict.fromkeys(callees)))
+        self._own[lo] = (_hash(out), tuple(callees))
         return self._own[lo]
 
     # ------------------------------------------------------------------ with everything it calls
@@ -289,7 +310,7 @@ class SameCode:
                 num[v] = low[v] = len(num)
                 stack.append(v)
                 on.add(v)
-            own = self._tokens(v)
+            own = self._code(v)
             kids = own[1] if own else ()
             if k:
                 w = kids[k - 1]
@@ -319,28 +340,18 @@ class SameCode:
 
     def _close(self, group: list[int]) -> None:
         inside = set(group)
-        owns = {v: self._tokens(v) for v in group}
+        owns = {v: self._code(v) for v in group}
         if any(o is None or any(w not in inside and self._done.get(w) is None for w in o[1]) for o in owns.values()):
             for v in group:
                 self._done[v] = None
             return
-
-        def named(tokens, mark) -> list:
-            def one(x):
-                if isinstance(x, tuple):
-                    return ("fn", mark(x[1])) if len(x) == 2 and x[0] == "fn" else tuple(one(y) for y in x)
-                return x
-            return [one(t) for t in tokens]
-
-        def outer(w):
-            return "group" if w in inside else self._done[w]
-        first = {v: _hash(named(owns[v][0], outer)) for v in group}
+        first = {v: _hash((own, ["group" if w in inside else self._done[w] for w in calls]))
+                 for v, (own, calls) in owns.items()}
         if len(group) == 1 and group[0] not in owns[group[0]][1]:
             self._done[group[0]] = first[group[0]]
             return
         for _ in range(min(len(group), 8)):  # each round tells members apart by who they call in the group
-            first = {v: _hash((first[v], named(owns[v][0], lambda w: first[w] if w in inside else self._done[w])))
-                     for v in group}
+            first = {v: _hash((first[v], [first[w] for w in owns[v][1] if w in inside])) for v in group}
         whole = _hash(sorted(first.values()))
         for v in group:
             self._done[v] = _hash((first[v], whole))
