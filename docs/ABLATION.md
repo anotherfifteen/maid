@@ -89,7 +89,7 @@ in part 1, so the judge question is a precision-versus-volume choice rather than
 | Bottom-up (callee notes, leaves-first, modules) | inside noise; off saves 14% tokens | Simplify: keep module grouping only where the rollup needs it to fit a large program |
 | Hypothesis ledger | inside noise; 2% of hypotheses ever resolved; off saves 9% tokens | Remove |
 | Specialists | inside noise | Remove |
-| Knowledge base | not exercised by these benches (rules-only library naming) | Keep; it affects coverage on library-heavy binaries, not truth |
+| Knowledge base | not exercised by these benches (rules-only library naming) | Keep; it affects coverage on library-heavy binaries. A name it gives was wrong 7% of the time until 2026-12-25 (ACCURACY.md, "Knowledge-base matches") |
 | Trace checks | decided 0 of 1,570 claims before job 94 | Keep off the default path until job 94 shows decided claims |
 
 What remains is a straight pipeline: rules facts, one writer per task, validator, computed checks,

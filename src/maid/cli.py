@@ -596,10 +596,13 @@ def cmd_bench(args) -> int:
         row.update(status="complete" if rep["coverage"]["complete"] else "incomplete", sha256=sha,
                    functions=rep["coverage"]["functions_total"], rejected=bench.rejected(db),
                    elapsed=float(get_meta(con, "elapsed", "0") or 0))
+        leak = _kb_leak(con)
         con.close()
         if bench.SHA_RE.match(stem) and sha != stem:
             row["warning"] = "sha256 differs from the archive name"
-        if control:
+        if leak:
+            row.update(warning=leak, status="told the answers, not scored")
+        elif control:
             row["false_traits"] = bench.controls(rep, families)
         elif fam in families:
             row["score"] = bench.score(rep, families[fam])
@@ -617,48 +620,117 @@ def cmd_kb(args) -> int:
     """The knowledge base: only the user adds to it (this command), never a model or MCP."""
     from . import kb
 
-    con = kb.connect(args.kb, create=args.action != "stats")
+    looks = args.action in ("stats", "log", "verify", "conflicts")
+    where = args.kb or kb.path()
+    try:
+        con = kb.connect(args.kb, create=not looks and args.action not in ("undo", "forget"))
+    except ValueError as e:
+        print(f"maid: {e}", file=sys.stderr)
+        return 2
     if con is None:
-        print(f"no knowledge base at {args.kb or kb.path()}")
+        print(f"no knowledge base at {where}" if where and where != kb.OFF else "the knowledge base is turned off")
         return 0
-    if args.action == "stats":
-        for r in con.execute("SELECT source, library, version, COUNT(*) n FROM entries GROUP BY 1, 2, 3"):
-            print(f"{r['n']:6}  {r['source']:<9} {r['library'] or '-'} {r['version'] or ''}")
+    try:
+        return _kb_look(con, args.action) if looks else _kb_change(con, args, where)
+    except (ValueError, UnsupportedBinary) as e:
+        print(f"maid: {e}", file=sys.stderr)
+        return 2
+
+
+def _kb_look(con, action: str) -> int:
+    from . import kb, kbhistory, samecode
+
+    if action == "log":
+        for line in kbhistory.log(con):
+            print(line)
         return 0
+    if action == "verify":
+        bad = kbhistory.verify(con)
+        rev, digest = kb.head(con)
+        print("\n".join(bad) if bad else f"revision {rev} ({digest[:12]}): every fact is as its revision recorded it")
+        return 1 if bad else 0
+    if action == "conflicts":
+        found = kbhistory.conflicts(con)
+        print("\n".join(found) if found else "no conflicts")
+        return 0
+    for r in con.execute("SELECT source, library, version, COUNT(*) n, SUM(digest IS NULL OR digest NOT LIKE ?) d FROM "
+                         "entries WHERE retired IS NULL GROUP BY 1, 2, 3", (samecode.FORM + "%",)):
+        leads = (f"  ({r['d']} can only be similar: `maid kb add` the build again)"
+                 if r["d"] and r["source"] == "symbols" else "")
+        print(f"{r['n']:6}  {r['source']:<9} {r['library'] or '-'} {r['version'] or ''}{leads}")
+    rev, digest = kb.head(con)
+    print(f"revision {rev} ({digest[:12]})" if rev else "empty")
+    for r in con.execute("SELECT name, sha256 FROM holdout WHERE retired IS NULL ORDER BY name"):
+        print(f"held out: {r['name']} (sha256 {r['sha256'][:12]})")
+    return 0
+
+
+def _kb_change(con, args, where: str) -> int:
+    from . import kb, kbhistory
+
     if args.action == "pack":
         from . import kbpack
         which = args.binary or "all"
         if which not in (*kbpack.PACKS, "all"):
-            print(f"maid: kb pack takes one of {', '.join(kbpack.PACKS)} or all", file=sys.stderr)
-            return 2
+            raise ValueError(f"kb pack takes one of {', '.join(kbpack.PACKS)} or all")
         n = sum(kbpack.build(con, w) for w in (kbpack.PACKS if which == "all" else [which]))
-        print(f"library packs: {n} functions added to {args.kb or kb.path()}")
+        print(f"library packs: {n} functions added to {where}")
         return 0
     if not args.binary:
-        print("maid: kb add and kb learn need a binary", file=sys.stderr)
-        return 2
-    try:
-        b = open_binary(args.binary)
-    except UnsupportedBinary as e:
-        print(f"maid: {e}", file=sys.stderr)
-        return 2
+        raise ValueError({"undo": "kb undo needs a revision number (maid kb log)",
+                          "forget": "kb forget needs a file's sha256"}.get(args.action, f"kb {args.action} needs a binary"))
+    if args.action == "undo":
+        if not args.binary.lstrip("r").isdigit():
+            raise ValueError("kb undo needs a revision number (maid kb log)")
+        gone, back, held = kbhistory.undo(con, int(args.binary.lstrip("r")))
+        print(f"{gone} facts retired, {back} brought back: now at revision {kb.head(con)[0]}"
+              + (f"; {held} stay retired, since their program is held out" if held else ""))
+        return 0
+    if args.action == "forget":
+        print(f"{kbhistory.forget(con, args.binary)} facts retired: now at revision {kb.head(con)[0]}")
+        return 0
+    b = open_binary(args.binary)
+    if args.action == "holdout":
+        print(kbhistory.hold_out(con, b))
+        return 0
     if args.action == "add":
         if not args.library:
-            print("maid: kb add needs --library", file=sys.stderr)
-            return 2
+            raise ValueError("kb add needs --library")
         added, skipped = kb.add_binary(con, b, args.library, args.lib_version)
         print(f"added {added} functions of {args.library}; {skipped} too small, unnamed in profile, or known")
         return 0
     if not args.run:
-        print("maid: kb learn needs --run (the maid.db of a finished run of this binary)", file=sys.stderr)
-        return 2
-    try:
-        n = kb.learn(con, connect(args.run), b)
-    except ValueError as e:
-        print(f"maid: {e}", file=sys.stderr)
-        return 2
-    print(f"learned {n} verified identities")
+        raise ValueError("kb learn needs --run (the maid.db of a finished run of this binary)")
+    got = kbhistory.learn(con, connect(args.run), b)
+    left = ", ".join(f"{n} {why}" for why, n in got.items() if n and why != "learned")
+    print(f"learned {got['learned']} verified identities" + (f"; left out: {left}" if left else ""))
     return 0
+
+
+def _choose_kb(args) -> str | None:
+    """--kb as $MAID_KB, which worker processes and the confined child inherit. An evaluation reads no
+    knowledge base unless one is named: what earlier runs or a library build taught it is not
+    maid's reading of the program. Returns what is wrong, if anything."""
+    from . import confine, kb
+    if args.cmd not in confine.KB_READERS or confine.inside():
+        return None
+    named = getattr(args, "kb", None)
+    if named and named != kb.OFF:
+        if not os.path.isfile(named):
+            return f"no knowledge base at {named}"
+        os.environ["MAID_KB"] = os.path.abspath(named)
+    elif named or args.cmd in ("bench", "eval", "compare-agents"):
+        if not named and os.path.exists(kb.path() or ""):
+            print(f"maid {args.cmd}: measured without the knowledge base (name one with --kb FILE)", file=sys.stderr)
+        os.environ["MAID_KB"] = kb.OFF
+    return None
+
+
+def _kb_leak(con) -> str | None:
+    """Why a run's claims cannot be graded, when its knowledge base held the program (kbhistory.told)."""
+    from .kbhistory import told
+    why = told(con)[0]
+    return why and f"{why}, so its claims do not measure maid. Run it again with --kb off"
 
 
 def cmd_feedback(args) -> int:
@@ -737,7 +809,8 @@ def cmd_feedback(args) -> int:
         print(f"maid: {e}", file=sys.stderr)
         return 2
     print(f"applied {res['applied']} verdict(s); knowledge base: {res['kb']} learned"
-          + (f", {res['kb_skipped']} not learned (pass --binary with the analysed file)" if res["kb_skipped"] else ""))
+          + (f", {res['kb_skipped']} not learned (pass --binary with the analysed file)" if res["kb_skipped"] else "")
+          + (f", {res['kb_held']} not learned (the program is held out to test maid with)" if res["kb_held"] else ""))
     print(f"regenerate the report with: maid report --db {args.db}")
     return 0
 
@@ -760,6 +833,9 @@ def _feedback_kb(args, con):
             print("maid: --binary is not the file this run analysed; the knowledge base is not updated",
                   file=sys.stderr)
         return None, None
+    if (args.kb or kb.path() or kb.OFF) == kb.OFF:
+        print("maid: the knowledge base is off, so the verdicts apply to this run only", file=sys.stderr)
+        return b, None
     return b, kb.connect(args.kb, create=True)
 
 
@@ -865,6 +941,10 @@ def cmd_eval(args) -> int:
         rc = cmd_run(argparse.Namespace(**{**vars(args), "binary": args.stripped, "db": None}))
     db = args.db or os.path.join(args.out, "maid.db")
     con = connect(db)
+    why = _kb_leak(con)
+    if why:
+        print(f"maid: {why}", file=sys.stderr)
+        return 2
     s = score(con, args.truth, elapsed=float(get_meta(con, "elapsed", "0") or 0) or None)
     print(json.dumps(s.as_dict(), indent=2))
     if args.sample_claims:
@@ -896,6 +976,10 @@ def cmd_compare_agents(args) -> int:
                 if cmd_run(ns) == 2:
                     return 2
             if not os.path.exists(sheet) or args.force:
+                why = _kb_leak(connect(db))
+                if why:
+                    print(f"maid: {cfg}: {why}", file=sys.stderr)
+                    return 2
                 rows = accuracy.sheet(connect(db), args.sample_size, args.seed, known)
                 accuracy.save(sheet, rows)
                 todo = sum(r["true"] is None for r in rows)
@@ -945,6 +1029,10 @@ def cmd_accuracy(args) -> int:
         return _blind_sheet(args)
     if args.action == "sheet":
         known = [r for path in args.known or [] for r in accuracy.load(path)]
+        why = _kb_leak(connect(args.db))
+        if why:
+            print(f"maid: {why}", file=sys.stderr)
+            return 2
         rows = accuracy.sheet(connect(args.db), args.size, args.seed, known)
         accuracy.save(args.out, rows)
         todo = sum(r["true"] is None for r in rows)
@@ -1037,7 +1125,11 @@ def _blind_sheet(args) -> int:
                   "ARM/PROGRAM/maid.db)", file=sys.stderr)
             return 2
         runs.append((os.path.basename(folder), program, connect(db)))
-    sheet, key, notes = blind.make(runs, args.size, args.seed)
+    try:
+        sheet, key, notes = blind.make(runs, args.size, args.seed)
+    except ValueError as e:
+        print(f"maid accuracy sheet --blind: {e}", file=sys.stderr)
+        return 2
     path = blind.save(args.out, sheet, key)
     for n in notes:
         print(n, file=sys.stderr)
@@ -1561,6 +1653,9 @@ def main(argv: list[str] | None = None) -> int:
                              "several slots. The single agent kept more true claims for less time "
                              "(docs/ABLATION.md)")
 
+    def kb_opt(sp, default="default off: an evaluation measures what maid reads, not what it was told"):
+        sp.add_argument("--kb", metavar="FILE|off", help=f"the knowledge base to look functions up in ({default})")
+
     def model_opts(sp):
         sp.add_argument("--model", choices=["heuristic", "openai"], default=None,
                         help="heuristic: offline, no LLM. openai: a language model, from --provider (a local "
@@ -1705,6 +1800,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="extra function workers as separate processes, to use more than one CPU core")
     model_opts(r)
     agents_opt(r)
+    kb_opt(r, "default ~/.local/share/maid/kb.sqlite or $MAID_KB")
     r.set_defaults(fn=cmd_run)
 
     be = sub.add_parser("bench", help="static malware benchmark: score sample ZIPs against family write-ups")
@@ -1718,13 +1814,21 @@ def main(argv: list[str] | None = None) -> int:
     be.add_argument("--workers")
     be.add_argument("--timeout", type=float, default=1800.0)
     model_opts(be)
+    kb_opt(be)
     be.set_defaults(fn=cmd_bench)
 
-    k = sub.add_parser("kb", help="the local knowledge base of known functions (add, learn, pack, stats)")
-    k.add_argument("action", choices=["add", "learn", "pack", "stats"])
-    k.add_argument("binary", nargs="?", help="a build with symbols (add), the binary a run analysed (learn), or "
-                                             "which library pack to build with the local toolchain: rust, cxx, c "
-                                             "or all (pack, default all)")
+    k = sub.add_parser("kb", help="the local knowledge base of known functions, and its history")
+    k.add_argument("action", choices=["add", "learn", "pack", "stats", "log", "verify", "conflicts", "undo", "forget",
+                                      "holdout"],
+                   help="add: a library build with symbols; learn: what a finished run proved; pack: the local "
+                        "toolchain's libraries; stats, log: what it holds and where each revision came from; verify: "
+                        "the file still says what its revisions recorded; conflicts: where its facts disagree; undo: "
+                        "take back one revision; forget: retire all that was read in one file; holdout: a program "
+                        "kept to test maid with, which it must never learn from")
+    k.add_argument("binary", nargs="?", metavar="WHAT",
+                   help="a build with symbols (add), the binary a run analysed (learn), a program (holdout), which "
+                        "library pack to build: rust, cxx, c or all (pack, default all), a revision (undo) or a "
+                        "file's sha256 (forget)")
     k.add_argument("--library", help="add: the library's name, e.g. zlib")
     k.add_argument("--lib-version", help="add: the library's version")
     k.add_argument("--run", help="learn: the maid.db of a finished run")
@@ -1774,6 +1878,7 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--role", required=True, choices=list(ROLES))
     w.add_argument("--name")
     model_opts(w)
+    kb_opt(w, "default: $MAID_KB, which maid run sets for the workers it starts")
     w.set_defaults(fn=cmd_worker)
 
     ev = sub.add_parser("eval", help="dissect a stripped build and score it against the unstripped build")
@@ -1790,6 +1895,7 @@ def main(argv: list[str] | None = None) -> int:
     ev.add_argument("--resume", action="store_true")
     ev.add_argument("--force", action="store_true", help="replace an earlier run in the same database")
     model_opts(ev)
+    kb_opt(ev)
     agents_opt(ev)
     ev.set_defaults(fn=cmd_eval)
 
@@ -1806,6 +1912,7 @@ def main(argv: list[str] | None = None) -> int:
     ca.add_argument("--timeout", type=float)
     ca.add_argument("--force", action="store_true", help="run both again and draw new sheets")
     model_opts(ca)
+    kb_opt(ca)
     ca.set_defaults(fn=cmd_compare_agents)
 
     jb = sub.add_parser("judgebench", help="measure the judge: plant false claims with valid citations in a run")
@@ -2027,6 +2134,10 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(args, "record_dir", None):  # read by llm.record; --procs workers inherit it
         from .llm import RECORD_ENV
         os.environ[RECORD_ENV] = os.path.abspath(args.record_dir)
+    wrong = _choose_kb(args)
+    if wrong:
+        print(f"maid: {wrong}", file=sys.stderr)
+        return 2
     from . import confine, unsafe
     unsafe.settle(json.loads(os.environ[confine.ENV_INSIDE]).get("memory_safe", "on") if confine.inside() else None)
     if args.memory_safe not in ("on", "off", "off-flagged"):

@@ -55,7 +55,9 @@ def signals(claim: dict, store: Any = None, judge: bool | None | str = "", check
     tools = []
     for ci in claim.get("cites") or []:
         rec = store.get(ci.get("ev")) if store is not None and isinstance(ci, dict) else None
-        tools.append(rec["tool"] if rec else "?")
+        lead = rec and rec["tool"] == "kb.match" and not any(isinstance(m, dict) and m.get("grounds")
+                                                             for m in rec["result"] or [])
+        tools.append("kb.similar" if lead else rec["tool"] if rec else "?")  # similar code verifies nothing
     from .purpose import said  # the roles the claim gives code (blind questions were removed: ABLATION.md)
     return {"judge": "supported" if judge is True else "disputed" if judge is False else "",
            "check": check or "", "blind": blind or "", "cite_tools": tools,

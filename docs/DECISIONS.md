@@ -457,6 +457,7 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     and matches nothing in sqlite3 or curl (which do not); 1,377 sqlite3 lookups take 3.3 s.
     Recall is modest (inflate itself is missed: its build differs), precision is what matters
     for an identity claim.
+    *Changed 2026-12-25: two similar views were not precise enough; see "What the knowledge base may say".*
 
 61. **Model pinning and the big-model pass (related work P8, deep upgrade #6).** Each run
     records, per model (author, judge, synthesis), what llama-server says it serves (model file,
@@ -2108,3 +2109,36 @@ combine with every new default, so the ones below are gone. Their results stay i
 - **Kept: `--decompiled`.** It lost on unstripped builds; the accuracy work is testing it on parts of long functions.
 - **Kept: `--judge-style cited`.** It is what a hosted model or a server without token probabilities falls back to.
 - The judge-family bench reads the whole-code judge's score where it read a share of three votes.
+
+## What the knowledge base may say (2026-12-25)
+
+An outside review asked for provenance, versions, conflict detection, evidence before reuse, and a wall between what maid learned and
+what it is graded on; it also warned that similar functions need not mean the same. Measured first: 7% of the
+names a match gave were wrong (ACCURACY.md, "Knowledge-base matches").
+
+- **Only the same code may name a function.** Raising the 0.75 cut does not separate `encrypt` from `decrypt`, whose two views are 1.00
+  alike: they differ in one callee. So a digest decides (samecode.py), over the instructions, constants, strings, tables and
+  everything called or pointed to. Similar code stays visible as a lead, since 98% of the single names it gives are right, and
+  a claim on it is a hypothesis.
+- **No digest rather than a partial one.** When some code or data a function depends on can't be followed, it has none. That costs
+  recall in static binaries and never a wrong name.
+- **A table counts as compared only when a symbol says where it ends.** In a stripped file a reference into the middle of a table looks
+  like the start of the next one, so two tables that differ later could get one digest. The digest stays the same with and without
+  symbols, and the known build's symbols say whether it is sure (`sure` in the file). It is
+  not sure of a switch of unproven size either. That took 352 of 1,512 right identities
+  and no measured wrong one; an independent review built the twins that show why. A verdict of "wrong" needs only equal digests,
+  because refusing a name costs less than giving a wrong one.
+- **What a run found does not name code later.** `kb learn` stores it as an earlier finding, after checking it again on the file. Nothing
+  that rests on a knowledge-base match is learned, or the base would confirm itself.
+- **Rows are retired, never changed.** A run reads one revision to its end, `undo` and `forget` are revisions too, and an old report can
+  still be explained. The chain of hashes finds damage. It does not stop someone who can write the file, and the docs say so;
+  the fence keeps a sample away from it.
+- **A contradiction blocks the name, on both sides.** On lookup the file's own symbol and signature constants are compared with the name. On
+  learning, a finding that disagrees with a stored one is left out and counted. `kb conflicts` lists the rest: maid does not
+  choose between two sources.
+- **Evaluation is off by default, not by discipline.** `bench`, `eval` and `compare-agents` read no knowledge base unless named, and grade
+  no run whose knowledge base knew the program: the same file, or a build that shares half of its functions. `kb holdout` refuses a test
+  program at the door.
+- **Library tasks still group by similarity.** That only decides which functions are library code, and no match crossed from
+  one library into another in the measurement.
+- **Old files are read, not converted.** Their entries have no digest, so they are leads until the same `kb add` runs again.

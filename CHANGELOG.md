@@ -44,6 +44,13 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 - Claims reviewed while the judge was away are marked unjudged, each one.
 - The judge is asked after the checks that can send a task back, and its scores are kept for a repeated review.
 - A damaged line in a program's trace is skipped and counted; it ended the run before.
+- A knowledge-base match backs an identity only when the code is the same: every instruction, constant, string and table, and
+  all it calls, and the known build's symbols confirm where its tables end. Similar code is a lead and its claims are hypotheses; 7% of the names such a match gave were wrong. Entries
+  of an older knowledge base count as similar until you run the same `maid kb add` or `maid kb pack` again.
+- `maid bench`, `maid eval` and `maid compare-agents` read no knowledge base unless `--kb FILE` names one, and grade no
+  run whose knowledge base held the program under test. `maid accuracy sheet` leaves out functions an earlier finding or verdict was shown for.
+- `maid kb learn` leaves out findings that rest on the knowledge base, that you marked wrong, that are not found again in
+  the file or that disagree with a stored fact, and says how many.
 
 ### Added
 
@@ -57,6 +64,9 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   the false claims on unread tools were conditions, call arguments and return values the 9B misread although the
   computed values were in its prompt. Not measured on a model yet.
 
+- Every fact in the knowledge base records its file, command, maid version and commit, run and evidence; every change is a numbered
+  revision. `maid kb log`, `verify`, `conflicts`, `undo`, `forget` and `holdout`; `--kb FILE|off` on `run` and `worker`. The report says
+  which revision a run read and what it took from it.
 - `--facts more` (experimental, off): computed notes beside the code the writer reads: the meaning of C-library
   constants where they are used, argument counts, functions that never return, tail calls, whether a function
   loops, and what a fixed address holds (`morefacts.py`). A call line's `{args: ...}` then names only the
@@ -95,6 +105,10 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   an instruction writes without naming them kept their old values (`rep stos` moves rdi and rcx, `mul dl` writes
   ax), and so did memory a string instruction filled. All of these are unknown afterwards. No verdict of the
   symbolic checker changed on 4,853 claims of the repeat test.
+- A run could end as "stalled" (exit code 1) with every function done. The coverage figures were read in
+  several queries, each seeing the board as it was at that instant, so a task that finished in between was
+  counted as closed but not as done. They are now read at one moment. Seen about once in 40 runs of a resume
+  test under load.
 - Confined runs with a hosted model: the run was refused its own endpoint, a gateway given as `--endpoint` was
   ignored, and a ChatGPT sign-in used a request form that flow does not take. An endpoint on another machine
   named by `$MAID_ENDPOINT` or as `--endpoint=URL` was not reachable from inside.

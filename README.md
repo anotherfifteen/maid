@@ -219,7 +219,8 @@ maid report --db out/maid.db                              # the report with your
 - A wrong claim moves to the report's struck claims; a true claim the judge disputed loses the label; your correction becomes a claim of its own, citing what
   you wrote.
 - Verdicts and names on functions go into a local knowledge base, so a later run on any binary
-  with a matching function starts from what you said.
+  with a matching function starts from what you said. Only identical code takes over a name; similar code is
+  shown as a lead. Every fact keeps its origin, and `maid kb undo` takes a change back.
 - `maid feedback export` turns your verdicts into a graded bank for measuring accuracy.
 
 maid asks for a code on your terminal before it applies verdicts, so a model or text in a

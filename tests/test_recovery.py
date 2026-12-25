@@ -295,3 +295,30 @@ def test_run_whose_model_never_answered_exits_3(elf_pair, tmp_path, capsys):
               "--timeout", "120"])
     assert rc == 3
     assert "model never answered" in capsys.readouterr().err
+
+
+def test_coverage_is_read_at_one_moment(tmp_path):
+    """A task that finished between two of coverage.compute()'s queries was counted as closed by one and
+    not as done by another: a run whose rollup ended just then was "stalled" with every function done."""
+    from maid.board import Board
+    from maid.coverage import compute
+    from maid.db import connect
+    path = str(tmp_path / "c.db")
+    con, other = connect(path), connect(path)
+    Board(con).add("rollup", "all")
+    con.execute("UPDATE tasks SET state='in_progress'")
+
+    class Racing:  # the board's connection, with a worker that ends the rollup after compute's first look at it
+        in_transaction = property(lambda self: con.in_transaction)
+
+        def execute(self, sql, *a):
+            out = con.execute(sql, *a)
+            if a and a[0] == ("rollup",):
+                other.execute("UPDATE tasks SET state='done'")
+            return out
+
+    cov = compute(Racing())
+    assert (cov.rollup_done, cov.open_tasks) == (False, 1)  # before the fix: (False, 0), the stalled shape
+    assert not con.in_transaction
+    cov = compute(con)
+    assert (cov.rollup_done, cov.open_tasks) == (True, 0)
