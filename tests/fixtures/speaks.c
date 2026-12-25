@@ -32,6 +32,6 @@ int main(int argc, char **argv) {
         fputs(line, stdout);
     }
     if (!quiet) puts("no more input, all lines copied");
-    if (!quiet) fprintf(stderr, "file not found\n");
+    if (!quiet) fprintf(stderr, "%d lines not numbered\n", k);
     return 0;
 }

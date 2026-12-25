@@ -127,7 +127,7 @@ def test_no_way_of_citing_credits_an_option_with_what_it_stops(speaks):
     job = option(mk, "-q")
     ev = job.evidence[-1]
     gate = explain.OptionCheck(Validator(mk.store, b.known_names()), ev, job.names)
-    reads, puts, err = (line_of(mk, job, p) for p in (r": -q: writes", r"not with -q.*no more input", r"not with -q.*file not found"))
+    reads, puts, err = (line_of(mk, job, p) for p in (r": -q: writes", r"not with -q.*no more input", r"not with -q.*lines not numbered"))
     contract = next((e for e in (r["ev"] for r in con.execute("SELECT ev FROM specs WHERE kind = 'func'")) if puts.split(":")[0] + ":" in mk.store.get(e)["text"]), None)
     assert contract is not None
     elsewhere = next(ln for ln in mk.store.get(contract)["text"].splitlines() if ln.startswith(puts.split(":")[0] + ":"))
@@ -141,7 +141,7 @@ def test_no_way_of_citing_credits_an_option_with_what_it_stops(speaks):
                          ("With -q the program calls puts with its closing line.", [(ev, reads), P]),
                          ("With -q the program calls puts with its closing line.", [(ev, reads), (contract, elsewhere)]),
                          ('With -q the program calls puts("no more input, all lines copied").', [P]),
-                         (r'With -q the program calls fwrite with "file not found\n" on stderr.', [(ev, err)]),
+                         (r'With -q the program has the text "%d lines not numbered\n" for stderr.', [(ev, err)]),
                          ("With -q the program calls puts with its closing line when fgets has no more lines.", [P]),
                          ("With -q the program calls puts with its closing line when a line is not left.", [P]),
                          ("When -q is given the program calls puts with its closing line instead of ending in silence.", [P])):
