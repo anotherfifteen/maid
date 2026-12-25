@@ -981,9 +981,9 @@ the model was guessing (`morefacts.py`):
 It is off by default and it has NOT been measured on claims yet. What was checked:
 
 - argument counts against debug information. The repository's own test programs at three optimisation
-  levels: of 493 functions, 384 equal, 12 lower (a parameter the code never reads), 97 not stated, none higher.
-  The twenty real tools of three earlier graded runs: of 985 functions, 554 equal, 39 lower (unread
-  parameters, and parameters past the sixth, which go on the stack), 389 not stated, 3 higher (a register
+  levels: of 499 functions, 385 equal, 15 lower (a parameter the code never reads), 99 not stated, none higher.
+  The twenty real tools of three earlier graded runs: of 985 functions, 548 equal, 39 lower (unread
+  parameters, and parameters past the sixth, which go on the stack), 396 not stated, 2 higher (a register
   pushed and popped around a call, and one read the source guards with a flag). A lower count is what the
   call line wants: it is the number of registers the callee reads;
 - a claim check that refuted "loops over ..." when the function has no backward jump was tried on 733 graded

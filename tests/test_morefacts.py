@@ -131,6 +131,8 @@ def test_call_lines_name_only_the_arguments_the_callee_reads(prog, built):
     name = prog.tools.name
     # gcc keeps x in edi across the call to bump(), which it knows leaves edi alone: after_call still reads rdi
     assert morefacts.arity(prog.b, prog.f("after_call"), name) == 1
+    # gcc passes x on as the seventh argument with `push rdi` and drops it with `pop rdx`: a read, not padding
+    assert morefacts.arity(prog.b, prog.f("wrap7"), name) in (None, 1)
     assert morefacts.arity(prog.b, prog.f("ignores"), name) == 0
     assert morefacts.arity(prog.b, prog.f("first_only"), name) == 1
 

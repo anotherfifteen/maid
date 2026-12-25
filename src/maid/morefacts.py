@@ -264,9 +264,12 @@ def _usage(b, ins, partial: bool = False) -> tuple[set[int], set[int]]:
 _PROLOGUE = re.compile(rf"^(?:endbr64|push {_REG}|mov {_REG}, {_REG}|sub rsp, \S+)$")
 
 
-def _padding_pushes(code: dict[int, object]) -> set[int]:
-    """Addresses of pushes that only align the stack: `push rcx` among the opening pushes of a function that
-    never pops rcx back. Size-optimised code does this in place of `sub rsp, 8`; it reads no argument."""
+def _unclear_pushes(code: dict[int, object]) -> set[int]:
+    """Addresses of opening pushes of an argument register that the function never pops back: `push rcx`
+    among the saves. Size-optimised code does this only to align the stack, where other code writes
+    `sub rsp, 8`, and it reads no argument then. But `push rdi` is also how a seventh argument is passed
+    on to a call, with `pop rdx` to drop it afterwards, and the two look the same from here: the count of a
+    function that does it with a register it has not written is not stated."""
     popped = {i.text.split()[1] for i in code.values() if i.mnemonic == "pop" and " " in i.text}
     out: set[int] = set()
     for a in sorted(code):
@@ -410,7 +413,7 @@ def _arity(b, p: Program, f, name, depth: int = 0) -> int | None:
     p.arity[f.lo] = None  # a cycle: unknown
     code = _insns(b, p, f)
     used: set[int] = set()
-    padding = _padding_pushes(code)
+    unclear = _unclear_pushes(code)
     seen, work, steps = set(), [(f.lo, 0)], 0
     ok = bool(code)
     while work and ok:
@@ -465,8 +468,10 @@ def _arity(b, p: Program, f, name, depth: int = 0) -> int | None:
         if ins.text.startswith("test al, al") and not written and a < f.lo + 64:
             ok = False  # a variadic function's entry: it saves every register whatever it was passed
             break
-        if a not in padding:
-            used.update(k for k in reads if k in free)
+        if a in unclear and any(k in free for k in reads):
+            ok = False  # padding or a stack argument: not told apart
+            break
+        used.update(k for k in reads if k in free)
         for k in writes:
             written |= 1 << k
         if ins.flow in ("jump", "cjump"):
@@ -566,7 +571,8 @@ def _globals(b, name) -> dict[int, str]:
                 first = exact in ops[0]
                 m = _PTR.search(ops[0] if first else ops[-1])
                 other = ops[-1] if first else ops[0]
-                w = _WIDTH[m[1]] if m else (_SSE_WIDTH.get(mn) or _reg_width(other))
+                # `movsxd rax, [x]` reads four bytes, whatever the register: the disassembly leaves the size out
+                w = _WIDTH[m[1]] if m else 4 if mn == "movsxd" and not first else (_SSE_WIDTH.get(mn) or _reg_width(other))
                 if w:
                     st.widths.add(w)
                 if _stores(b, ins):

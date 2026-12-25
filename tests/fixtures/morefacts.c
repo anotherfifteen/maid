@@ -43,6 +43,8 @@ NOINLINE void serve(int n) { if (n) spin(); }
 NOINLINE int through_hook(int a) { return hook(a, 2) + counter / divisor; }
 char line[64];
 NOINLINE int fill(void) { line[0] = 1; return (int)read(0, line, sizeof line); }
+NOINLINE long seven(long a, long b, long c, long d, long e, long f, long g) { return a + b + c + d + e + f + g + counter; }
+NOINLINE long wrap7(long x) { return seven(1, 2, 3, 4, 5, 6, x); }
 NOINLINE int is_upper(int c) { return isupper(c) != 0; }
 NOINLINE int open_as(const char *p, int flags, int mode) { return open(p, flags, mode); }
 NOINLINE int open_read(const char *p) { return open(p, O_RDONLY); }
@@ -59,7 +61,7 @@ int main(int argc, char **argv) {
     char *buf = xmalloc(64);
     int n = no_args() + tail(argc) + three(buf, "x", 3) + interrupted() + would_block() + is_dir(".")
         + count_spaces(argv[0]) + is_quote(argv[0]) + straight(argc) + first_of_name() + (int)get_limit()
-        + fill() + is_upper(argc) + open_as("/dev/null", O_RDONLY, 0) + open_read("/dev/null") + through_hook(argc) + after_call(argc) + depth(argc) + ignores(5, 7) + first_only(argc, 9);
+        + (int)wrap7(argc) + fill() + is_upper(argc) + open_as("/dev/null", O_RDONLY, 0) + open_read("/dev/null") + through_hook(argc) + after_call(argc) + depth(argc) + ignores(5, 7) + first_only(argc, 9);
     stop_child(getpid());
     n += open_log("/dev/null");
     if (got_signal) die("signal\n");
