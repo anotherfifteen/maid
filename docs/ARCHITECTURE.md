@@ -532,6 +532,7 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | morefacts.py | `--facts more`: computed notes beside the code: what a C-library constant means where it is used, which argument registers a function reads, functions that never return, tail calls, loops, what a fixed address holds |
 | operands.py | what an instruction reads and writes, from the decoder: whether anything between two instructions changed what the first one's operands are made of (cfg.py and glosses.py say so in the line) |
 | argregs.py | which argument registers a function reads, by liveness over the call graph: what it may read (a call line lists no other register) and what it is seen to read; where they agree the set is known |
+| stackargs.py | arguments of 32-bit calls: the words a call leaves on the stack, how many of them the function called takes, and the registers it reads |
 | evidence.py | the evidence store |
 | db.py | SQLite schema, transactions, metadata |
 | decompiled.py | import of a decompiler's export as `func.decompile` evidence |

@@ -1188,6 +1188,26 @@ graded test, and the next graded run has them in every arm. Every prompt for a c
 before, so an old `--record-dir` recording no longer replays through it, and the evidence ids of those notes are new. The five graded banks
 replay to the same verdicts. Making the views of a large C program takes no longer (`git`, 600 functions, run side by side: 177 s before, 118 s now).
 
+### The same for 32-bit code (2026-12-25)
+
+A call in 32-bit x86 code had no argument note at all. It has one now (`stackargs.py`): "{args by 4-byte stack word: 1st = 5,
+2nd = esi}", with the registers the function reads if a compiler passed some there. Where maid cannot tell how many words the
+function takes, the note says only "{4-byte words on the stack at the call, any stack arguments first: ...}". Checked on 50 32-bit
+builds of bzip2, Lua, lz4, brotli and tinyxml2 (gcc, clang and MinGW, several levels), none of them a bench program:
+
+| | checked | wrong |
+|---|---|---|
+| words and registers, by a second reading of the code (`bench/checks/stackcheck.py`, run by viewcheck) | 278,103 | 0 |
+| words listed that the function called does not take, by its debug information | 119,909 | 0 |
+| values against the registers and memory of 44 real runs under gdb, at 18,226 calls | 65,596 | 0 |
+
+A further 24,924 values in those runs could not be read back at the call, because what they were copied from had changed or was not
+kept. For the number of words a function takes, against debug information at -O2: gcc 785 equal, 351 fewer (parameters never read, or passed in
+registers), 74 not stated, 0 more; clang 822, 280, 42 and 0. In MinGW builds the number is mostly not known, so those notes use
+the second wording.
+
+No model has been graded with these notes. 64-bit code reads as before.
+
 ## Computed contracts and option lines, against runs of the code (2026-12-25)
 
 `bench/runcheck.py` runs every function 24 times on made-up arguments and memory in maid's own interpreter, answers each call

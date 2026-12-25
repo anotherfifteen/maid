@@ -66,7 +66,8 @@ def note(text: str, takes=None, **kw) -> str | None:
     return call_args(c, c.insns, len(c.insns) - 1, takes)
 
 
-def linked(folder, funcs: dict[str, str], extra: str = "", obj: bool = False) -> tuple[Binary, dict[str, int]]:
+def linked(folder, funcs: dict[str, str], extra: str = "", obj: bool = False,
+           bits: int = 64) -> tuple[Binary, dict[str, int]]:
     """(an ELF of the named functions, laid one after the other, name -> address). obj: left an object file."""
     if shutil.which("as") is None or shutil.which("ld") is None:
         pytest.skip("binutils not available")
@@ -74,9 +75,9 @@ def linked(folder, funcs: dict[str, str], extra: str = "", obj: bool = False) ->
     for name, text in funcs.items():
         lines += [f".globl {name}", f".type {name},@function", f"{name}:", *text.split(";"), f".size {name},.-{name}"]
     o, exe = os.path.join(folder, "a.o"), os.path.join(folder, "a.elf")
-    subprocess.run(["as", "--64", "-o", o], input="\n".join(lines) + "\n" + extra.replace(";", "\n") + "\n",
+    subprocess.run(["as", f"--{bits}", "-o", o], input="\n".join(lines) + "\n" + extra.replace(";", "\n") + "\n",
                    text=True, check=True, capture_output=True)
     if not obj:
-        subprocess.run(["ld", "-e", next(iter(funcs)), "-o", exe, o], check=True, capture_output=True)
+        subprocess.run(["ld", "-m", "elf_i386" if bits == 32 else "elf_x86_64", "-e", next(iter(funcs)), "-o", exe, o], check=True, capture_output=True)
     b = Binary(o if obj else exe)
     return b, {v[0]: a for a, v in b.symbols.items() if v[0] in funcs}

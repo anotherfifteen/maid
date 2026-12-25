@@ -548,8 +548,13 @@ class Tools:
                 notes.append(glosses.import_note(c.name + self.b.slot_suffix))
             return " ".join(n for n in notes if n) or None
 
-        def args(k: int) -> str | None:  # 32-bit code passes arguments on the stack
-            if self.b.bitness != 64 or insns[k].flow == "icall" and callees.at(self.b, insns[k].addr) is None:
+        def args(k: int) -> str | None:
+            if self.b.bitness == 32:
+                try:
+                    return glosses.call_args(self.b, insns, k)
+                except Exception:  # noqa: BLE001 - a note is optional: a bug here costs it, not the listing
+                    return None
+            if insns[k].flow == "icall" and callees.at(self.b, insns[k].addr) is None:
                 return None
             try:
                 takes = argregs.at_call(self.b, insns[k])

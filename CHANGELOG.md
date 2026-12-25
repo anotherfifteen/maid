@@ -57,6 +57,10 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- Calls in 32-bit code show their arguments, as those in 64-bit code do: "{args by 4-byte stack word: 1st = 5, 2nd = esi}", with the
+  registers the function called reads. Where the number of arguments is not known the note says so (`stackargs.py`). Checked
+  against debug information and real runs, with none found wrong (docs/ACCURACY.md); no model graded with it yet. The interface list now
+  reads getopt strings and exit codes in 32-bit programs too.
 - maid recognizes the constants of SM3 and ZUC (Chinese standards) and of Kuznyechik and Streebog (Russian
   standards). The last two share an S-box, which alone names neither.
 - The report says what every function takes, returns, changes and calls, and what each command-line option does, which

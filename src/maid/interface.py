@@ -94,6 +94,7 @@ def _around(b, addr: int) -> list:
 _ARG_RE = re.compile(r"(\d)(?:st|nd|rd|th) (\w+) = (address 0x[0-9a-f]+|0x[0-9a-f]+|-?\d+)")
 
 
+_WORD_ARG_RE = re.compile(r"(\d+)(?:st|nd|rd|th) = (address 0x[0-9a-f]+|0x[0-9a-f]+|-?\d+)(?=,|\})")
 _REG_ARG_RE = re.compile(r"(\d)(?:st|nd|rd|th) (\w+) = (r\w+|e\w+)(?=,|\})")  # the register itself, as it is at the call
 _LEA_RE = re.compile(r"^lea (\w+), \[")
 _FULL = {"ebx": "rbx", "ebp": "rbp", "r12d": "r12", "r13d": "r13", "r14d": "r14", "r15d": "r15"}
@@ -106,6 +107,12 @@ def _args(b, insns: list, k: int) -> dict[int, str]:
     if insns[k].flow != "call":  # a call through the import's GOT slot reads its arguments the same way
         insns = [*insns[:k], dataclasses.replace(insns[k], flow="call")]
     text = call_args(b, insns, k) or ""
+    if b.bitness == 32:  # words on the stack: a constant address is pushed as a plain number
+        out = {}
+        for m in _WORD_ARG_RE.finditer(text):
+            n = None if m[2].startswith("address") else int(m[2], 0)
+            out[int(m[1])] = f"address {n:#x}" if n is not None and b.section_for(n) is not None else m[2]
+        return out
     out = {int(m[1]): m[3] for m in _ARG_RE.finditer(text)}
     for m in _REG_ARG_RE.finditer(text):
         n, reg = int(m[1]), _FULL.get(m[3], m[3])
