@@ -901,6 +901,29 @@ can hint at it. In its favour, an earlier run on another program with the 4B wen
 10's first gain shrank on fresh programs, so expect this one may too. These claims are now read and can't test a
 later change.
 
+## Names for Windows calls, and four checks from how LLM-written malware goes wrong (2026-12-25)
+
+smelly_vx listed what gives LLM-written Windows malware away: text converted between UTF-8 and UTF-16 for no
+reason, one function imported and the next looked up by name, system calls written for ntdll.dll and not for win32u.dll, the
+PEB read only for its module list, and plain-text notes left in the program. maid does not try to say who wrote a
+program. Each habit is a place where a small model misreads code, so each was checked on a test program with all of
+them (`tests/fixtures/win_calls.c`).
+
+The largest fault it showed was maid's own: in the block view every Windows import call read as a call through an
+unknown pointer. Import calls named there, first 250 functions of six Windows programs, before and after: **0 and
+855**. Calls through a register or memory named in the disassembly of seven programs: 594 and 669 of 907; with
+argument notes: 0 and 312.
+
+- **Are the names right?** Two stripped Linux programs (ripgrep, uv) were run under a debugger: all 197 register calls
+  that ran and that maid had named went to the function it named.
+- **Graded claims:** the five banks replay to the same verdicts, no true claim lost and no false one caught. They are all
+  Linux programs, so they cannot show what this does for Windows.
+- **Rules-only runs** of eight programs (six Windows): no claim newly refused, 33 true ones recovered.
+- **VX-API bench:** unchanged, no false debugger check.
+- **Not measured:** whether the 9B writes truer claims about Windows programs with these names in front of it. That needs a
+  blind-graded run on Windows programs; so far only two small ones, in the diverse set, have been graded. Nothing here
+  moves the target's number.
+
 ## The target (set 2026-12-24): nine in ten claims true on tools maid has never seen
 
 The project's owner set the goal: accuracy of at least 90%. This is what that means here, fixed before the

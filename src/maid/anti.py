@@ -121,6 +121,13 @@ PEB_FIELDS = {
 }
 # the process heap's Flags and ForceFlags (Vista and later), set differently under a debugger
 HEAP_FLAGS = {64: {0x70: "Flags", 0x74: "ForceFlags"}, 32: {0x40: "Flags", 0x44: "ForceFlags"}}
+# fields of RTL_USER_PROCESS_PARAMETERS, each UNICODE_STRING also by its Buffer
+PARAM_FIELDS = {
+    64: {0x38: "CurrentDirectory", 0x40: "CurrentDirectory", 0x60: "ImagePathName", 0x68: "ImagePathName",
+         0x70: "CommandLine", 0x78: "CommandLine", 0x80: "Environment"},
+    32: {0x24: "CurrentDirectory", 0x28: "CurrentDirectory", 0x38: "ImagePathName", 0x3C: "ImagePathName",
+         0x40: "CommandLine", 0x44: "CommandLine", 0x48: "Environment"},
+}
 # information classes that reveal a debugger; other classes of the same call are ordinary queries
 DEBUG_CLASSES = {
     "NtQueryInformationProcess": {7: "ProcessDebugPort", 0x1E: "ProcessDebugObjectHandle", 0x1F: "ProcessDebugFlags"},
@@ -202,10 +209,37 @@ def _peb_read(insns, k):
                         break
                     if re.match(r"\w+ " + dst[1] + r"\b", q[2][2]) or q[2][2].startswith(("call", "ret", "jmp")):
                         break
+            if cat == "peb_params":
+                dst = re.match(r"mov (\w+), ", text)
+                for q in insns[j + 1:j + 7] if dst else ():
+                    name = PARAM_FIELDS[bits].get(_deref(q[2][2], dst[1]))
+                    if name:
+                        return (cat, f"loads the process environment block {where}, reads {what} at {p[2][1]} and the "
+                                f"{name} in them at {q[2][1]}", cites + [(q[0]["ev_id"], q[1], q[2][1])])
+                    if re.match(r"\w+ " + dst[1] + r"\b", q[2][2]) or q[2][2].startswith(("call", "ret", "jmp")):
+                        break
             return (cat, f"loads the process environment block {where} and reads {what} at {p[2][1]}", cites)
         if text.startswith(("call", "ret", "jmp")) or re.match(r"\w+ " + reg + r"\b", text):
             break  # the register is overwritten (or control leaves) before a field is read
     return ("peb", f"loads the process environment block {where}; which field it reads is not shown", cites)
+
+
+def peb_notes(rows: list[tuple[int, str, str]], bits: int) -> dict[int, str]:
+    """Instruction address -> what it reads from the PEB, for the disassembly the writer sees. rows: (address,
+    text, note) of a function's instructions. Any PEB read used to look alike to the model, and most are the
+    module list a hand-made GetProcAddress walks, not a debugger check."""
+    insns = [({"ev_id": ""}, "", ("", f"{a:#x}", text, note)) for a, text, note in rows]
+    out: dict[int, str] = {}
+    for k, (_, _, m) in enumerate(insns):
+        if not (_PEB_LOAD.match(m[2]) or _TEB_LOAD.match(m[2]) or "-bit PEB}" in m[3]):
+            continue
+        hit = _peb_read(insns, k)
+        if hit is None:
+            continue
+        fields = re.findall(r"(?:reads|and) (its [^,]*?(?:\([^)]*\))?|the [\w' ]+?) at (0x[0-9a-f]+)", hit[1])
+        for what, at in fields:
+            out[int(at, 16)] = "{PEB: reads " + what + "}"
+    return out
 
 
 def _class_before(insns, k):
@@ -345,7 +379,8 @@ def checks(recs: list[dict], windows: bool = True) -> list[tuple[str, str, list[
         addr, insn, note = m[1], m[2], m[3] or ""
         cite = (r["ev_id"], line, addr)
         op = insn.split(" ", 1)[0]
-        for im in IMPORT_RE.finditer(line):
+        # `mov rbx, [Sleep]` loads the pointer; the call through rbx carries the name too (callees.py)
+        for im in IMPORT_RE.finditer(line) if op in ("call", "jmp") else ():
             raw = im[1] or im[2]
             name = _base(raw)
             sym = im[0].strip("<>").removeprefix("call ")

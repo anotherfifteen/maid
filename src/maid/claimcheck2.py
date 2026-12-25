@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import re
 
+from . import callees
 from . import symex as sx
 from .symex import S
 
@@ -421,7 +422,7 @@ class MoreShapes:
             paths = self.paths(f)
             if not paths or any(p.end not in ("ret", "exit", "tail") for p in paths):
                 continue  # a loop or a cut path: a site may run any number of times
-            if any(i.flow in ("icall", "ijump") for i in self.b.decode(f.lo, f.hi)):
+            if any(i.flow in ("icall", "ijump") and callees.at(self.b, i.addr) is None for i in self.b.decode(f.lo, f.hi)):
                 continue
             want = callee.lower()
             tgt = int(want[4:], 16) if want.startswith("sub_") else None

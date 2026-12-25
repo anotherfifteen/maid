@@ -1,0 +1,184 @@
+"""Calls through a register or a looked-up pointer get the name of what they call, and the checks that rest on it.
+
+smelly_vx's notes on LLM-written Windows malware (2026-12-25) name the habits: text converted between UTF-8 and
+UTF-16 for no reason, one function imported and the next looked up with GetProcAddress, system calls written for
+ntdll.dll and not for win32u.dll, the PEB read only for its module list, and plain-text notes left in the program.
+Each is a place where a small model misreads the code, so each has a computed name or check here.
+"""
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+import maid.db as db
+from maid import callees
+from maid.binary import Binary
+from maid.evidence import EvidenceStore
+from maid.inventory import function_starting
+from maid.tools import Tools
+from maid.validator import Validator
+
+FIX = Path(__file__).parent / "fixtures"
+DLLS = {"kernel32": "CreateFileA CreateFileW CloseHandle MultiByteToWideChar WideCharToMultiByte OutputDebugStringA "
+                    "LoadLibraryA GetModuleHandleA GetProcAddress CreateMutexA GetLastError ExitProcess"}
+
+
+class Prog:
+    def __init__(self, path):
+        self.b = Binary(str(path))
+        self.names = {(v[0] if isinstance(v, tuple) else v): k for k, v in self.b.symbols.items()}
+        self.store = EvidenceStore(db.connect(":memory:"), self.b.sha256)
+        self.tools = Tools(self.b, self.store)
+        self.v = Validator(self.store, self.b.known_names())
+
+    def ev(self, name, tool="disasm"):
+        f = function_starting(self.b, self.names[name])
+        return self.tools.cfg_view(f.lo) if tool == "cfg" else self.tools.disasm_range(f.lo, f.hi)[0]
+
+    def text(self, name, tool="disasm"):
+        return self.store.get(self.ev(name, tool))["text"]
+
+    def errors(self, name, claim, quote="call"):
+        ev = self.ev(name)
+        line = next(ln for ln in self.store.get(ev)["text"].splitlines()[1:] if quote in ln or (quote == "call" and "jmp" in ln))
+        r = self.v.check({"claim": claim, "kind": "behavior", "confidence": "high",
+                          "cites": [{"ev": ev, "quote": line}]})
+        return [] if r.ok else r.errors
+
+
+@pytest.fixture(scope="module")
+def win(tmp_path_factory):
+    link = shutil.which("lld-link") or shutil.which("lld-link-18")
+    if not link or not shutil.which("clang"):
+        pytest.skip("needs clang and lld-link")
+    d = tmp_path_factory.mktemp("win")
+
+    def run(*cmd):
+        subprocess.run(cmd, check=True, capture_output=True, cwd=d)
+    for dll, names in DLLS.items():
+        (d / f"{dll}.def").write_text(f"LIBRARY {dll}.dll\nEXPORTS\n" + "\n".join(names.split()) + "\n")
+        run(link, "/lib", f"/def:{dll}.def", "/machine:x64", f"/out:{dll}.lib")
+    run("clang", "-target", "x86_64-pc-windows-msvc", "-O1", "-c", str(FIX / "win_calls.c"), "-o", "w.obj")
+    run(link, "/nologo", "/entry:start", "/subsystem:console", "/machine:x64", "/nodefaultlib", "w.obj",
+        "kernel32.lib", "/debug:symtab", "/out:w.exe", "/pdb:w.pdb")
+    return Prog(d / "w.exe")
+
+
+@pytest.fixture(scope="module")
+def elf(tmp_path_factory):
+    if not shutil.which("gcc"):
+        pytest.skip("needs gcc")
+    d = tmp_path_factory.mktemp("elf")
+    (d / "a.c").write_text("""#include <dlfcn.h>
+#include <stdlib.h>
+#define FN __attribute__((noinline))
+static int (*g_puts)(const char *); static int (*g_two)(const char *);
+FN int direct(void) { int (*f)(const char *) = dlsym(0, "puts"); return f ? f("x") : 0; }
+FN void setup(int k) { g_puts = dlsym(0, "puts"); g_two = dlsym(0, "puts"); if (k) g_two = dlsym(0, "perror"); }
+FN int stored(void) { return g_puts("y"); }
+FN int either(void) { return g_two("z"); }
+FN int chosen(int k) { int (*f)(const char *) = dlsym(0, k ? "puts" : "perror"); return f("w"); }
+FN int given(int (*f)(int)) { return f(3) + 1; }
+int main(int c, char **v) { setup(c); return direct() + stored() + either() + chosen(c) + given(abs); }
+""")
+    subprocess.run(["gcc", "-O1", "-o", "a", "a.c", "-ldl"], check=True, capture_output=True, cwd=d)
+    return Prog(d / "a")
+
+
+def named(p, name):
+    f = function_starting(p.b, p.names[name])
+    return sorted(c.name for a, c in callees.callees(p.b, f).items() if f.lo <= a < f.hi and c.how == "looked up")
+
+
+def test_a_looked_up_pointer_has_the_name_it_was_looked_up_by(win, elf):
+    assert named(win, "screen") == ["EnumDisplaySettingsW"]
+    assert named(win, "nap") == ["NtDelayExecution"]  # stored in a variable by another function
+    assert named(elf, "direct") == ["puts"] and named(elf, "stored") == ["puts"]
+
+
+def test_a_pointer_that_may_be_another_function_has_no_name(win, elf):
+    assert named(win, "pick") == []  # an argument
+    assert named(elf, "either") == []  # two lookups write the variable
+    assert named(elf, "chosen") == []  # the name itself is chosen at run time
+    assert named(elf, "given") == []
+
+
+def test_imports_are_named_in_the_block_view(win):
+    view = win.text("open_twice", "cfg")
+    for name in ("CreateFileA", "MultiByteToWideChar", "CreateFileW", "WideCharToMultiByte", "OutputDebugStringA"):
+        assert f"{name}@iat" in view, view
+    assert "pointer looked up by that name" in win.text("nap")
+
+
+def test_code_after_exitprocess_is_not_reached(win):
+    assert "ExitProcess@iat" in win.text("start", "cfg")
+
+
+def test_notes_say_which_table_a_system_call_is_for_and_which_peb_field_is_read(win):
+    assert "ntdll.dll" in win.text("stub_nt") and "win32k" not in win.text("stub_nt")
+    assert "win32k" in win.text("stub_gui")
+    assert "{PEB: reads its ProcessParameters}" in win.text("params")
+
+
+TRUE = [
+    ("open_twice", "sub_{} converts the path to UTF-16 with MultiByteToWideChar@iat."),
+    ("open_twice", "It converts UTF-8 text to UTF-16 with MultiByteToWideChar and back to UTF-8 with WideCharToMultiByte."),
+    ("open_twice", "sub_{} calls CreateFileW with a UTF-16 path."),
+    ("open_twice", "sub_{} opens the file with the ANSI version CreateFileA."),
+    ("open_twice", "sub_{} converts the wide string to UTF-8 with WideCharToMultiByte."),
+    ("open_twice", "sub_{} passes the wide path to WideCharToMultiByte."),
+    ("screen", "sub_{} calls EnumDisplaySettingsW through the looked-up pointer."),
+    ("nap", "sub_{} calls NtDelayExecution."),
+    ("setup", 'sub_{} calls GetProcAddress to look up "NtDelayExecution" and stores the pointer.'),
+    ("note", "sub_{} prints a debug message with OutputDebugStringA."),
+]
+FALSE = [
+    ("open_twice", "sub_{} converts the path to UTF-16 using WideCharToMultiByte@iat.", "UTF-16 text to 8-bit"),
+    ("open_twice", "MultiByteToWideChar converts the wide string to UTF-8.", "8-bit text to UTF-16"),
+    ("open_twice", "sub_{} calls CreateFileA with a wide-character path.", "takes 8-bit"),
+    ("open_twice", "sub_{} calls CreateFileW with an ANSI path string.", "takes UTF-16"),
+    ("setup", "sub_{} calls NtDelayExecution to pause.", "only as a string"),
+    ("note", "sub_{} injects code into another process.", "role injection"),
+]
+
+
+@pytest.mark.parametrize("name,claim", TRUE)
+def test_true_claims_pass(win, name, claim):
+    assert win.errors(name, claim.format(f"{win.names[name]:x}")) == []
+
+
+@pytest.mark.parametrize("name,claim,why", FALSE)
+def test_false_claims_are_refused(win, name, claim, why):
+    assert why in " ".join(win.errors(name, claim.format(f"{win.names[name]:x}")))
+
+
+def test_a_peb_read_of_the_start_parameters_is_no_debugger_check(win):
+    a = f"{win.names['params']:x}"
+    assert any("anti-debug" in e for e in win.errors("params", f"sub_{a} detects a debugger.", "gs:"))
+    assert win.errors("params", f"sub_{a} reads the PEB's ProcessParameters pointer.", "gs:") == []
+
+
+def test_microsoft_cxx_names_are_read_whole():
+    # 33 true rule-made facts about one small Windows tool were refused: "XZ@iat is not on the cited line"
+    from maid.validator import AT_RE, BIND_RE
+    name = "?flush@?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@XZ@iat"
+    assert AT_RE.findall(f"sub_1 calls {name} at 0x10.") == [name]
+    assert BIND_RE.findall(f"sub_1 calls {name} at 0x10 and puts@plt at 0x20.") == [(name, "0x10"), ("puts@plt", "0x20")]
+
+
+def test_a_function_named_in_a_message_is_not_a_call():
+    from maid.purpose import _no_prose
+    line = '0x10: call 0x20  ; "name" <puts@plt> "could not open file" "CreateFileA" "GET / HTTP/1.1"'
+    assert _no_prose(line) == '0x10: call 0x20  ; "name" <puts@plt> "" "CreateFileA" "GET / HTTP/1.1"'
+
+
+def test_an_argument_copied_from_a_register_overwritten_since_says_so():
+    from types import SimpleNamespace as I
+    from maid.glosses import call_args
+
+    def ins(addr, text, flow="other"):
+        return I(text=text, flow=flow, refs=[], addr=addr)
+    code = [ins(0x10, "mov rcx, rax"), ins(0x13, "mov rax, rbx"), ins(0x16, "call rax", "icall")]
+    assert call_args(code, 2, win64=True) == "{args: 1st rcx = rax as it was at 0x10}"

@@ -25,6 +25,7 @@ import re
 import sqlite3
 from dataclasses import asdict, dataclass
 
+from . import callees
 from .binary import Binary
 from .db import set_meta, to_db, tx
 from .inventory import function_at
@@ -139,6 +140,11 @@ def _indirect(b: Binary, tools, insns, k, ins, lo, tables, resolving) -> Site:
     if loaded is not None:
         r, table = loaded
         return site("pointer table", "candidates", f"table at {r:#x} loaded just before: {', '.join(table)}")
+    c = callees.at(b, ins.addr)
+    if c is not None:
+        if c.how == "looked up":
+            return site("dynamic api", "resolved", f"{c.name}, looked up by name at {c.at:#x}")
+        return site("import", "resolved", c.label(b))
     if lo is not None and lo in resolving:
         return site("dynamic api", "unresolved", "the function calls a run-time symbol resolver "
                     "(GetProcAddress, dlsym or similar); the target is probably an API it looked up")

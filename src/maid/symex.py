@@ -880,6 +880,14 @@ class Executor:
         n = self.b.name_of(target)
         return n.split("@")[0] if n else f"sub_{target:x}"
 
+    def indirect(self, at: int) -> str | None:
+        """The function an indirect call reaches, when code proves it (callees.py)."""
+        if not hasattr(self.b, "got_names"):
+            return None
+        from . import callees
+        c = callees.at(self.b, at)
+        return c.name if c else None
+
     def fetch(self, pc: int):
         ins = self._dec.get(pc)
         if ins is None:
@@ -963,7 +971,7 @@ class Executor:
                 off = signed(d.a[0], d.w)
                 if -nbytes < off < sn:
                     return self.fresh("overlap", nbytes * 8)
-        if a.op == "c":
+        if a.op == "c" and a.a[0] not in getattr(self.b, "got_names", {}):  # the loader fills an import's slot
             sec = self.b.section_for(a.a[0])
             if sec is not None and not sec.nobits and "w" not in (sec.flags or "").lower():
                 raw = self.b.read(a.a[0], nbytes)
@@ -1202,7 +1210,7 @@ class Executor:
         return [self.load(s, trunc(add(sp, C(4 * k, 64)), 32), 4, 0) for k in range(4)]
 
     def _call(self, s: _State, ins, target: int | None, at: int) -> X:
-        name = self.name(target)
+        name = self.name(target) if target is not None else self.indirect(at)
         args = self._args(s)
         if self.bits == 32:
             s.derefs = s.derefs[:-4]  # reading the arguments is not the function using memory

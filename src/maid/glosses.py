@@ -95,7 +95,50 @@ IMPORTS: dict[str, str] = {
     "CreateFileW": "opens or creates a file: CreateFileW(path, access, share, sa, disposition, ...)",
     "Sleep": "waits a number of milliseconds: Sleep(ms)",
     "ExitProcess": "ends the process: ExitProcess(code)",
+    "MultiByteToWideChar": "converts 8-bit text to UTF-16: "
+                           "MultiByteToWideChar(codepage, flags, from, from_len, to, to_len)",
+    "WideCharToMultiByte": "converts UTF-16 text to 8-bit text: "
+                           "WideCharToMultiByte(codepage, flags, from, from_len, to, to_len, default, used*)",
+    "CreateMutexA": "creates or opens a named mutex: CreateMutexA(sa, owner, name)",
+    "CreateMutexW": "creates or opens a named mutex: CreateMutexW(sa, owner, name)",
+    "OpenMutexA": "opens an existing mutex: OpenMutexA(access, inherit, name)",
+    "OpenMutexW": "opens an existing mutex: OpenMutexW(access, inherit, name)",
+    "GetModuleHandleA": "returns the base of a DLL that is already loaded: GetModuleHandleA(name)",
+    "GetModuleHandleW": "returns the base of a DLL that is already loaded: GetModuleHandleW(name)",
+    "GetModuleFileNameA": "writes a module's path to buf: GetModuleFileNameA(module, buf, n)",
+    "GetModuleFileNameW": "writes a module's path to buf: GetModuleFileNameW(module, buf, n)",
+    "CloseHandle": "closes a handle: CloseHandle(handle)",
+    "GetLastError": "returns the last error code",
+    "OpenProcess": "opens another process: OpenProcess(access, inherit, pid)",
+    "VirtualAllocEx": "allocates memory in another process: VirtualAllocEx(process, addr, size, type, protect)",
+    "CreateThread": "starts a thread in this process: CreateThread(sa, stack, start, param, flags, id*)",
+    "DeleteFileA": "deletes a file: DeleteFileA(path)",
+    "DeleteFileW": "deletes a file: DeleteFileW(path)",
+    "CopyFileA": "copies a file: CopyFileA(from, to, fail_if_exists)",
+    "CopyFileW": "copies a file: CopyFileW(from, to, fail_if_exists)",
+    "NtDelayExecution": "waits; the interval counts 100 ns units, negative for a relative time: "
+                        "NtDelayExecution(alertable, interval*)",
+    "NtClose": "closes a handle: NtClose(handle)",
 }
+
+# exports that differ only in the text they take: the A form 8-bit text in the ANSI code page, the W form UTF-16
+_TEXT_FORM = re.compile(r"[A-Za-z]\w*[a-z0-9](?:Ex)?([AW])\Z")
+
+
+def text_form(name: str) -> str | None:
+    """"A" or "W" when name is one of a pair of Windows exports that differ in that letter, else None."""
+    m = _TEXT_FORM.match(name)
+    if not m:
+        return None
+    from .apihash import export_names
+    global _EXPORTS
+    if _EXPORTS is None:
+        _EXPORTS = frozenset(n for names in export_names().values() for n in names)
+    return m[1] if name[:-1] + "A" in _EXPORTS and name[:-1] + "W" in _EXPORTS else None
+
+
+_EXPORTS: frozenset[str] | None = None
+_FORM_NOTE = {"A": "its text arguments are 8-bit (ANSI)", "W": "its text arguments are UTF-16"}
 
 _SUFFIX_RE = re.compile(r"@(?:plt|got|iat|stub|reloc)$")
 
@@ -138,6 +181,9 @@ def import_note(name: str) -> str | None:
         if d:
             what = CXX_IMPORTS.get(d.split("(")[0])
             text = f"C++ {d[:160]}" + (f": {what}" if what else "")
+    form = text_form(bare) if name.endswith("@iat") else None
+    if form:
+        text = f"{text}; {_FORM_NOTE[form]}" if text else _FORM_NOTE[form]
     return f"{{{text}}}" if text else None
 
 
@@ -145,6 +191,25 @@ CXX_IMPORTS = {"operator new": "allocates memory", "operator new[]": "allocates 
                "operator delete": "frees memory allocated by operator new",
                "operator delete[]": "frees memory allocated by operator new[]",
                "__cxa_throw": "throws a C++ exception"}
+
+
+def syscall_note(insns: list, k: int) -> str | None:
+    """Which part of Windows a direct system call asks, from the number put in eax just before it: bits 12-13
+    pick the table, 0 for ntoskrnl (what ntdll's stubs call), 1 for win32k (what win32u's call). The number
+    of one service changes between Windows builds, so no service is named."""
+    for ins in reversed(insns[max(0, k - 6):k]):
+        m = re.match(r"mov eax, (0x[0-9a-f]+|\d+)$", ins.text)
+        if m:
+            n = int(m[1], 0)
+            if n < 0x1000:
+                return f"{{system call {n:#x}: a kernel service, as ntdll.dll's stubs call}}"
+            if n < 0x2000:
+                return f"{{system call {n:#x}: a win32k (window and graphics) service, as win32u.dll's stubs call, not ntdll.dll's}}"
+            return None
+        d = _DEST_RE.match(ins.text)
+        if ins.flow != "other" or d and d[1] not in _KEEPS_DEST and _family(d[2]) == "a":
+            return None
+    return None
 
 
 def idiom_note(text: str, imms: tuple[int, ...] = ()) -> str | None:
@@ -189,6 +254,24 @@ _KEEPS_DEST = {"cmp", "test", "push", "bt"}  # read their first operand, never w
 _BACK = 12  # instructions to look back from a call
 
 
+def _family(reg: str) -> str:
+    m = re.fullmatch(r"r(\d+)[dwb]?", reg)
+    return m[0].rstrip("dwb") if m else reg.lstrip("re")[:2].removesuffix("l").removesuffix("x")
+
+
+def _changed(insns: list, j: int, k: int, src: str) -> str | None:
+    """src when a register it names is written between insns[j], which copies it, and the call at insns[k]:
+    after `mov rcx, rax; mov rax, [slot]` the argument is the old rax, not the one the call line shows."""
+    if "[" in src and not re.match(r"\[", src):
+        return None  # a load: what it read stays read
+    fams = {_family(r) for r in re.findall(r"\b(?:r\d+[dwb]?|[re]?[abcd]x|[re]?[sd]i|[re]?[sb]p)\b", src)}
+    for ins in insns[j + 1:k]:
+        m = _DEST_RE.match(ins.text)
+        if m and m[1] not in _KEEPS_DEST and _family(m[2]) in fams:
+            return src
+    return None
+
+
 def call_args(insns: list, k: int, win64: bool = False) -> str | None:
     """Which value each argument register gets before the call at insns[k], read back to the previous
     call or jump: {args: 1st edi = 3, 2nd rsi = rdi}. The graded 4B run swapped argument order
@@ -196,7 +279,7 @@ def call_args(insns: list, k: int, win64: bool = False) -> str | None:
     rdi, rsi, rdx, rcx, r8, r9 and Windows x64 rcx, rdx, r8, r9, which a small model does not keep
     straight. Only registers set in that window are named: one not listed is passed through unchanged
     or set before an earlier branch, and the note says nothing about it."""
-    if insns[k].flow != "call":
+    if insns[k].flow not in ("call", "icall"):
         return None
     order = _ARGS_WIN64 if win64 else _ARGS_SYSV
     found: dict[int, str] = {}
@@ -217,6 +300,8 @@ def call_args(insns: list, k: int, win64: bool = False) -> str | None:
             found[slot] = f"{dest} = address {ins.refs[0]:#x}" if ins.refs else f"{dest} = address {src.strip('[]')}"
         elif mn == "lea" and re.match(r"\[(?:rsp|rbp|esp|ebp)\b", src):
             found[slot] = f"{dest} = address of stack {src.strip('[]')}"
+        elif (old := _changed(insns, j, k, src)) is not None:
+            found[slot] = f"{dest} = {src.strip('[]') if mn == 'lea' else old} as it was at {ins.addr:#x}"
         elif mn == "lea":  # arithmetic on registers, no memory read: [rdi+1] is rdi + 1
             found[slot] = f"{dest} = {src.strip('[]')}"
         elif mn in ("mov", "movzx", "movsx", "movsxd") and src.startswith(("[", "qword", "dword", "word", "byte")):

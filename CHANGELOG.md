@@ -18,8 +18,25 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   this; an older export still imports. The decompiler's address-bearing names are rewritten to maid's on import
   (`FUN_00105c40` becomes `sub_5c40`). Opt-in as before; whether it makes the claims truer is being measured.
 
+- Calls through a pointer have names where the code settles them (`callees.py`): an import loaded into a register
+  first, or a pointer `GetProcAddress` or `dlsym` looked up under a fixed name, also when another function stored
+  it. Windows imports are named in the block view too, where every one of them used to read as a call through a
+  pointer, and get the same argument notes Linux imports have. A pointer that could be something else stays
+  unnamed.
+- Notes for Windows code: which way a text conversion goes, whether a function takes 8-bit or UTF-16 text, which
+  field of the process environment block is read, and whether a system call number belongs to the kernel
+  (ntdll.dll) or to win32k (win32u.dll).
+- The claim gate refuses four more false readings: a text conversion said to go the wrong way, an `A` function given
+  wide text or a `W` function 8-bit text, "calls X" where the cited code only holds X's name as a string, and
+  "detects a debugger" from a process-environment read of some other field. A function named inside a printed
+  message no longer counts as evidence that the code calls it.
+
 ### Fixed
 
+- True rule-made claims that name a Microsoft C++ import (`?flush@?$basic_ostream@...`) were refused, because the gate
+  read only the end of the name. This cost one small Windows tool 33 facts.
+- An argument note no longer says a register still holds the value it was copied from when that register was
+  overwritten before the call.
 - Five kinds of true claims the rules write were refused by the claim gate (found on rules-only runs of xz,
   openssl, bash, as, git and perl, 2026-12-24). A key word inside a quoted message ("generating random key
   material") was taken for a claim about a key; "unreferenced" or "is not used" inside one for a claim that

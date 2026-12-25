@@ -218,6 +218,19 @@ _CFG_LOOP = re.compile(r"(?i)\bloop\b|\bback ?edge\b|goto B(\d+)")
 CONCLUSIONS = ("sig.match", "kb.match", "crypto.keys", "crypto.try", "config.extract", "rules.proven", "note.write",
                "payload.scan", "decode.emulate", "hash.identify", "vm.handlers", "flow.trace")
 CODE = ("disasm.range", "cfg.view", "func.decompile")
+# roles that a call shows: an API or C function named inside a message ("cannot open %s", or the notes LLM-written
+# payloads leave in plain text, "[*] WriteProcessMemory ok") is a word there, not a call. A string that is only
+# a name still counts: that is how a function is looked up.
+CALL_ROLES = {"printer", "network", "exfiltration", "launcher", "command-injection", "anti-debug", "timing", "file",
+              "injection", "loader", "keylogger", "screen-capture", "allocator", "copy"}
+_LITERAL_RE = re.compile(r'"(?:[^"\\\n]|\\.)*"')
+_PEB_LOAD = re.compile(r"\b(?:gs:\[0x60\]|fs:\[0x30\])")
+_PEB_NOTE = re.compile(r"\{PEB: reads [^}]*\}")
+
+
+def _no_prose(text: str) -> str:
+    """text with every quoted string of more than one word blanked, but for a request or address it may send to."""
+    return _LITERAL_RE.sub(lambda m: m[0] if not re.search(r"\s", m[0]) or re.search(r"https?://|HTTP/", m[0]) else '""', text)
 
 
 def _norm(s: str) -> str:
@@ -349,9 +362,9 @@ def check(claim: dict, recs: list[dict]) -> list[str]:
     concl_words = re.sub(r"\[kind=\w+; cites [^\]]*\]", "", concl)
     code_recs = [r for r in recs if r["tool"] in CODE]
     t = plain(text)
-    named = set(re.findall(r"\bcalls? (sub_\w+|[\w.]+@plt)|<(sub_\w+|[\w.]+@plt)>|\bthen (sub_\w+)", quoted + "\n" + concl))
-    named |= set(re.findall(r"\bcalls? ((?:sub_\w+|[\w.]+@plt)(?:,? (?:and |then )?(?:sub_\w+|[\w.]+@plt))+)", t))
-    named = {n for tup in named for x in (tup if isinstance(tup, tuple) else (tup,)) for n in re.findall(r"sub_\w+|[\w.]+@plt", x)}
+    named = set(re.findall(r"\bcalls? (sub_\w+|[\w.]+@(?:plt|iat))|<(sub_\w+|[\w.]+@(?:plt|iat))>|\bthen (sub_\w+)", quoted + "\n" + concl))
+    named |= set(re.findall(r"\bcalls? ((?:sub_\w+|[\w.]+@(?:plt|iat))(?:,? (?:and |then )?(?:sub_\w+|[\w.]+@(?:plt|iat)))+)", t))
+    named = {n for tup in named for x in (tup if isinstance(tup, tuple) else (tup,)) for n in re.findall(r"sub_\w+|[\w.]+@(?:plt|iat)", x)}
     algs = {a.lower() for a in ALG_RE.findall(t)}
     alg_known = any(a in concl.lower() for a in algs)  # a signature or verified note names the algorithm
     errors = []
@@ -367,6 +380,13 @@ def check(claim: dict, recs: list[dict]) -> list[str]:
         subj = _subject(t, t.find(words), code_recs)
         own = "\n".join(ln for r in subj for ln in r["text"].splitlines() if not CANARY_RE.search(ln))
         ground = re.sub(r"\b__(\w+?)_chk\b", r"\1", "\n".join((quoted, concl, own)))  # __memcpy_chk is memcpy
+        if role.id in CALL_ROLES:
+            ground = _no_prose(ground)
+        if role.id in ("anti-debug", "anti-analysis") and (
+                len(set(_PEB_NOTE.findall(ground))) >=
+                len({ln for ln in ground.splitlines() if _PEB_LOAD.search(ln)}) > 0):
+            # each PEB read shows its field: the module list or the command line is no debugger check
+            ground = _PEB_LOAD.sub("", ground)
         ok = bool(role.ground and role.ground.search(ground))
         if role.id == "dispatcher" and not ok:  # a branch that picks which function runs
             picks = re.search(r"\bgoes to\b[^;\n]*\bcalls\b", concl + "\n" + quoted)

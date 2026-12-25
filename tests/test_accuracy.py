@@ -225,7 +225,7 @@ def test_call_lines_say_which_value_goes_in_which_argument():
     def ins(text, flow="other", refs=()):
         return I(text=text, flow=flow, refs=list(refs), addr=0x1000)
     outer = [ins("mov rsi, rdi"), ins("mov edi, 0x3"), ins("call 0x18ea", "call")]
-    assert call_args(outer, 2) == "{args: 1st edi = 0x3, 2nd rsi = rdi}"
+    assert call_args(outer, 2) == "{args: 1st edi = 0x3, 2nd rsi = rdi as it was at 0x1000}"  # edi is 3 by the time of the call
     switch = [ins("lea esi, [rdi+0x1]"), ins("call 0x1974", "call")]
     assert call_args(switch, 1) == "{args: 2nd esi = rdi+0x1}"  # arithmetic, not an address
     flow = [ins("lea rsi, [rsp+0x40]"), ins("mov edx, 0xff"), ins("xor edi, edi"), ins("call 0x10a0", "call")]
