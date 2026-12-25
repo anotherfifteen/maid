@@ -281,6 +281,7 @@ def run(args) -> int:
             os.makedirs(d, exist_ok=True)
             db, ev, sheet = os.path.join(d, "maid.db"), os.path.join(d, "eval.log"), os.path.join(d, "claims.jsonl")
             hosted = ARMS[a] != ("local", None)
+            used = None
             if not os.path.exists(ev) or args.force:
                 if hosted and spent > cap:
                     stopped = True
@@ -292,19 +293,25 @@ def run(args) -> int:
                                   *(["--timeout", str(args.timeout)] if args.timeout else []),
                                   *(["--max-usd", f"{max(0.0, cap - spent):.4f}"] if hosted else []),
                                   *model_args(a, args.local_endpoint, args.effort, names)], ev)
+                # what the relay counted, a failed or cut run included: calls whose answer was lost are in it
+                # and not in the run's database. None when the run was not confined
+                used = confine.last_budget
+                if used is not None:
+                    spent += used.spent
                 if rc not in (0, 1) or not os.path.exists(db):
+                    if hosted and used is None and os.path.exists(db):
+                        spent += run_cost(db)
                     print(f"{a}/{p}: the run failed (exit {rc}); see {ev}", file=sys.stderr)
                     with contextlib.suppress(OSError):
                         os.unlink(ev)
                     continue
-                used = confine.last_budget  # counted by the relay; None when the run was not confined
                 if used is not None and used.refused:  # cut short, so not a measurement of this arm
-                    spent, stopped = spent + used.spent, True
+                    stopped = True
                     print(f"{a}/{p}: stopped at the cap ({_money(cap)}); left out of the results", file=sys.stderr)
                     os.unlink(ev)
                     continue
             if os.path.exists(db):
-                spent += run_cost(db) if hosted else 0.0
+                spent += run_cost(db) if hosted and used is None else 0.0
                 if "spec" in tg[p]:
                     _quiet_main(["selfplay", "grade", "--db", db, "--truth", tg[p]["full"], "--spec", tg[p]["spec"],
                                  "--out", sheet, "--json"], os.path.join(d, "grade.json"))
