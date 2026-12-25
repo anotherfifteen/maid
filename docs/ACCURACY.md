@@ -898,8 +898,39 @@ base with the interval above 0 (tools resampled, paired), and no fewer true stat
 too gives +13 [-3, 30], which includes no gain at all. One grader, who also built the change; the arm was hidden but wording
 can hint at it. In its favour, an earlier run on another program with the 4B went the same way (83/118 to 76/87,
 [CALIBRATION.md](CALIBRATION.md)); it was dropped then because the judge of the time lost the gain. Iteration
-10's first gain shrank on fresh programs, so expect this one may too. These claims are now read and can't test a
+10's first gain shrank on fresh programs, and this one did too: see the repeat below. These claims are now read and can't test a
 later change.
+
+### The repeat on ten more tools (2026-12-25): the gain holds, and is smaller
+
+Same method, plan written before the run and verdicts saved before the key was opened. Ten more Ubuntu tools nobody
+had read claims about (symlinks, buffer, tofrodos, pmccabe, ascii2uni, fatsort, ed, diffstat, pipemeter, rinetd), 12
+claims a tool and arm, 360 in all, main e6eac12. This time thinking first also ran without the facts. The rule: the
+default is confirmed if its interval against the old behaviour (tools resampled, paired) is above 0, and goes back
+off if the difference is 0 or less; the facts go off if thinking first alone does as well.
+
+| arm | true as written | against old | stated claims true | sure claims true | true stated claims, estimated |
+|---|---|---|---|---|---|
+| old | 72/120 (60%) | | 56/70 (80%) | 31/32 | 779 |
+| thinking first | 80/120 (67%) | +7 [-2, 17] | 56/73 (77%) | 30/37 | 808 |
+| thinking first and facts (default) | **82/120 (68%)** | **+8 [2, 16]** | 58/71 (82%) | 31/33 | 850 |
+
+- **Confirmed by the rule, so the default stays.** With the claims resampled too the interval is [-6, 23].
+- **It leans on the borderline verdicts**, unlike the first test. 18 of the old arm's false claims were borderline
+  against 10 of the default's. Counting every borderline claim as true leaves +2 [-11, 13]; counting all as false
+  gives +9 [2, 18].
+- **The facts are not shown to add anything.** The default is 2 claims in 120 ahead of thinking first alone, [-12, 13].
+  They stay on because the rule only turned them off if thinking first alone did as well or better. All three
+  claims that hand an argument to a function that takes none are the default's; naming an argument only when the
+  called function reads that register might stop them (not tried).
+- **Stated claims barely moved**: +2 points [-9, 14]. Most of the gain is in claims maid already marks unsure (16/50 to
+  24/49), so a reader who skips those will hardly notice it.
+- 453 minutes against 357 (+27%), with fatsort and ed stopped by the 90-minute limit in the default arm.
+- **Both tests pooled, 15 tools:** 134/220 (61%) to 157/220 (71%), +10 [4, 17], or [-0.4, 21] with claims resampled;
+  with every borderline claim counted true, +7 [-2, 14]. Stated 101/127 (80%) to 111/132 (84%), +5 [-3, 13]. Sure
+  62/64 to 66/71. Quote these, not iteration 12's +13.
+
+The same grader as before, who built the change. These claims are now read and can't test a later change.
 
 ## Names for Windows calls, and four checks from how LLM-written malware goes wrong (2026-12-25)
 
@@ -942,9 +973,9 @@ next measurement so that no later result can pick its own definition.
   change that reaches 90% while the reports lose more than a fifth of their true claims is reported as that
   trade, not as the target met.
 
-Where it stands on this measure: 62/100 before iteration 12 and 75/100 after it (five tools, one run, not yet
-repeated). The marks do better on their own parts: "sure" claims 87/96 on real tools (iteration 11), stated
-claims 53/61 in iteration 12's passing arm. So the distance is about 15 to 28 points, and it is in the claims
+Where it stands on this measure: 134/220 (61%) before iteration 12 and 157/220 (71%) after it, on fifteen tools in
+two runs (75/100, then 82/120). The marks do better on their own parts: "sure" claims 87/96 on real tools (iteration 11), stated
+claims 111/132 (84%) over both runs. So the distance is about 20 points, and it is in the claims
 maid already marks as doubtful or leaves unmarked.
 
 ## Log
