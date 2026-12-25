@@ -120,11 +120,15 @@ def build(con: sqlite3.Connection, b, seconds: float = SECONDS) -> dict:
         ev = store.put(CLI, outside.VERSION, {}, "\n".join(out.lines), {"options": [x.names for x in out.options]})
         groups = [(t, shown(ev, out.lines, ls)) for t, ls in out.groups]
         rows.append(("cli", 0, "", ev, {"groups": [g for g in groups if g[1]]}))
-    s = {"functions": sum(1 for c in cs if c.lo not in lib and c.part_of is None), "library": sum(1 for c in cs if c.lo in lib),
-         "contracts": count["contract"], "full": count["full"], "replayed": count["replayed"], "paths": sum(r.paths for r in checked.values()),
-         "not_read": count["not read"], "why_not": dict(Counter(w for lo, w in p.skipped.items() if lo not in lib)), "withheld": [f"{p.name(lo) or hex(lo)}: {w}"[:300] for lo, w in sorted(wrong.items()) if lo not in lib],
+    s = {"functions": sum(1 for c in cs if c.lo not in lib and c.part_of is None),
+         "library": sum(1 for c in cs if c.lo in lib),
+         "contracts": count["contract"], "full": count["full"], "replayed": count["replayed"],
+         "paths": sum(r.paths for r in checked.values()), "not_read": count["not read"],
+         "why_not": dict(Counter(w for lo, w in p.skipped.items() if lo not in lib)),
+         "withheld": [f"{p.name(lo) or hex(lo)}: {w}"[:300] for lo, w in sorted(wrong.items()) if lo not in lib],
          "options": len(out.options), "options_explained": sum(1 for x in out.options if x.does),
-         "options_with_help": sum(1 for x in out.options if x.help), "lines": shown.n, "rejected": shown.bad[:20], "n_rejected": len(shown.bad),
+         "options_with_help": sum(1 for x in out.options if x.help),
+         "lines": shown.n, "rejected": shown.bad[:20], "n_rejected": len(shown.bad),
          "seconds": round(time.monotonic() - t0, 1)}
     with tx(con):
         con.execute(SCHEMA)
