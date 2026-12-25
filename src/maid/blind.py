@@ -14,7 +14,7 @@ import json
 import random
 from typing import Any
 
-TARGET = {"rate": 0.90, "low": 0.85, "claims": 300, "programs": 25}  # docs/ACCURACY.md, "The target"
+TARGET = {"rate": 0.90, "low": 0.85, "claims": 300, "programs": 25, "loss": 0.2}  # docs/ACCURACY.md, "The target"
 
 
 def claims_of(con: Any) -> tuple[list[dict], set[tuple]]:
@@ -104,8 +104,11 @@ def score(rows: list[dict], key: dict, seed: int = 1) -> dict:
     out: dict = {"programs": len(programs), "ungraded": len(key["claims"]) - len(rows), "arms": {}}
     for a in key["arms"]:
         mine = [r for r in rows if r["arm"] == a]
-        stated = [r for r in mine if r["mark"] != "unsure"]
-        n_stated = sum(x["stated"] for x in key["reports"] if x["arm"] == a)
+        n_stated = {x["program"]: x["stated"] for x in key["reports"] if x["arm"] == a}
+        stated = {p: [r for r in by[a, p] if r["mark"] != "unsure"] for p in n_stated if p in programs}
+        any_rate = _rate(list(stated.values()))  # for a program none of whose stated claims were drawn
+        # each program's own rate: a sheet has as many claims of a small program as of a large one
+        estimate = sum(n * (_rate([stated[p]]) if stated.get(p) else any_rate) for p, n in n_stated.items())
         on = [by[a, p] for p in programs if by[a, p]]
         iv = _interval(on, _rate, seed)
         out["arms"][a] = {
@@ -114,15 +117,17 @@ def score(rows: list[dict], key: dict, seed: int = 1) -> dict:
                                                                                    for r in mine) / max(1, len(mine)),
             "marks": {m: [sum(_holds(r) for r in mine if r["mark"] == m), sum(r["mark"] == m for r in mine)]
                       for m in ("sure", "unmarked", "unsure")},
-            "stated_in_reports": n_stated,
-            "true_stated_estimate": round(n_stated * _rate([stated])),
-            "target_met": bool(not out["ungraded"] and len(mine) >= TARGET["claims"] and len(on) >= TARGET["programs"]
+            "stated_in_reports": sum(n_stated.values()), "true_stated_estimate": round(estimate),
+            "reaches_target_rate": bool(not out["ungraded"] and len(mine) >= TARGET["claims"] and len(on) >= TARGET["programs"]
                                and iv and _rate([mine]) >= TARGET["rate"] and iv[0] >= TARGET["low"])}
     first = key["arms"][0]
     for a in key["arms"][1:]:
         def gap(ps: list[str], a: str = a) -> float:
             return _rate([by[a, p] for p in ps]) - _rate([by[first, p] for p in ps])
         out["arms"][a]["against_first"] = [gap(programs), _interval(programs, gap, seed)]
+    for r in out["arms"].values():  # fewer true claims in the reports is a trade, not the target met
+        r["says_less"] = r["true_stated_estimate"] < (1 - TARGET["loss"]) * out["arms"][first]["true_stated_estimate"]
+        r["target_met"] = r["reaches_target_rate"] and not r["says_less"]
     return out
 
 
@@ -143,9 +148,12 @@ def markdown(s: dict, digest: str) -> str:
                      + " | ".join(f"{k}/{n}" for k, n in r["marks"].values())
                      + f" | {r['borderline']} | {pct(r['rate_if_borderline_counts'])} | {r['true_stated_estimate']} |")
     met = [a for a, r in s["arms"].items() if r["target_met"]]
+    less = [a for a, r in s["arms"].items() if r["reaches_target_rate"] and r["says_less"]]
     lines += ["", "Borderline claims count as false. The target (docs/ACCURACY.md) needs "
               f"{TARGET['claims']} claims of one arm on {TARGET['programs']} programs, {pct(TARGET['rate'])} true and the interval "
-              f"from {pct(TARGET['low'])} up: " + (f"met by {', '.join(met)}." if met else "not met.")]
+              f"from {pct(TARGET['low'])} up: " + (f"met by {', '.join(met)}." if met else "not met.")
+              + (f" {', '.join(less)}: true enough, but the reports hold over a fifth fewer true claims than the first arm's. "
+                 "That is a trade, not the target." if less else "")]
     return "\n".join(lines) + "\n"
 
 
