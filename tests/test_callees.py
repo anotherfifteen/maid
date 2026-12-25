@@ -255,3 +255,29 @@ def test_a_call_through_a_table_of_imports_is_not_named_after_its_first_slot(win
     assert callees._slot(win.b, call) is None
     call.text = f"call dword ptr [{slot:#x}]"
     assert callees._slot(win.b, call).how == "slot"
+
+
+def test_a_system_call_number_is_noted_only_when_nothing_else_writes_it():
+    from types import SimpleNamespace as I
+    from maid.glosses import syscall_note
+
+    def note(*between):
+        code = [I(text=t, flow="other") for t in ("mov eax, 0x1", *between, "syscall")]
+        return syscall_note(code, len(code) - 1)
+    assert "ntdll" in note() and "ntdll" in note("mov r10, rcx") and "ntdll" in note("test ecx, ecx")
+    for text in ("mov ah, 0x10", "mov al, 0x2", "mul ecx", "xchg ecx, eax", "or eax, 0x1000", "cpuid", "pop rax"):
+        assert note(text) is None, text
+
+
+def test_an_argument_copy_notices_every_way_its_source_is_written():
+    from types import SimpleNamespace as I
+    from maid.glosses import call_args
+
+    def args(text):
+        code = [I(text=t, flow=f, refs=[], addr=a) for a, t, f in
+                ((0x10, "mov rdi, rdx", "other"), (0x13, text, "other"), (0x16, "call 0x40", "call"))]
+        return call_args(code, 2)
+    for text in ("mul rcx", "cqo", "xchg rbx, rdx", "mov dh, 0x1", "xor edx, edx"):
+        assert "1st rdi = rdx as it was at 0x10" in args(text), text
+    for text in ("imul rcx, rbx", "mov rbx, rdx", "test rdx, rdx"):
+        assert "1st rdi = rdx" in args(text) and "as it was" not in args(text), text

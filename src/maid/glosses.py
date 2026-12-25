@@ -206,8 +206,9 @@ def syscall_note(insns: list, k: int) -> str | None:
             if n < 0x2000:
                 return f"{{system call {n:#x}: a win32k (window and graphics) service, as win32u.dll's stubs call, not ntdll.dll's}}"
             return None
-        d = _DEST_RE.match(ins.text)
-        if ins.flow != "other" or d and d[1] not in _KEEPS_DEST and _family(d[2]) == "a":
+        # a short list of what may stand between: anything else could write rax in a way its text does not show
+        d = re.match(r"(?:mov|lea|test|cmp|nop)\b ?([^,]*)", ins.text)
+        if ins.flow != "other" or not d or not ins.text.startswith(("test", "cmp")) and _family(d[1]) == "a":
             return None
     return None
 
@@ -256,7 +257,12 @@ _BACK = 12  # instructions to look back from a call
 
 def _family(reg: str) -> str:
     m = re.fullmatch(r"r(\d+)[dwb]?", reg)
-    return m[0].rstrip("dwb") if m else reg.lstrip("re")[:2].removesuffix("l").removesuffix("x")
+    return m[0].rstrip("dwb") if m else reg.lstrip("re")[:2].rstrip("lhx")
+
+
+# registers an instruction writes without naming them, by family
+_IMPLICIT = {**dict.fromkeys(("mul", "imul", "div", "idiv", "cdq", "cqo", "rdtsc"), {"a", "d"}), "cpuid": set("abcd"),
+             **dict.fromkeys(("cdqe", "cwde", "lahf"), {"a"})}
 
 
 def _changed(insns: list, j: int, k: int, src: str) -> str | None:
@@ -268,6 +274,10 @@ def _changed(insns: list, j: int, k: int, src: str) -> str | None:
     for ins in insns[j + 1:k]:
         m = _DEST_RE.match(ins.text)
         if m and m[1] not in _KEEPS_DEST and _family(m[2]) in fams:
+            return src
+        op, _, rest = ins.text.partition(" ")
+        both = {_family(r) for r in rest.split(", ")} if op in ("xchg", "xadd") else _IMPLICIT.get(op, set())
+        if both & fams and not (op == "imul" and "," in rest):
             return src
     return None
 
