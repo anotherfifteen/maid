@@ -3,6 +3,8 @@
 **Hand maid a binary, get back a reverse-engineering report you can check line by line: every
 claim cites the evidence behind it. It runs offline, on an ordinary PC or laptop.**
 
+PULL REQS WELCOME!
+
 maid is an evidence-backed binary analysis automation framework for x86 and x86-64 programs
 (PE, ELF, Mach-O). Explaining a page of assembly is something any capable language model can do;
 maid's value is the system around the model. It extracts evidence from the whole binary
