@@ -182,6 +182,7 @@ class Comparison:
         self.waiting: list = []  # and the points of the tree they were meant for
         self.deadline = float("inf")
         self.owed: list = []  # ways whose results are still to be shown equal on every input
+        self.luck: list = []  # the same of the last run that went on past a crash
         self.put_off = False  # the last input was not run to its end
         self.may: Difference | None = None
         self.seen: set = set()
@@ -363,7 +364,7 @@ class Comparison:
         """Whether the reconstruction does the same as the original but for the crash: nothing uses what it reads there, or it writes to
         a block that is given back, and compilers leave such an access out or in as they like."""
         until, todo, tried, seen = max(self.deadline, time.monotonic() + LATE), list(FILLS), set(), set()
-        was, self.asker.deadline = self.asker.deadline, until
+        was, self.asker.deadline, self.luck = self.asker.deadline, until, []
         try:
             while todo and len(tried) < 12:
                 fill, known, ways = todo.pop(0), len(w.why_not), len(w.path)
@@ -389,7 +390,7 @@ class Comparison:
         if not blind:
             return []
         try:
-            got = self.asker.ask([sx.lnot(c.what) if c.value else c.what, *(sx.cmp("eq", x, C(w.ev(x), x.w)) for x in leaves if x not in blind)], seconds=.2)
+            got = self.asker.ask([sx.lnot(c.what) if c.value else c.what, *(sx.cmp("eq", x, C(w.ev(x), x.w)) for x in leaves if x not in blind)], seconds=1)
         except bitsat.Unknown:
             return []
         return sorted({got.get(x.a[0], 0) for x in blind}) if got else []
@@ -418,7 +419,8 @@ class Comparison:
                 if not all(names & gone for names in b.astray):
                     return OTHER  # no compiler leaves out a write that others can see
                 known = len(w.why_not)
-                d = self.judge(w, a, b, True)[0]
+                d, same = self.judge(w, a, b, True)
+                self.luck += same
                 return SAME if (not d.sure if d else b.how == a.how and len(w.why_not) == known) else OTHER
         return OTHER
 
@@ -1040,13 +1042,22 @@ class Comparison:
         if found is not None:
             if not found.sure and (self.view.own or not libcalls.MODELS & set(found.calls)):
                 self.may = self.may or found
-                return False
+                return found.idle and self._shows(w, given)
             rep.difference, rep.given = found, self._whole(w, given)  # or one that maid's own versions of these calls may settle: compare() goes on with them
             return True
         for r in w.why_not:
             self.why.setdefault(r)
         if fresh and not w.why_not:
             self.owed.append((w, given, same))
+        return False
+
+    def _shows(self, w: World, given: Input) -> bool:
+        """Whether what the reconstruction does past the crash shows on another input: `counter = 1` does not where it was 1 already."""
+        held, pairs = [c.held for c in w.path], list(dict.fromkeys((x, y) for x, y, _ in self.luck))[:16]
+        for x, y in pairs:
+            got = self._ask([sx.lnot(sx.cmp("eq", x, y))], held, w)
+            if got and self._try_again(self._input(w, given, got)):
+                return True
         return False
 
     def _settle(self) -> bool:

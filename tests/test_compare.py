@@ -12,7 +12,7 @@ import pytest
 
 import compare_fuzz
 import compare_fuzz_calls
-from maid import authority, compare, compared, rebuilt, report
+from maid import authority, compare, compared, lockstep, rebuilt, report
 from maid.binary import open_binary
 from maid.cli import main
 from maid.compare import AGREES, DIFFERS, MAY, UNTESTED, VERIFIED
@@ -313,8 +313,28 @@ def test_past_a_crash_every_way_on_is_taken(tmp_path, level):
         subprocess.run([CC, "-march=x86-64", "-w", level, "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
         b = open_binary(str(tmp_path / "p"))
         r = against(b, "f", f"{libs} extern int counter; {wrong}")
-        assert r.kind == (MAY if name == "unused" else DIFFERS), (name, r.lines())
+        assert r.kind == (MAY if name == "unused" else DIFFERS), "\n".join([name, *r.lines()])
         assert r.difference.what == "crashes" and r.difference.idle is (name == "unused"), name
+
+
+def test_past_a_crash_another_input_may_show_what_this_one_does_not(tmp_path, monkeypatch):
+    """`counter = 1` changes nothing where the counter is 1 already, as it was on the input tried first on another machine."""
+    libs, (right, wrong) = "unsigned long strlen(const char *);", FORGOTTEN["a_length"]
+    (tmp_path / "p.c").write_text(f"{libs} int counter; __attribute__((noinline)) {right} int main(void) {{ return 0; }}")
+    subprocess.run([CC, "-march=x86-64", "-w", "-O0", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
+    b, value = open_binary(str(tmp_path / "p")), lockstep.Input.value
+    end = f"{next(a for a, (name, _) in b.data_symbols.items() if name == 'counter') & 0xFFF:03x}]4"
+    seen = []
+
+    def one(self, name, bits):
+        if name in self.chosen or not (name.startswith("[0x") and name.endswith(end)):
+            return value(self, name, bits)
+        seen.append(name)
+        return 1
+
+    monkeypatch.setattr(lockstep.Input, "value", one)
+    r = against(b, "f", f"{libs} extern int counter; {wrong}")
+    assert seen and r.kind == DIFFERS, r.lines()
 
 
 def test_a_branch_on_an_unused_read_is_no_difference():
