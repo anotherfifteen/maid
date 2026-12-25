@@ -3,13 +3,15 @@
     python docs/paper/figures.py
 
 Every number below is copied from a table or sentence of maid-paper.tex, which traces it to its
-source file in Appendix A; nothing is computed here but shares of the printed counts. Needs
-matplotlib, which maid itself does not.
+source file in Appendix A; nothing is computed here but shares of the printed counts. The one
+exception is accuracy_history, which reads the graded claims through scripts/accuracy_chart.py, as
+the README's chart does. Needs matplotlib, which maid itself does not.
 """
 
 from __future__ import annotations
 
 import os
+import sys
 
 import matplotlib
 
@@ -19,14 +21,19 @@ from matplotlib import font_manager  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "fig")
+sys.path.insert(0, os.path.join(HERE, "..", "..", "scripts"))
+import accuracy_chart  # noqa: E402
 
 B4, B9 = "#257de0", "#f47230"  # 4B, 9B: a pair checked for colour-blind separation
 INK, INK2, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
 W = 3.35  # one column of the report, in inches
 
-for f in font_manager.findSystemFonts():  # the report's own face, upright weights only
-    if os.path.basename(f).lower() in ("lmroman10-regular.otf", "lmroman10-bold.otf", "lmroman10-italic.otf"):
+LM = ("lmroman8-regular.otf", "lmroman8-bold.otf")  # the report's own face at the size the figures use
+for f in font_manager.findSystemFonts():
+    if os.path.basename(f).lower() in LM:
         font_manager.fontManager.addfont(f)
+font_manager.fontManager.ttflist = [f for f in font_manager.fontManager.ttflist  # not its other sizes
+                                    if f.name != "Latin Modern Roman" or os.path.basename(f.fname).lower() in LM]
 have_lm = any(f.name == "Latin Modern Roman" for f in font_manager.fontManager.ttflist)
 plt.rcParams.update({
     "font.family": "Latin Modern Roman" if have_lm else "serif", "font.size": 8, "pdf.fonttype": 3,
@@ -162,9 +169,35 @@ def auroc():
     save(fig, "auroc")
 
 
+def accuracy_history():
+    """The README's chart, for print: true claims on real tools by version of maid's defaults."""
+    vs = accuracy_chart.versions(accuracy_chart.history())
+    fig, ax = plt.subplots(figsize=(W, 2.1))
+    ax.axhline(accuracy_chart.GOAL, color=INK2, lw=0.8, ls=(0, (4, 2.5)), zorder=1)
+    ax.text(-0.58, accuracy_chart.GOAL + 1.2, f"goal {accuracy_chart.GOAL}%", ha="left", va="bottom", fontsize=7, color=INK2)
+    ax.plot(range(len(vs)), [v["rate"] for v in vs], color=B9, lw=1.4, zorder=2)
+    for x, v in enumerate(vs):
+        lo, hi = v["interval"]
+        ax.plot([x, x], [lo, hi], color=B9, lw=1.4, solid_capstyle="round", zorder=2)
+        ax.plot([x], [v["rate"]], "o", color=B9, ms=6, mec="white", mew=1, zorder=4)
+        for i, t in enumerate(v["tests"] if len(v["tests"]) > 1 else []):
+            ax.plot([x - 0.09 - 0.05 * i], [t["rate"]], "o", color="white", mec=B9, mew=1, ms=3.6, zorder=3)
+        ax.text(x, hi + 1.2, f"{v['rate']:.0f}%", ha="center", va="bottom", fontsize=8.5, fontweight="bold")
+        ax.text(x + 0.04, lo, accuracy_chart.span((lo, hi)), ha="left", va="bottom", fontsize=7, color=INK2)
+    ax.set_xticks(range(len(vs)), [f"{accuracy_chart.day(v['date'])}\n{v['commit']}\n{v['tools']} tools, {len(v['rows'])} claims"
+                                   for v in vs])
+    ax.set_xlim(-0.6, len(vs) - 0.4)
+    ax.set_ylim(40, 100)
+    ax.set_yticks([40, 60, 80, 100], ["40", "60", "80", "100%"])
+    ax.yaxis.grid(True, color=GRID, lw=0.5, zorder=0)
+    ax.tick_params(length=0)
+    save(fig, "accuracy-history")
+
+
 if __name__ == "__main__":
     cited_vs_true()
     gate_split()
     heldout_drop()
     auroc()
+    accuracy_history()
     print("wrote", ", ".join(sorted(os.listdir(OUT))))

@@ -47,6 +47,9 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- The README charts how many of maid's claims are true on real programs, by version of its defaults:
+  `scripts/accuracy_chart.py` counts the graded claims named in `docs/paper/data/accuracy-history.csv`, and a test fails
+  when chart and claims disagree. The technical report has a new section on the fifteen real tools and the goal of 90%.
 - `--facts more` (experimental, off): computed notes beside the code the writer reads: the meaning of C-library
   constants where they are used, argument counts, functions that never return, tail calls, whether a function
   loops, and what a fixed address holds (`morefacts.py`). A call line's `{args: ...}` then names only the

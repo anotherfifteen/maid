@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 446" width="760" height="446" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<title id="t">Share of maid's claims that are true on real programs, by version</title>
+<desc id="d">23 Dec 2026 (commit 2fad351, Qwen3.5-9B): 56%, 95% interval 49 to 62%, 220 claims on 15 tools; 24 Dec 2026 (commit e6eac12, Qwen3.5-9B): 67%, 95% interval 61 to 73%, 220 claims on 15 tools. The goal is 90%.</desc>
+<rect width="760" height="446" fill="#0d1117"/>
+<text x="16.0" y="30.0" font-size="17" fill="#efefef" text-anchor="start" font-weight="600">How many of maid&#x27;s claims are true, on real programs it had never seen</text>
+<text x="16.0" y="51.0" font-size="12.5" fill="#9c9c9c" text-anchor="start">Every claim the model wrote, whatever its mark. Graded blind; a close call counts as false.</text>
+<circle cx="21" cy="73" r="5.5" fill="#338ced"/>
+<text x="32.0" y="77.0" font-size="12" fill="#9c9c9c" text-anchor="start">a version of maid, all its tests together, with the 95% interval</text>
+<circle cx="391" cy="73" r="3.8" fill="#0d1117" stroke="#338ced" stroke-width="1.6"/>
+<text x="401.0" y="77.0" font-size="12" fill="#9c9c9c" text-anchor="start">one test of that version</text>
+<line x1="52" x2="740" y1="362.0" y2="362.0" stroke="#474c55"/>
+<text x="44.0" y="366.0" font-size="12" fill="#9c9c9c" text-anchor="end">40%</text>
+<line x1="52" x2="740" y1="278.7" y2="278.7" stroke="#2a2f37"/>
+<text x="44.0" y="282.7" font-size="12" fill="#9c9c9c" text-anchor="end">60%</text>
+<line x1="52" x2="740" y1="195.3" y2="195.3" stroke="#2a2f37"/>
+<text x="44.0" y="199.3" font-size="12" fill="#9c9c9c" text-anchor="end">80%</text>
+<line x1="52" x2="740" y1="112.0" y2="112.0" stroke="#2a2f37"/>
+<text x="44.0" y="116.0" font-size="12" fill="#9c9c9c" text-anchor="end">100%</text>
+<line x1="52" x2="740" y1="153.7" y2="153.7" stroke="#9c9c9c" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="56.0" y="146.7" font-size="12" fill="#9c9c9c" text-anchor="start">goal 90%</text>
+<polyline points="224.0,295.7 568.0,248.4" fill="none" stroke="#338ced" stroke-width="2" stroke-linejoin="round"/>
+<line x1="224.0" x2="224.0" y1="269.0" y2="323.2" stroke="#338ced" stroke-width="2" stroke-linecap="round"/>
+<circle cx="204.0" cy="299.5" r="3.8" fill="#0d1117" stroke="#338ced" stroke-width="1.6"/>
+<circle cx="192.0" cy="292.6" r="3.8" fill="#0d1117" stroke="#338ced" stroke-width="1.6"/>
+<circle cx="224.0" cy="295.7" r="6.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<text x="224.0" y="260.0" font-size="17" fill="#efefef" text-anchor="middle" font-weight="600" stroke="#0d1117" stroke-width="4" stroke-linejoin="round" paint-order="stroke">56%</text>
+<text x="235.0" y="324.2" font-size="11" fill="#9c9c9c" text-anchor="start" stroke="#0d1117" stroke-width="4" stroke-linejoin="round" paint-order="stroke">49 to 62%</text>
+<text x="224.0" y="383.0" font-size="12.5" fill="#efefef" text-anchor="middle" font-weight="600">23 Dec 2026</text>
+<text x="224.0" y="400.0" font-size="12" fill="#9c9c9c" text-anchor="middle">commit 2fad351</text>
+<text x="224.0" y="416.0" font-size="12" fill="#9c9c9c" text-anchor="middle">Qwen3.5-9B</text>
+<text x="224.0" y="432.0" font-size="12" fill="#9c9c9c" text-anchor="middle">15 tools, 220 claims</text>
+<line x1="568.0" x2="568.0" y1="224.0" y2="275.2" stroke="#338ced" stroke-width="2" stroke-linecap="round"/>
+<circle cx="548.0" cy="241.2" r="3.8" fill="#0d1117" stroke="#338ced" stroke-width="1.6"/>
+<circle cx="536.0" cy="254.4" r="3.8" fill="#0d1117" stroke="#338ced" stroke-width="1.6"/>
+<circle cx="568.0" cy="248.4" r="6.5" fill="#338ced" stroke="#0d1117" stroke-width="2"/>
+<text x="568.0" y="215.0" font-size="17" fill="#efefef" text-anchor="middle" font-weight="600" stroke="#0d1117" stroke-width="4" stroke-linejoin="round" paint-order="stroke">67%</text>
+<text x="579.0" y="276.2" font-size="11" fill="#9c9c9c" text-anchor="start" stroke="#0d1117" stroke-width="4" stroke-linejoin="round" paint-order="stroke">61 to 73%</text>
+<text x="568.0" y="383.0" font-size="12.5" fill="#efefef" text-anchor="middle" font-weight="600">24 Dec 2026</text>
+<text x="568.0" y="400.0" font-size="12" fill="#9c9c9c" text-anchor="middle">commit e6eac12</text>
+<text x="568.0" y="416.0" font-size="12" fill="#9c9c9c" text-anchor="middle">Qwen3.5-9B</text>
+<text x="568.0" y="432.0" font-size="12" fill="#9c9c9c" text-anchor="middle">15 tools, 220 claims</text>
+</svg>
