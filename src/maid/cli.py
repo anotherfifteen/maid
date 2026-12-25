@@ -98,16 +98,9 @@ def _same_judge(args) -> bool:
     return same_place and (getattr(args, "judge_model_name", None) or name) == name
 
 
-def _votes(model, args):
-    """The judge's vote count travels with the model that judges (verify.judge_claims reads it), and the
-    writer's self-consistency sample count with the model that writes (vote.py, agent.run_agent)."""
+def _settings(model, args):
+    """Settings that travel with the model that answers: on it, and on each model a fallback wrapper holds."""
     if model is not None:
-        model.judge_votes = max(1, getattr(args, "judge_votes", 1) or 1)
-        model.author_votes = max(1, min(9, getattr(args, "author_votes", 1) or 1))
-        abstain = getattr(args, "judge_abstain", None)
-        if abstain in ("on", "off"):  # the judging model answers, so the setting sits on it and on each
-            for m in (model, *getattr(model, "models", ())):  # model a fallback wrapper holds
-                m.judge_abstain = abstain == "on"
         style = getattr(args, "judge_style", None)
         if style in ("code", "cited"):
             for m in (model, *getattr(model, "models", ())):
@@ -123,7 +116,7 @@ def _votes(model, args):
 
 
 def _model(args):
-    return _votes(_author_model(args), args)
+    return _settings(_author_model(args), args)
 
 
 def _reason_first(args) -> bool:
@@ -192,7 +185,7 @@ def _judge_model(args):
     _allow_remote("judge-endpoint" if args.judge_endpoint else "endpoint", args.judge_endpoint or args.endpoint)
     same = jp == getattr(args, "provider", "local")
     name = args.judge_model_name or (args.model_name if same else None)
-    return _votes(make_model(jp, name, args.judge_endpoint or args.endpoint,
+    return _settings(make_model(jp, name, args.judge_endpoint or args.endpoint,
                              api_key=os.environ.get("MAID_JUDGE_API_KEY") or os.environ.get("MAID_API_KEY"),
                              effort=getattr(args, "effort", None) or "medium"), args)
 
@@ -255,10 +248,8 @@ def _workers(spec: str | None) -> dict[str, int]:
 
 # model options a worker process takes over from `maid run --procs`; the big-model pass is not one
 # of them (it is the rollup's, run in this process, and needs the user's confirmation once)
-_PROC_OPTS = ("model", "provider", "endpoint", "model_name", "model_seed", "judge", "symbolic", "judge_votes",
-              "judge_abstain", "judge_style",
-              "author_votes", "judge_endpoint",
-              "judge_model_name",
+_PROC_OPTS = ("model", "provider", "endpoint", "model_name", "model_seed", "judge", "symbolic", "judge_style",
+              "judge_endpoint", "judge_model_name",
               "fallback_endpoint", "fallback_model_name", "model_wait", "lease")
 
 
@@ -1627,13 +1618,6 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--synth-endpoint", help="a larger model for the final summary only (the big-model pass); "
                                                  "needs your confirmation every run (maid grant big-model-pass)")
         sp.add_argument("--synth-model-name")
-        sp.add_argument("--judge-votes", type=int, default=int(os.environ.get("MAID_JUDGE_VOTES", "1")),
-                        help="ask the judge this many times (claims in another order) and strike a claim only "
-                             "when every answer disputes it (default 1, or $MAID_JUDGE_VOTES)")
-        sp.add_argument("--author-votes", type=int, default=int(os.environ.get("MAID_AUTHOR_VOTES", "1")),
-                        help="self-consistency: ask the writer this many times for each claim batch and keep a "
-                             "behaviour, identity or hypothesis claim only when at least half the answers make "
-                             "it (1 to 9; default 1, or $MAID_AUTHOR_VOTES; 3 costs about 3x the writer's time)")
         sp.add_argument("--judge-endpoint", default=os.environ.get("MAID_JUDGE_ENDPOINT"),
                         help="OpenAI-compatible endpoint of a second model that judges claims")
         sp.add_argument("--judge-model-name", default=os.environ.get("MAID_JUDGE_MODEL"))
@@ -1678,12 +1662,6 @@ def main(argv: list[str] | None = None) -> int:
                         help="code (default): the judge reads the whole function and maid uses how sure it is, when "
                              "the server returns token probabilities. cited: it reads the cited lines and writes a "
                              "reason and a verdict, as before (docs/ACCURACY.md, iteration 10; $MAID_JUDGE_STYLE)")
-        sp.add_argument("--judge-abstain", choices=["on", "off"],
-                        default={"1": "on", "true": "on", "yes": "on", "on": "on"}.get(
-                            os.environ.get("MAID_JUDGE_ABSTAIN", "").strip().lower(), "off"),
-                        help="on: the judge answers supported, contradicted or not shown, and only a shown "
-                             "contradiction strikes a claim; a claim it calls not shown stays, marked unjudged. "
-                             "off (default): supported or not, and 'not' strikes (docs/ACCURACY.md, iteration 7)")
         sp.add_argument("--values", choices=["on", "off"],
                         help="on (default with a local model): each function task also gets a values.view record computed by symbolic "
                              "execution (what each call receives and from where, the stack buffers written, the "

@@ -156,11 +156,10 @@ def test_a_prompt_the_server_refuses_is_asked_at_half(serve, board):
     assert len(s.seen) == 3
 
 
-@pytest.mark.parametrize("name,value", [("judge_style", "cited"), ("judge_votes", 2), ("judge_abstain", True)])
-def test_the_settings_of_the_first_judge_select_it(serve, name, value):
+def test_cited_selects_the_first_judge(serve):
     m = serve().model
     assert codejudge.usable(m) and codejudge.usable(FallbackModel([m, m]))
-    setattr(m, name, value)
+    m.judge_style = "cited"
     assert not codejudge.usable(m)
 
 
@@ -274,7 +273,7 @@ def test_a_score_stays_with_the_model_that_gave_it(serve, board):
     ev, measured = _with_string(st, LURE), "Qwen3.5-9B-Q4_K_M.gguf"
 
     class Pair:
-        judge_style, judge_votes = "code", 1
+        judge_style = "code"
 
         def __init__(self, *answers):
             self.answers = list(answers)

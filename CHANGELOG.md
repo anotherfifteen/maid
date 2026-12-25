@@ -29,6 +29,11 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 - `MAID_MEMORY_SAFE_STATE` left in the environment no longer turns memory safety off without a question.
 - `maid mcp` connects to the address it checked when a client names a model server by host name.
 
+### Removed
+
+- `--author-votes`, `--judge-votes`, `--judge-abstain` and `MAID_MAX_CLAIM_WORDS`, with the environment variables that
+  set them. All four were experiments, off by default, that lost their test or never had one.
+
 ### Changed
 
 - **sure** is given only when the server says it runs the model file the 0.85 cut was measured on (Qwen3.5-9B Q4_K_M).
@@ -232,10 +237,9 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 - Model servers other than llama-server: the context size is read from `/v1/models` (`max_model_len`)
   when there is no `/props`, and a request field a stricter server refuses (`cache_prompt`,
   `chat_template_kwargs`) is left out and the request sent again.
-- `--judge-abstain on|off`: the abstaining judge as a recorded run setting instead of an environment
-  variable. `--ledger-disputes off` keeps judge disputes out of the refuted ledger. `--values on`
-  gives each function task a `values.view` record computed by symbolic execution. All three are off
-  or unchanged by default; `bench/ab/ab.sh` runs the A/B arms that measure them.
+- `--ledger-disputes off` keeps judge disputes out of the refuted ledger. `--values on` gives each
+  function task a `values.view` record computed by symbolic execution. Both are off or unchanged by
+  default; `bench/ab/ab.sh` runs the A/B arms that measure them.
 - `maid gatebench`: mutates a run's true rule claims and counts what the validator and the symbolic
   checks still pass. `--replay-dir DIR`: a recorded run (`--record-dir`) replayed with no model.
 - Four more shapes in the symbolic checker: the compare argument that holds the caller's input, "the
@@ -263,9 +267,6 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   with a stated guarantee on held-out graded claims (docs/CALIBRATION.md).
 - `--reason-first`: the author reasons in plain text before writing each JSON step.
 
-- `--author-votes N`: self-consistency voting for the writer. Each claim batch is asked for N - 1
-  more times at a higher temperature; a behaviour, identity or hypothesis claim is kept only if at
-  least half the answers make it. Default 1.
 - `integrations/ghidra/maid_decompile.py`: runs Ghidra headless and writes the `--decompiled`
   export, with clear exit codes when Ghidra or Java is missing or Ghidra fails.
 - `bench/selfplay/selfplay.py --runs NAME` for A/B arms, `run --decompile`, and a "role claims" line
@@ -284,8 +285,6 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 - Two graded runs on today's code: the 4B (39 of 45 kept claims true) and the 9B (64 of 68).
 - `bench/probe/`: activation dump and linear truth-probe fit for the 4B (needs torch on the GPU
   machine; not yet run). `bench/heldout/`: four programs nothing in maid was tuned on.
-- `MAID_MAX_CLAIM_WORDS=N` (an experiment, off by default): a model claim of more than N words is
-  sent back once to be cut to one fact.
 
 ### Changed
 
@@ -328,7 +327,7 @@ The first release. Static analysis only: maid never runs the file it analyses.
 - Every claim cites evidence records by ID with an exact quote; a validator checks each quote,
   address and name against the record, twice (when the claim is made and at review).
 - Rules write the mechanical claims; the model only interprets. A second model can judge the
-  interpretive claims (`--judge-endpoint`), with `--judge-votes N`; an adversarial critic and
+  interpretive claims (`--judge-endpoint`); an adversarial critic and
   specialist reviewers (crypto, network, vulnerability, anti-analysis) can downgrade them.
 - A ledger keeps refuted claims refuted unless new evidence reopens them; a local knowledge base
   of known functions can name library code, or abstain.

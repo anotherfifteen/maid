@@ -19,7 +19,7 @@ from maid.evidence import EvidenceStore
 from maid.inventory import inventory
 from maid.tools import Tools
 from maid.validator import Validator
-from maid.verify import combine, review
+from maid.verify import review
 
 
 @pytest.fixture(scope="module")
@@ -107,12 +107,6 @@ def test_judge_evidence_is_sized_from_the_server_context():
     assert m.judge_chars(48, 100) == llm.JUDGE_EVIDENCE_CHARS
     m._n_ctx = 512
     assert m.judge_chars(48, 100) == llm.MIN_JUDGE_CHARS
-
-
-def test_votes_no_answer_never_turns_a_dispute_into_support():
-    assert combine(False, None) is False and combine(None, False) is False
-    assert combine(None, None) is None
-    assert combine(True, False) is True and combine(None, True) is True
 
 
 # ---------------------------------------------------------------- A5: sleep units
@@ -578,4 +572,3 @@ def test_the_judge_is_asked_last_and_its_absence_shows_on_the_claim(probe):
     from maid import unsure
     assert unsure.reason(kept[0]) and not unsure.reason(dict(kept[1], by="rules"))
     assert "judge" not in review(task, thread([ev]), store, V, None, "interpretive")[2][0]  # no judge in this run
-

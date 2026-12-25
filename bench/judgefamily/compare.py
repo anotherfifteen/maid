@@ -6,10 +6,10 @@ OUT_DIR holds one folder per arm, each with `maid accuracy replay --out` files n
 (hb9-rle.jsonl, combo-9b-20261209-size.jsonl, ...), as job-judgefamily.sh writes them. Claims are
 paired: only those that every listed arm's judge was asked about are scored, so the arms see the same
 claims. Per arm and per bank set (held-out, combo, all): the judge's keep/strike AUROC (binary), the
-AUROC of its vote share (replay_judge_support, with --judge-votes > 1), true claims it struck, false
-claims it kept. Intervals resample whole functions (accstats.bootstrap). Two-judge rules are scored too:
-"both" keeps a claim only when both judges keep it, "either" when one does, "mean" ranks by the mean
-vote share. The bar for a new signal (docs/DECISIONS.md) is AUROC above 0.70 on a grouped split.
+AUROC of its score (replay_judge_support), true claims it struck, false claims it kept. Intervals
+resample whole functions (accstats.bootstrap). Two-judge rules are scored too: "both" keeps a claim only
+when both judges keep it, "either" when one does, "mean" ranks by the mean score. The bar for a new
+signal (docs/DECISIONS.md) is AUROC above 0.70 on a grouped split.
 """
 from __future__ import annotations
 
@@ -88,8 +88,8 @@ def main(argv: list[str] | None = None) -> int:
         out = {}
         for x in arms:
             rows = [by[x][k] for k in keys]
-            out[x] = {"binary": score(rows, lambda r: 1.0 if r["replay_kept"] else 0.0, a.draws, a.seed),
-                      "votes": score(rows, support, a.draws, a.seed)}
+            out[x] = {"kept or struck": score(rows, lambda r: 1.0 if r["replay_kept"] else 0.0, a.draws, a.seed),
+                      "score": score(rows, support, a.draws, a.seed)}
         for i, x in enumerate(arms):
             for y in arms[i + 1:]:
                 rows = [dict(by[x][k], _y=by[y][k]) for k in keys]

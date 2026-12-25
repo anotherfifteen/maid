@@ -53,10 +53,8 @@ def bank(con: sqlite3.Connection, rules: bool = False) -> list[dict]:
             continue
         c = b["claim"]
         by = struck.get((r["task_id"], c.get("claim")))
-        from .calibrate import agreement_of
-        agree = agreement_of(c)
         out.append({**({"by": "rules"} if b.get("by") == "rules" else {}),
-                    **({"agreement": agree} if agree is not None else {}), "task": r["task_id"], "task_kind": r["tkind"],
+                    "task": r["task_id"], "task_kind": r["tkind"],
                     "func": (json.loads(r["payload"] or "{}") or {}).get("name"),
                     "claim": {k: v for k, v in c.items() if k != "validator_notes"},
                     "kept": by is None, "struck_by": by})
@@ -212,8 +210,7 @@ def replay(rows: list[dict], con: sqlite3.Connection, judge: Any = None, known_n
             continue  # struck by the validator: no score
         from .calibrate import signals
         sig = sig or {}
-        r["signals"] = signals(r["claim"], store, sig.get("judge", ""), sig.get("check", ""), "",
-                               r.get("agreement"))
+        r["signals"] = signals(r["claim"], store, sig.get("judge", ""), sig.get("check", ""), "")
         if gate is not None and r.get("by", "model") != "rules" and not (r.get("replay_why") or "").startswith(
                 ("symbolic:", "trace:")):
             keep, s = gate.keeps(r["claim"], r["signals"])
