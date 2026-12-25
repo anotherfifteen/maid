@@ -186,6 +186,25 @@ def test_a_call_or_a_division_through_an_address_is_not_a_store(prog):
         note = p.globals.get(data[sym], "")
         assert "stored to at" not in note and "changed in place" not in note, (sym, note)
     assert "changed in place" in p.globals.get(data["counter"], "")  # counter++ does write
+    # line[0] = 1 and read(0, line, 64): the address is also passed on, so it is not "a 1-byte value, only 1 stored"
+    assert "1-byte value" not in p.globals.get(data["line"], "") and "only" not in p.globals.get(data["line"], "")
+
+
+def test_the_high_byte_of_the_class_word_is_not_read_as_its_low_bits(prog):
+    """gcc: `movzx eax, byte ptr [rax+rdi*2+1]; and eax, 1` is isupper (bit 8), not isblank (bit 0)."""
+    text = prog.text("is_upper")
+    assert "isblank" not in text
+    if "character class" in text:  # clang shifts the word instead, which is not followed
+        assert "character class: isupper" in text
+
+
+def test_a_wrapper_of_open_passes_the_mode_on(prog):
+    """open reads its third argument when the flags create a file: a wrapper that passes its own flags on
+    is not said to read two registers only, while open(p, O_RDONLY) is known to read two."""
+    name = prog.tools.name
+    assert morefacts.arity(prog.b, prog.f("open_as"), name) in (None, 3)
+    assert morefacts.arity(prog.b, prog.f("open_read"), name) == 1
+    assert morefacts.arity(prog.b, prog.f("open_log"), name) == 1  # O_CREAT: flags and mode are its own constants
 
 
 def test_open_flags():

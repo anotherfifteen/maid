@@ -354,6 +354,23 @@ def _returns(b, p: Program, f, name) -> bool:
     return False
 
 
+_OPTIONAL = {"open", "open64", "openat", "openat64"}  # the mode argument is read only when the file is created
+
+
+def _open_arity(code: dict[int, object], ins, bare: str) -> int | None:
+    """How many arguments this call or tail jump to open or openat reads: the mode too when the flags, a
+    constant set just before it, create a file. None when the flags are not a constant here (a wrapper that
+    passes its own flags and mode on reads the mode whenever its caller asks for a new file)."""
+    import dataclasses
+    seq = [code[a] for a in sorted(code) if a < ins.addr] + [dataclasses.replace(ins, flow="call")]
+    at = 2 if bare.startswith("openat") else 1  # which argument holds the flags
+    for m in _CALL_ARG.finditer(glosses.call_args(seq, len(seq) - 1) or ""):
+        if int(m[1]) - 1 == at:
+            v = int(m[2], 0)
+            return at + (2 if v & 0x40 or v & 0x410000 == 0x410000 else 1)  # O_CREAT, O_TMPFILE
+    return None
+
+
 def _clobbers(b, p: Program, f, depth: int = 0) -> int:
     """Which argument registers a call to this function may change, as bits of _ARG: those its own code
     writes and those its callees may. A compiler that sees a local callee knows this too, and keeps a
@@ -417,7 +434,7 @@ def _arity(b, p: Program, f, name, depth: int = 0) -> int | None:
             if g is not None and not _stub(b, g) and g.lo != f.lo:
                 n = _arity(b, p, g, name, depth + 1)
             elif nm and _SUFFIX.search(nm):
-                n = import_arity(nm)
+                n = _open_arity(code, ins, _bare(nm)) if _bare(nm) in _OPTIONAL else import_arity(nm)
             if n is None:
                 return False
             used.update(k for k in free if k < n)
@@ -575,12 +592,14 @@ def _globals(b, name) -> dict[int, str]:
         if st.indexed or len(st.widths) != 1 or not (st.reads or st.writes):
             continue
         w = next(iter(st.widths))
+        # An address that is also taken (lea) may be the start of an array or be written through the pointer:
+        # then its width and "only these values are stored" are not known from the direct accesses.
         only = (sorted(st.consts) if st.writes and st.consts and not st.other_store and not st.in_place
-                and len(st.consts) <= 4 else None)
+                and not st.taken and len(st.consts) <= 4 else None)
         parts = []
         if st.deref is not None:
             parts.append(f"holds a pointer, used as an address at {st.deref:#x}")
-        elif w < 8:
+        elif w < 8 and not st.taken:
             parts.append(f"{w}-byte value, not a pointer")
         if st.in_place:
             parts.append(f"changed in place at {st.in_place[0]:#x}")
@@ -628,9 +647,6 @@ def arity(b, f, name) -> int | None:
         return _arity(b, program(b, name), f, name)
     except RecursionError:
         return None
-
-
-_OPTIONAL = {"open", "open64", "openat", "openat64"}  # the mode argument is read only when the file is created
 
 
 def reads(b, ins, name) -> int | None:
@@ -782,7 +798,11 @@ def _step(b, ins, state: dict[str, str], name) -> dict[str, str]:
             elif plain and tag == "ctype_ptr":
                 out[dst] = "ctype_tab"
             elif tag == "ctype_tab" and "*2" in sm[1]:
-                out[dst] = "ctype_val"
+                at = sm[1].replace(" ", "")
+                if at.endswith("*2") and re.match(r"(?:byte|word) ptr", src):
+                    out[dst] = "ctype_val"  # the 16-bit class word, or its low byte: bits as they are
+                elif at.endswith("*2+1") and src.startswith("byte ptr"):
+                    out[dst] = "ctype_hi"  # its high byte alone: bit 0 here is bit 8 of the word (isupper)
         elif re.fullmatch(_REG, src) and fam(src) in state:
             out[dst] = state[fam(src)]
         elif src in ("0xf000", "61440"):
@@ -793,8 +813,8 @@ def _step(b, ins, state: dict[str, str], name) -> dict[str, str]:
         r = fam(m[1])
         if m[2] in ("0xf000", "61440") or state.get(r) == "mask":
             out[r] = "mode"
-        elif state.get(r) == "ctype_val" and re.fullmatch(r"0x[0-9a-f]+|\d+", m[2]):
-            out[r] = "ctype_val"
+        elif state.get(r) in ("ctype_val", "ctype_hi") and re.fullmatch(r"0x[0-9a-f]+|\d+", m[2]):
+            out[r] = state[r]
     return out
 
 
@@ -884,11 +904,11 @@ def notes(b, f, insns: list, name, linux: bool = True) -> dict[int, list[str]]:
                 add(ins.addr, f"errno {v} = {ERRNO[v]}")
             elif op == "cmp" and state.get(reg) == "mode" and v in FILE_TYPE:
                 add(ins.addr, f"if this is a file mode masked with 0xf000: {v:#x} = {FILE_TYPE[v]}")
-            elif op in ("test", "and", "bt") and (state.get(reg) == "ctype_val"
+            elif op in ("test", "and", "bt") and (state.get(reg) in ("ctype_val", "ctype_hi")
                                                   or (mem and state.get(base) == "ctype_tab" and "*2" in mem[1])):
                 bits = 1 << v if op == "bt" and v < 16 else v
-                if op != "bt" and mem and mem[1].replace(" ", "").endswith("+1") and "byte" in left:
-                    bits = v << 8  # the table's high byte, tested alone
+                if state.get(reg) == "ctype_hi" or mem and mem[1].replace(" ", "").endswith("+1") and "byte" in left:
+                    bits <<= 8  # the table's high byte, loaded or tested alone
                 names = [n for bit, n in CTYPE.items() if bits & bit]
                 if names and not bits & ~sum(CTYPE):
                     add(ins.addr, "character class: " + " or ".join(names))
