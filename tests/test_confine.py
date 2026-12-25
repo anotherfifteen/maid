@@ -91,6 +91,11 @@ def test_python_paths_skip_the_working_folder(monkeypatch, tmp_path):
     assert confine._python_paths() == confine._dedupe([*want, str(lib)])
 
 
+def test_folders_come_in_the_same_order_whatever_the_hash_seed():
+    names = [f"/usr/lib/{a}{b}" for a in "abcdef" for b in "xyz"]
+    assert confine._dedupe([*names[::-1], "/usr/lib/ax/under", "/opt"]) == ["/opt", *names]
+
+
 def test_python_installed_as_the_home_folder_is_refused(monkeypatch, tmp_path, capsys):
     """A Python that cannot be mounted without the home folder: say so and run nothing, never mount it."""
     monkeypatch.setenv("HOME", str(tmp_path))

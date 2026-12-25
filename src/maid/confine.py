@@ -258,7 +258,7 @@ def _paths(args) -> tuple[list[str], list[str]]:
 
 def _dedupe(paths: list[str]) -> list[str]:
     out: list[str] = []
-    for p in sorted(set(paths), key=len):
+    for p in sorted(set(paths), key=lambda p: (len(p), p)):  # the same order in every process
         if not any(_within(p, q) for q in out):
             out.append(p)
     return out
