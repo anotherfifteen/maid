@@ -62,6 +62,9 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   every way through both was covered and the results are equal for all inputs, or says why it can't. Both sides are interpreted in Python and
   nothing runs on the processor. It asks for your confirmation (`emulate-code`) each time. `--db` keeps the result as evidence for
   the report. x86-64 only (docs/COMPARE.md).
+- The report says how the file was built: which protections are on, the compiler and linker, the libraries inside it with their versions, and the marks of the
+  build (build ID, debug file, source commit, signature). It is read from the headers and from what compilers leave in the file (`origin.py`); each
+  line says what it rests on, and what the file does not settle is "not known". `maid spec` prints it too.
 - The report keeps the model's facts and guesses apart. Where the default model judged the run, each task lists first
   what a rule wrote, what code proved, and the model's claims of at most 25 words that the judge scored 0.86 or more;
   the model's other claims follow under "Guesses", not in bold, each with the reason. Nothing is removed by default.

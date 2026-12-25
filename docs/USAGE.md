@@ -290,7 +290,7 @@ call for each option and part, and two for each sentence to judge.
 
 ## maid spec
 
-Computes, without a model, what each function takes, returns, changes and calls (its contract) and what the
+Computes, without a model, how the program was built, what each function takes, returns, changes and calls (its contract) and what the
 program's user meets: what each command-line option does, the messages, the exit statuses, the files, environment
 variables and input formats it knows. `maid run` does this at its end (`--contracts off` leaves it out); this
 command does it for any file, or adds it to an older run.
@@ -300,6 +300,19 @@ maid spec path/to/file                     # print it all
 maid spec path/to/file --function sub_1200 # one function's contract (name or 0x address; repeatable)
 maid spec path/to/file --db out/maid.db    # add it to a finished run; then `maid report`
 ```
+
+How it was built has four parts, each line with what it rests on in brackets:
+
+- the protections: random addresses, a stack that cannot run code, stack checks, a read-only import table, CET or CFG;
+- the compiler, the linker or the language's own version, where they signed the file;
+- the libraries inside the file with their versions, where the file says so itself (Rust crates, Go modules, zlib, OpenSSL and a few more). A library the
+  program only links to isn't one of them;
+- the build's own marks: build ID, debug file, source commit, signature.
+
+What the file does not settle is "not known". The lines about what the system does with the file (its address, its stack, its import table) come from the headers the
+system itself obeys. Everything else is what the file says about itself, and a file can lie: names, versions, dates and commits, and also whether its
+code has stack checks. A signature is reported and not checked. This part works for programs and shared libraries of every format, 32-bit ones
+too; of an object file it knows only the compiler.
 
 Reading a contract: `argN` is the Nth argument, `dword[a]` the 4 bytes at address a, `f(x)` the result of that
 call, `old x` what x held when it was read, before the function may have changed it. A byte or word is unsigned

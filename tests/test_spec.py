@@ -11,7 +11,7 @@ import subprocess
 import pytest
 from conftest import CC, HERE
 
-from maid import contracts, replay, report, spec
+from maid import contracts, origin, replay, report, spec
 from maid import symex as sx
 from maid.binary import open_binary
 from maid.cli import main
@@ -51,7 +51,7 @@ def test_the_analysis_is_the_same_with_and_without_it(ran):
         con = connect(os.path.join(d, "maid.db"))
         got[how] = ([tuple(r) for r in con.execute("SELECT kind, key, state FROM tasks ORDER BY kind, key")],
                     sorted(c["claim"] for t in report.collect(con)["tasks"] for c in t["claims"]),
-                    sorted(r["ev_id"] for r in con.execute("SELECT ev_id, tool FROM evidence") if r["tool"] not in (spec.TOOL, spec.CLI)
+                    sorted(r["ev_id"] for r in con.execute("SELECT ev_id, tool FROM evidence") if r["tool"] not in (spec.TOOL, spec.CLI, origin.TOOL)
                            and r["tool"] != "note.write"))
         assert (spec.load(con) is None) == (how == "off")
     assert got["on"] == got["off"]

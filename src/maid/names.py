@@ -118,9 +118,11 @@ def safe_name(name: str | bytes | None, *, symbol: bool = False) -> str:
 
 def one_line(text: object, limit: int = 400) -> str:
     """Text maid did not write (a knowledge-base label, an analyst's note, a decoded name) made safe to
-    put on one line of evidence: control characters and line separators escaped, length capped.
+    put on one line of evidence: control characters, line separators and lone surrogates (which no file can hold)
+    escaped, length capped.
     Unlike safe_name it keeps `< > " ;`, which C++ names and prose use."""
-    s = "".join(_esc(c) if (ord(c) < 0x20 or 0x7F <= ord(c) < 0xA0 or c in _LINE_BREAKS or c in _HIDDEN) else c for c in str(text))
+    s = "".join(_esc(c) if (ord(c) < 0x20 or 0x7F <= ord(c) < 0xA0 or c in _LINE_BREAKS or c in _HIDDEN or 0xD800 <= ord(c) < 0xE000)
+                else c for c in str(text))
     return s if len(s) <= limit else s[:limit - 3] + "..."
 
 

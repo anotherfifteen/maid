@@ -7,7 +7,7 @@ import os
 import re
 import sqlite3
 
-from . import callgraph, compared, explain, feedback, recheck, spec, unsure
+from . import callgraph, compared, explain, feedback, origin, recheck, spec, unsure
 from . import status as grades
 from .board import TIME_LIMIT_NOTE
 from .bottomup import MECHANICAL
@@ -127,6 +127,7 @@ def collect(con: sqlite3.Connection) -> dict:
             "limits": _limits(con), "dynamic": _dynamic(con), "kb": known_code(con),
             "memory_safe": _memory_safe(con), "spec": spec.load(con)} | (
                 {"compared": y} if (y := compared.load(con)) else {}) | (
+                {"origin": o} if (o := origin.load(con, get_meta(con, "sha256"))) else {}) | (
                 {"explained": x} if (x := explain.load(con)) else {})
 
 
@@ -512,6 +513,19 @@ def _met(data: dict) -> list[str]:
     return out
 
 
+def _origin(data: dict) -> list[str]:
+    """Protections, compiler, libraries and build marks, read from the file by origin.py."""
+    o = data.get("origin")
+    if not o:
+        return []
+    out = ["## How it was built", "",
+           "Read from the file's headers and from what compilers leave in it; no model is involved. Each line says in brackets what",
+           f"it rests on. A file can lie about who built it and when. Evidence: [`{o['ev']}`]({_ev_file(o['ev'])}).", ""]
+    for title, rows in o["groups"]:
+        out += [f"**{title}**", ""] + _block(rows)
+    return out
+
+
 def _explained(data: dict) -> list[str]:
     """The model's explanation of each option and of the program (explain.py), where one was asked for."""
     x = data.get("explained")
@@ -739,6 +753,7 @@ def markdown(data: dict) -> str:
         *_compared(data),
         *_explained(data),
         *_met(data),
+        *_origin(data),
         "## Coverage",
         "",
         "| measure | value |",
@@ -1062,6 +1077,8 @@ def write(con: sqlite3.Connection, out_dir: str, guess_view: str = "show") -> tu
     if data["spec"]:
         cited |= {f["ev"] for f in data["spec"]["functions"]} | {b["ev"] for b in [data["spec"]["behaviour"]] if b}
     cited |= {r["ev"] for r in data.get("compared") or ()}
+    if data.get("origin"):
+        cited.add(data["origin"]["ev"])
     if data.get("explained"):
         cited |= {ci["ev"] for p in data["explained"]["parts"] for c in p["claims"] if c["shown"] for ci in c["cites"]}
     for ev in sorted(cited):

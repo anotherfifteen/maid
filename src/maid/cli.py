@@ -1436,6 +1436,20 @@ def _story(con, out: str) -> str | None:
         return None
 
 
+def _origin(con, binary) -> bool:
+    """How the file was built (origin.py), kept for the report; without it the rest goes on. True when it was read."""
+    from . import origin
+
+    try:
+        origin.store(con, binary)
+        return True
+    except Exception as e:  # noqa: BLE001 - see _story
+        print(f"maid: how it was built is not known: {type(e).__name__}: {e}", file=sys.stderr)
+    except KeyboardInterrupt:
+        print("maid: how it was built is not known: interrupted (`maid spec --db` reads it later)", file=sys.stderr)
+    return False
+
+
 def _describe(con, binary, quiet: bool = False, args=None, model=None, judge=None) -> bool:
     """The computed description of the program (spec.py), after the analysis: no model sees it. Then, if asked
     for, the model's explanation of it (explain.py). The run is done, so whatever goes wrong here is a warning.
@@ -1443,14 +1457,15 @@ def _describe(con, binary, quiet: bool = False, args=None, model=None, judge=Non
     from . import explain, spec
 
     want = {k: getattr(args, a, "off") == "on" for k, a in (("options", "option_paths"), ("program", "program_report"))}
+    built = _origin(con, binary)
     try:
         s, found = spec.describe(con, binary)
     except Exception as e:  # noqa: BLE001 - see _story
         print(f"maid: contracts not computed: {type(e).__name__}: {e}", file=sys.stderr)
-        return False
+        return built
     except KeyboardInterrupt:
         print("maid: contracts not computed: interrupted (`maid spec --db` computes them later)", file=sys.stderr)
-        return False
+        return built
     if not quiet:
         print(spec.line(s))
     if any(want.values()) and args.model != "heuristic":
@@ -1495,7 +1510,7 @@ def cmd_explain(args) -> int:
 def cmd_spec(args) -> int:
     """The computed description of a program: a contract for every function, what each option does, the
     messages and exit statuses. Printed, or with --db added to a finished run for its report."""
-    from . import spec
+    from . import origin, spec
     from .db import get_meta
 
     con = existing_run(args.db) if args.db else connect(":memory:")
@@ -1513,14 +1528,15 @@ def cmd_spec(args) -> int:
         from .inventory import inventory
 
         binary.library = native_library(binary, [{"lo": f.lo, "hi": f.hi, "name": f.name, "kind": f.kind} for f in inventory(binary)])
+    _origin(con, binary)
     s = spec.build(con, binary, args.seconds)
     if args.db:
         print(spec.line(s) + f"\n`maid report --db {args.db}` shows them")
         return 0
     data = spec.load(con)
     b, want = data["behaviour"], set(args.function or ())
-    if b and not want:
-        for title, rows in b["groups"]:
+    if not want:
+        for title, rows in [*(origin.load(con, binary.sha256) or {"groups": []})["groups"], *(b["groups"] if b else [])]:
             print(f"## {title}\n" + "\n".join(rows) + "\n")
     for f in data["functions"]:
         if not want or f["name"] in want or f"{f['lo']:#x}" in want:
