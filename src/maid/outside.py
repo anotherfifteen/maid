@@ -54,7 +54,12 @@ PURE = frozenset("""strlen strnlen strchr strrchr strstr strcasestr memchr memcm
 strcmp strcasecmp strncmp strncasecmp strcoll isatty __ctype_b_loc __ctype_tolower_loc __ctype_toupper_loc __ctype_get_mb_cur_max tolower toupper
 ferror feof fileno __errno_location strerror gettext dcgettext ngettext free __stack_chk_fail""".split())
 ALLOCATES = frozenset("malloc calloc realloc reallocarray strdup strndup aligned_alloc".split())
+_ENDS = re.compile(r"(__isoc23_)?strto(l|ll|ul|ull|imax|umax|d|f|ld)")  # they leave in their second argument where in the first they stopped
 _NAMES = re.compile(r"(?<![\w-])--?[A-Za-z0-9?@#][\w-]*")
+# a text that reads as help: it begins a line with "usage" or says "usage:", or a line of it begins with an option and
+# goes on, two spaces or more later, to describe it ("memory usage" in a sentence does not make a text one)
+_HELPLIKE = re.compile(r"(?im)^\s*usage\b|\busage:|^\s*-{1,2}[A-Za-z0-9?].{0,60}\s{2,}\S")
+_TYPED = re.compile(r"[\x08\x0c\r]")  # marks for bold and underlined type in some help texts (tree): no part of a name
 _MARKED = re.compile("\x01[rv][0-9a-f]+\x02|\x03[0-9a-f]+\x04")  # what words.py fills in later: v1, or the name of a call's own result
 
 
@@ -83,6 +88,7 @@ class Option:
     does: list[Row] = field(default_factory=list)
     decides: list[Row] = field(default_factory=list)
     help: list[Row] = field(default_factory=list)
+    tests: list[Row] = field(default_factory=list)  # where the code tests for it, for an option nothing else is known of
     sets: dict[tuple, tuple[str, int | None]] = field(default_factory=dict)  # a variable (see _places) -> its name, the value it is given
     listed: bool = False  # getopt is told of it
 
@@ -101,6 +107,8 @@ class Behaviour:
     groups: list[tuple[str, list[str]]] = field(default_factory=list)  # the lines: each option's, the messages, ...
     lines: list[str] = field(default_factory=list)
     start: dict[tuple, int] = field(default_factory=dict)  # a variable kept in a register -> its value before the options are read
+    named: list[str] = field(default_factory=list)  # every option the program's help names (see Outside._named)
+    bare: list[str] = field(default_factory=list)  # those of them that no line explains
 
 
 class Outside:
@@ -160,7 +168,7 @@ class Outside:
         v = peel(v) if v.w <= 32 or v.op in ("zext", "sext") else v
         if small or v.w <= 8 or v.op == "s" and v.a[0] in flow.ex.loads and flow.ex.loads[v.a[0]][1] == 1:
             got = {self._loaded(lo, y.a[0], flow) if y.op == "s" and y.a[0] in flow.ex.loads else None
-                   for y in map(peel, flow.sources(v, 8) or []) if y.op != "c"}
+                   for y in map(peel, flow.sources(v) or []) if y.op != "c"}
             return "char" if self._all(got) == "char" else None
         return self._all({("argv" if k[1] in self.argv.get(lo, ()) else "word" if k[1] in self.word.get(lo, ()) else None) if k[0] == "arg" else
                           self._loaded(lo, k[1], flow) if k[0] == "load" else
@@ -195,10 +203,60 @@ class Outside:
         if sx.sub(a, sx.S("rsp0")).op == "c":  # put aside in the frame: what every write to that place put there
             x = self.at[lo].words.x
             puts = [(d, k, v) for _, _, q, k, v in x.frame if (d := sx.apart(q, a)) is not None and -k < d < size]
-            if a in x.linked or not puts or any(d or k != size or v is None for d, k, v in puts):
+            if not puts or any(d or k != size or v is None for d, k, v in puts):
                 return None
-            return self._all({self._word(lo, v, flow) for _, _, v in puts})
+            others = self._handed(lo, flow, a, size)
+            return self._all({self._word(lo, v, flow) for _, _, v in puts} | others) if None not in others else None
         return {"argv": "word" if size == 8 else None, "word": "char" if size == 1 else None}.get(self._word(lo, a, flow))
+
+    def _handed(self, lo: int, flow, a: X, size: int) -> set:
+        """What the calls that get the address of a place in the frame may leave there. "itself" for a function that
+        only moves on the pointer it finds there (n = number(&p)), None for one that may put anything there."""
+        x, out = self.at[lo].words.x, set()
+        given = [y for s, _ in x.calls for y in s.args if sx.apart(a, y) is not None]
+        for _, _, q, _, v in x.frame:  # its address kept in another place, which only this function may be able to read
+            if v is a and any(sx.apart(q, y) is None or sx.apart(q, y) >= 0 for y in given):
+                return {None}
+        for s, _ in x.calls:
+            for k, y in enumerate(s.args):
+                if (d := sx.apart(a, y)) is not None and d >= 0:
+                    out.add(self._puts(lo, s, k, d, size, flow))
+        return out - {""}
+
+    def _puts(self, lo: int, s: Site, k: int, off: int, size: int, flow, depth: int = 0) -> str | None:
+        """What a call may leave in a place off bytes above its argument k: see _handed. "" when it leaves it alone."""
+        n, g = libsigs.bare(s.name or ""), self.p.own(s.target)
+        if g is None:
+            if off or n in libsigs.ONLY_READS:
+                return ""  # (what a library function fills in is not looked for behind the start of what it gets)
+            if n == "strsep" and k == 0:
+                return "itself"
+            return self._word(lo, s.args[0], flow) if k == 1 and _ENDS.fullmatch(n) else None
+        c = self.at.get(g.lo)
+        if c is None or k >= len(self.p.regs) or depth > 3:
+            return None if c is None and off == 0 or c is not None else ""
+        x, fl, reg = c.words.x, c.words.flow, self.p.regs[k]
+        here, out = sx.add(sx.S(reg + "0"), sx.C(off, 64)), {""}
+        for m in x.mem:
+            if not m.write:
+                continue
+            d = sx.apart(m.addr, here)
+            if d is None and ("arg", reg) in fl.roots(m.addr):
+                return None  # at a place this view cannot tell
+            if d is not None and -m.size < d < size:
+                moved = m.value[1] in ("add", "sub", "inc", "dec") if isinstance(m.value, tuple) else m.value is not None and all(
+                    r[0] == "load" and fl.ex.loads[r[1]][0] == here for r in fl.roots(m.value))
+                if d or m.size != size or not moved:
+                    return None
+                out.add("itself")
+            elif isinstance(m.value, X) and m.value.w == here.w and ("arg", reg) in fl.roots(m.value):
+                return None  # it keeps the address
+        for t, _ in x.calls:
+            for j, y in enumerate(t.args):
+                if y.w == here.w and ("arg", reg) in fl.roots(y):
+                    d = sx.apart(here, y)
+                    out.add(None if d is None else self._puts(g.lo, t, j, d, size, fl, depth + 1) if d >= 0 else "")
+        return None if None in out else "itself" if "itself" in out else ""
 
     def _getopt(self, c: Contract, t: X) -> Site | None:
         """The getopt call t is the result of."""
@@ -228,7 +286,7 @@ class Outside:
             if flag:
                 self.flagged.append((name, has, flag, val, table))
                 continue
-            names, value = out.setdefault(val, ([], ("", "a value", "an optional value")[has]))
+            names, value = out.setdefault(val & 0xFFFFFFFF, ([], ("", "a value", "an optional value")[has]))
             names.append(f"--{name}")
         self._longs[s.at] = out
         return out
@@ -574,8 +632,22 @@ class Outside:
                             again = q in o.sets and (o.sets[q][1] != v or f.value is None or f.value.const is None)
                             o.sets[q] = self._called(q), None if again else v  # two writes: either may be last, or both count
             self._flags(c, found, memo)
+            self._tested(c, found)
         self.out.options = self._joined([*found.values(), *self.out.options])
         self._decided(self.out.options)
+
+    def _tested(self, c: Contract, found: dict[tuple[str, ...], Option]) -> None:
+        """A test for an option is an option, whatever hangs on it."""
+        flow = c.words.flow
+        if c.lo not in self.argv and c.lo not in self.word:
+            return
+        for (a, _), (q, at) in sorted(flow.edge.items()):
+            got = self._chosen(c, q, flow.needed(a)) or ()
+            for names, value in got if len(got) < 3 else ():  # many letters that go one way: the way for one that is no option
+                if names[0].startswith("-"):
+                    o = found.setdefault(names, Option(list(names), value))
+                    if all(r.at != at for r in o.tests):
+                        o.tests.append(Row(at, c.name, ""))
 
     def _about(self, c: Contract, q) -> tuple[str, bool]:
         """(which word of the command line a condition looks at, whether it only says that the word ends there)"""
@@ -739,6 +811,7 @@ class Outside:
                 q.value = q.value or r.value
                 q.does += [d for d in r.does if d not in q.does]
                 q.help += [d for d in r.help if d not in q.help]
+                q.tests += [d for d in r.tests if d not in q.tests]
                 q.sets.update(r.sets)
         return out
 
@@ -1101,17 +1174,18 @@ class Outside:
         g = self.p.own(s.target)
         if g is not None:
             got = self.statuses.get(g.lo, set())
-            return {e for v in got for e in (self._status(s.args[v[1]], c) if isinstance(v, tuple) and v[1] < len(s.args) else {v})}
+            return {e for v in got for e in (self._status(s.args[v[1]], c, s.at) if isinstance(v, tuple) and v[1] < len(s.args) else {v})}
         n = libsigs.bare(s.name or "")
         if n not in interface.EXITS or not s.args or n == "error" and s.args[0].const == 0:
             return set()
-        return self._status(s.args[0], c)
+        return self._status(s.args[0], c, s.at)
 
-    def _status(self, v: X, c: Contract) -> set:
+    def _status(self, v: X, c: Contract, at: int) -> set:
         k = self._mine(v)
         if k is not None:
             return {("arg", k)}
-        return {None if y.const is None else y.const & 0xFF for y in c.words.flow.sources(v, 6) or [v]}
+        flow, here = c.words.flow, (c.words.x.owner[at], at)  # what it is there: the 0 that a sum began as is no status once the loop has run
+        return {None if y.const is None else y.const & 0xFF for y, path in flow.expand(v, here, 6) or [(v, None)] if flow.runs(path, flow.along(path, here), here)}
 
     def _fate(self, c: Contract, blk: int, at: int) -> str:
         """How the program ends after this point, when every way on ends it one way."""
@@ -1218,6 +1292,52 @@ class Outside:
                 continue
             cur[0].help.append(r)
 
+    def _help_texts(self) -> list[str]:
+        """The texts that read as the program's help. First the help that was seen printed. A program may also print
+        its help through a function of its own, or through gettext, and then no print of the text is seen: a
+        constant text handed to any call counts as well when it reads as help. A text a compare is given ("-v") does
+        not read so."""
+        out = list(dict.fromkeys(r.text for r in [*self.out.help, *(h for x in self.out.options for h in x.help)]))
+        seen: set[int] = set()
+        for c in self.cs:
+            for f in c.facts:
+                for a in f.site.args[:6] if f.kind == "call" and f.site is not None else ():
+                    if a.const is None or a.const in seen:
+                        continue
+                    seen.add(a.const)
+                    t = _TYPED.sub("", self.p.text_at(a.const, 20000) or "")
+                    if len(t) >= 12 and _HELPLIKE.search(t):
+                        out.append(t)
+        return out
+
+    def _named(self) -> list[str]:
+        """Every option the program's help texts name: -x and --long wherever they stand in one. A run in square
+        brackets (usage: tool [-abc] file) is its letters, unless a line of the help is about that run as one
+        option. -Dsym is -D when the code reads -D as an option that takes a value: the help wrote what it takes
+        next to it. -lt in a sentence is -l and -t when each is an option a line of the help begins with. A number
+        (-1) is an option only where a line begins with it."""
+        text = _TYPED.sub("", "\n".join(self._help_texts()))
+        runs = {m[1] for m in re.finditer(r"\[\s*-([A-Za-z0-9]{2,})\s*\]", text)}
+        read = {n.rstrip("=."): x for x in self.out.options if x.does or x.decides or x.tests or x.sets or x.listed for n in x.names}
+        heads = set(re.findall(r"(?m)^\s*(-[A-Za-z0-9?])(?![\w-])", text))
+        out: list[str] = []
+        for n in dict.fromkeys(_NAMES.findall(text)):
+            n = n.rstrip("-_.")
+            first = re.search(rf"(?m)^\s*{re.escape(n)}(?![\w-])", text) is not None
+            if len(n) < 2 or n[1:].isdigit() and not first:
+                continue
+            if n[1] == "-" or len(n) == 2 or n in read:
+                out.append(n)
+            elif n[1:] in runs and not first:
+                out += [f"-{ch}" for ch in n[1:]]
+            elif (x := read.get(n[:2])) is not None and x.value:
+                out.append(n[:2])
+            elif not first and all(f"-{ch}" in heads or f"-{ch}" in read for ch in n[1:]):
+                out += [f"-{ch}" for ch in n[1:]]
+            else:
+                out.append(n)
+        return list(dict.fromkeys(out))
+
     # ---------------------------------------------------------------- how it ends, what it opens
     def ends(self) -> None:
         for c in self.cs:
@@ -1228,7 +1348,8 @@ class Outside:
                     if e and (g is None or any(isinstance(v, tuple) for v in self.statuses.get(g.lo, ()))):
                         ways = c.words.flow.expand(f.site.args[0], (f.block, f.at), 6) if g is None else None
                         if ways and len(ways) > 1:  # one exit() that several ends of the program share
-                            rows = [(None if y.const is None else y.const & 0xFF, c.words.flow.along(path, (f.block, f.at))) for y, path in ways]
+                            rows = [(None if y.const is None else y.const & 0xFF, conds) for y, path in ways
+                                    if c.words.flow.runs(path, conds := c.words.flow.along(path, (f.block, f.at)), (f.block, f.at))]
                         else:
                             rows = [(v if isinstance(v, int) else None, f.conds) for v in sorted(e, key=str) if not isinstance(v, tuple)]
                         for v, conds in rows:
@@ -1281,7 +1402,17 @@ class Outside:
                   for r in best(sure, PER_OPTION) + [r for r in x.decides if r.rank >= 2][:max(0, 3 - len(sure))]]
             if len(x.decides) > max(3, min(len(sure), PER_OPTION)):
                 L.append(f"; {who}: {len(x.decides) - max(3, min(len(sure), PER_OPTION))} more things depend on it")
+            if not x.does and not x.decides:
+                kept = [f"{name} to {v}" for name, v in x.sets.values() if v is not None][:1]
+                L += [f"{r.at:#x}: {who}: a branch tests for it" + (f" and sets {kept[0]}; what that changes" if kept else "; what it sets or runs")
+                      + f" was not found [in {r.func}]" for r in x.tests[:2]]
             group(who, L)
+        said = {n.rstrip("=.") for x in o.options if x.does or x.decides for n in x.names}
+        o.named = self._named()
+        o.bare = bare = [n for n in o.named if n.rstrip("=") not in said]
+        if bare:
+            group("Options with no line", [f"; the program's help names {len(bare)} option{'s' if len(bare) > 1 else ''} that no line above "
+                                           f"explains: {', '.join(bare[:80])}" + (f" and {len(bare) - 80} more" if len(bare) > 80 else "")])
         help_ats = {(r.at, r.text) for x in o.options for r in x.help}
         group("Help text", [f'{r.at:#x}: help text: "{escape(r.text[:240])}" [in {r.func}]'
                             for r in {r.text: r for r in reversed(o.help)}.values() if (r.at, r.text) not in help_ats][::-1])

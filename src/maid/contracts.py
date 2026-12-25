@@ -30,7 +30,7 @@ import iced_x86 as ix
 
 from . import bottomup, cfg, effects, libsigs, values
 from . import symex as sx
-from .dataflow import KERNEL, Body, Exec, Flow, In, Site, body, demand, hidden_write, lowest, stack_base
+from .dataflow import _WRITE, KERNEL, Body, Exec, Flow, In, Site, Ways, body, demand, hidden_write, lowest, stack_base
 from .inventory import function_at, function_starting, inventory
 from .morefacts import drops_return
 from .symex import S, X
@@ -78,6 +78,16 @@ class Facts:
 
 
 @dataclass
+class Tally:
+    """What a loop adds up, as bench/emucheck.py counts it: start, and step once for each time round that is counted."""
+    head: int
+    start: X
+    step: X
+    last: bool  # whether the time round in which the loop is left counts too
+    times: X | None  # how many are counted, when that is known
+
+
+@dataclass
 class Fact:
     """One thing a function does, with the branch conditions passed on every way to it."""
     at: int
@@ -90,6 +100,8 @@ class Fact:
     value: X | None = None  # what is written or returned
     step: tuple | None = None  # for a write that changes what is there: (add, sub, inc, dec, or, and, xor; by what)
     way: bool = False  # one of the places this instruction writes to, each on other ways to it
+    tally: Tally | None = None  # for a result said to be a count or a sum over the times round a loop
+    first: tuple | None = None  # for one said to be the first of its kind: (loop head, the conditions it is the first to pass)
 
 
 @dataclass
@@ -125,6 +137,9 @@ CALLBACKS = frozenset("""qsort qsort_r bsearch lsearch lfind tsearch tfind tdele
 scandirat glob pthread_create pthread_once call_once thrd_create dl_iterate_phdr makecontext obstack_free __cxa_throw exit error
 """.split())
 
+# they bring code into a program that its file does not name
+LOADS = frozenset("dlopen dlmopen LoadLibraryA LoadLibraryW LoadLibraryExA LoadLibraryExW LdrLoadDll".split())
+
 
 def _stub(b, f) -> bool:
     sec = b.section_for(f.lo)
@@ -149,7 +164,9 @@ class Program:
         self.within: dict[int, int] = {}  # start of a split-off part -> the function it belongs to
         self.skipped: dict[int, str] = {}
         self._pointed: set[int] | None = None
-        self._open: bool | None = None  # whether it exports functions
+        self._open: bool | None = None  # whether code that is not here may hand it pointers to more of the like
+        self._given: set[int] = set()  # the functions there is a pointer to, or that a library may find by name
+        self.stops = self._stops()
         self.noreturn = self._noreturn()
         self.nargs: dict[int, int | None] = {}
         self._insns: dict[int, list] = {}
@@ -179,6 +196,29 @@ class Program:
         return g if g is not None and not _stub(self.b, g) and a not in self.plt else None
 
     # ---------------------------------------------------------------- functions that never come back
+    def _stops(self) -> set[int]:
+        """The calls of error() with a status other than 0. It ends the program then, and what stands after the call is
+        other code: read on there, what that code does would seem to come after the message."""
+        b, out, refs, info = self.b, set(), None, ix.InstructionInfoFactory()
+        for insns in b.sweep().values() if not self.win else ():
+            for k, i in enumerate(insns):
+                n = self.outer_name(i.target) if i.flow == "call" and i.target is not None else \
+                    next((b.got_names[r] for r in i.refs if r in b.got_names), None) if i.flow == "icall" else None
+                if n is None or libsigs.bare(n) not in ("error", "error_at_line"):
+                    continue
+                refs = b.xref_index() if refs is None else refs
+                for j in range(k - 1, max(-1, k - 24), -1):  # back to what sets the status, on the one way here
+                    if insns[j].flow != "other" or insns[j].end != insns[j + 1].addr or refs.get(insns[j + 1].addr):
+                        break
+                    d = b.machine(insns[j].addr)
+                    if d is None:
+                        break
+                    if any(ix.RegisterInfo(u.register).full_register == ix.Register.RDI and u.access in _WRITE for u in info.info(d).used_registers()):
+                        if d.mnemonic == ix.Mnemonic.MOV and insns[j].imms and insns[j].imms[0] & 0xFFFFFFFF:
+                            out.add(i.addr)
+                        break
+        return out
+
     def _noreturn(self) -> set[int]:
         out = {a for a, n in self.plt.items() if n.split("@")[0].lstrip("_") in ("longjmp", "siglongjmp", "longjmp_chk")}
         b = self.b
@@ -213,7 +253,7 @@ class Program:
                     return True  # by way of a handler
                 if ins.flow == "call" and ins.target is not None and drops_return(b, ins.target):
                     return True
-                if ins.flow in ("call", "icall") and (ins.target in out or quits(ins)):
+                if ins.flow in ("call", "icall") and (ins.target in out or a in self.stops or quits(ins)):
                     continue
                 if ins.flow in ("jump", "cjump"):
                     t = ins.target
@@ -342,7 +382,7 @@ class Program:
                 self.skipped[f.lo] = f"more than {MAX_FUNCS} functions"
             else:
                 parts = self.parts(f)
-                bd = body(self.b, f, self.outer_name, self.noreturn, parts)
+                bd = body(self.b, f, self.outer_name, self.noreturn, parts, self.stops)
                 if bd is None:
                     self.skipped[f.lo] = "too large or not decodable"
                 else:
@@ -418,14 +458,24 @@ class Program:
         n = libsigs.bare(site.name) if site.name else None
         return n is None or n in CALLBACKS or libsigs.takes(n)[0] is None
 
+    def _final(self, s: Site) -> bool:
+        """A library call that the program ends in: exit() may run code of the program too, and nothing reads the
+        frame it was called from after that."""
+        return s.noreturn and self.own(s.target) is None and "longjmp" not in (s.name or "")
+
     def _some(self, does) -> bool:
-        """Does any function the program has a pointer to do this? Yes when it exports functions: whoever calls
-        those can hand it a pointer to code that is not here."""
+        """Does any function the program has a pointer to do this? Yes when it exports functions to code that is not
+        here (a library, or a program that loads libraries as it runs): that can hand it pointers to its own."""
         if self._open is None:
-            self._open = any(self.b.name_of(f.lo) in self.b.exports for f in self.funcs)
-        if self._pointed is None:
-            self._pointed = self.b.pointed_at()
-        return self._open or any(lo in self._pointed for lo in does)
+            out = {f.lo for f in self.funcs if self.b.name_of(f.lo) in self.b.exports}
+            self._open = bool(out) and (not self.b.program or any(libsigs.bare(n) in LOADS for n in self.b.imports))
+            if self._pointed is None:
+                self._pointed = self.b.pointed_at()
+            refs, start = self.b.xref_index(), next((f for f in self.funcs if f.lo == self.b.entry), None)
+            self._given = out | {f.lo for f in self.funcs if f.lo in self._pointed or any(  # or its address is taken in code
+                r.flow not in ("call", "jump", "cjump") and not (start is not None and start.lo <= r.addr < start.hi)  # (main's, to start it)
+                for r in refs.get(f.lo, []))}
+        return self._open or any(lo in self._given for lo in does)
 
     def _stepping(self) -> dict[int, frozenset[int]]:
         """Function -> its calls that may write below an address in its own frame that they, or others before, were
@@ -458,6 +508,8 @@ class Program:
                 kept[lo].update(n if n == "rsp0" else n[:-1] for n, _ in _origins(x.flow, v, memo) if n.endswith("0"))
             for s, _ in x.calls:
                 g = self.own(s.target)
+                if self._final(s):
+                    continue
                 if g is not None and g.lo in self.facts:
                     on[lo].add(g.lo)
                 elif self._calls_back(s):
@@ -492,6 +544,8 @@ class Program:
             if "rsp0" in kept[lo]:
                 for s, _ in self.facts[lo].calls:
                     g = self.own(s.target)
+                    if self._final(s):
+                        continue
                     if g.lo in stray if g is not None else self._calls_back(s) and self._some(stray):
                         got.add(s.at)
             if got:
@@ -858,9 +912,9 @@ _SETS = {getattr(ix.Mnemonic, n) for n in dir(ix.Mnemonic) if re.fullmatch("MOV|
 
 
 def _zeroes(code) -> bool:
-    """One of the short ways to write 0 or -1 (xor eax, eax; and eax, 0; or eax, -1), which read nothing."""
+    """One of the short ways to write 0 or -1 (xor eax, eax; and eax, 0; or eax, -1; sbb eax, eax), which read no register."""
     m = code.mnemonic
-    if m in (ix.Mnemonic.XOR, ix.Mnemonic.SUB, ix.Mnemonic.PXOR, ix.Mnemonic.XORPS):
+    if m in (ix.Mnemonic.XOR, ix.Mnemonic.SUB, ix.Mnemonic.SBB, ix.Mnemonic.PXOR, ix.Mnemonic.XORPS):
         return code.op0_kind == code.op1_kind == ix.OpKind.REGISTER and code.op0_register == code.op1_register
     if m not in (ix.Mnemonic.OR, ix.Mnemonic.AND) or code.op0_kind != ix.OpKind.REGISTER or ix.RegisterExt.size(code.op0_register) < 4:
         return False
@@ -869,7 +923,7 @@ def _zeroes(code) -> bool:
 
 def _origins(flow: Flow, v: X, memo: dict) -> set[tuple[str, bool]]:
     """(name, whether a fixed distance back from it) of the pointers an address may be made from, through joins and
-    loops. An index is not one, nor is a step of a character or so."""
+    loops. An index is not one."""
     if v in memo:
         return memo[v]
     out: set[tuple[str, bool]] = set()
@@ -881,7 +935,7 @@ def _origins(flow: Flow, v: X, memo: dict) -> set[tuple[str, bool]]:
             continue
         seen.add((x, far))
         c, terms = sx._lin_parts(x)
-        far = far or len(terms) == 1 and sx.signed(c, 64) <= -4
+        far = far or len(terms) == 1 and sx.signed(c, 64) < 0
         for t, k in terms.items():
             if k != 1:
                 continue
@@ -1039,7 +1093,7 @@ def gather(p: Program, flow: Flow) -> Facts:
         c.through = td(c.through) if c.through is not None else None
     for at, site in sorted(ex.sites.items()):
         if at in owner and not any(c.at == at for c, _ in x.calls):
-            site.noreturn = site.noreturn or site.target in p.noreturn
+            site.noreturn = site.noreturn or site.target in p.noreturn or at in p.stops
             x.calls.append((site, owner[at]))
     x.calls.sort(key=lambda r: r[0].at)
     # call clobbers every xmm register, and a value read after one is not this function's argument
@@ -1291,6 +1345,140 @@ class _Maker:
         t = self.w.val(y)
         return t if t is None or len(t) <= 110 else None
 
+    # ---------------------------------------------------------------- a result that a loop made
+    def _head(self, n: str, k: int | None = None) -> tuple[int, X, X, X, int, int] | None:
+        """A meeting at a loop's head that begins as one value and is changed one way each time round: (the head, the
+        meeting, what it begins as, what a time round adds, the block it does so by, how many bits count)."""
+        r = self.x.flow.rounds(n)
+        if r is None:
+            return None
+        t, first, rows = r
+        first, later = list(dict.fromkeys(first)), list(dict.fromkeys(y for _, y in rows))
+        if len(first) != 1 or len(later) != 1:
+            return None
+        m = S(n, later[0].w)
+        if first[0].w != m.w:
+            return None
+        ks = [k or self.w.bits(n, m.w)]
+        if ks[0] == 64 and not k and all(v.op == "zext" and v.a[0].w == 32 or v.const is not None and v.const >> 32 == 0 for v in first + later):
+            ks.append(32)  # it begins below 2**32 and each time round leaves it there: its low half is all of it
+        for k in ks:
+            mk = lowest(m, k)
+            step = sx.sub(lowest(later[0], k), mk)
+            if n not in step.syms():
+                return t, mk, lowest(first[0], k), step, rows[0][0], k
+        return None
+
+    def _times(self, t: int, conds: list) -> X | None:
+        """How often the head of the loop at t was come to, when an equality passed on the way out pins a count of its
+        own: after if (v + 4 == arg1 + arg2*4), with v from arg1 in steps of 4, that is arg2 times."""
+        for n in sorted(self.x.flow.meet):
+            h = self._head(n, 64) if n.endswith(f"~{t:#x}") else None
+            if h is None or h[3].op != "c" or h[1].w != 64:
+                continue
+            _, m, a, step, _, k = h
+            c = sx.signed(step.a[0], k)
+            e = self.w.pinned(m, conds)
+            if e is None or c == 0:
+                continue
+            d0, terms = sx._lin_parts(sx.sub(e, a))  # c*(times - 1), unless the count wrapped round
+            parts = [sx.signed(d0, k), *(sx.signed(v, k) for v in terms.values())]
+            if any(v % c for v in parts):
+                continue
+            return sx._mk_lin((parts[0] // c + 1) & sx.mask(k), {u: (sx.signed(v, k) // c) & sx.mask(k) for u, v in terms.items()}, k)
+        return None
+
+    def _tally(self, y: X, conds: list, only: str) -> tuple[str, Tally] | None:
+        """A result that is what every time round added up: a sum, a count, or a pointer moved on (only). A time round
+        is one arrival at the loop's head. The result holds what the time round in which the loop is left added, or it
+        does not: the words say which."""
+        w, x = self.w, self.x
+        for n in sorted(k for k in y.syms() if k in x.flow.meet):
+            h = self._head(n)
+            if h is None or y.w < h[5]:
+                continue
+            t, m, a, step, p, k = h
+            last = sx.sub(lowest(y, k), sx.add(m, step)).const == 0
+            if not last and sx.sub(lowest(y, k), m).const != 0:
+                continue
+            if only != ("sum" if step.op != "c" else "count" if a.const is not None else "moved"):
+                continue
+            times = self._times(t, conds)
+            if times is not None and not last:
+                times = sx.sub(times, sx.C(1, times.w))
+            tn = w.val(times) if times is not None else None
+            where = f"the loop at {t:#x}" + ("" if last else " before the last")
+            tn = tn if tn and re.fullmatch(r"\w+", tn) else None
+            # (what it began as and what is added, as each was then: memory may have changed since)
+            ahead = min(b for b, _ in x.flow.meet[n] if b is not None and not x.flow.dominates(t, b)) if a.const is None else None
+            ta = None if a.const == 0 else w.atom(w.then(a, ahead, x.body.blocks[ahead].insns[-1].end) if ahead is not None else a)
+            if a.const != 0 and (ta is None or len(ta) > 40):
+                continue
+            if step.op == "c":
+                c = sx.signed(step.a[0], k)
+                text = f"{ta or 0}, less {-c}" if c < 0 else f"{ta}, and {c} more" if ta else f"{c}"
+                text += f" for each {f'of the {tn} times' if tn else 'time'} round {where}"
+            else:
+                te = w.atom(w.then(step, p, x.body.blocks[p].insns[-1].end))
+                if te is None or len(te) > 80:
+                    continue
+                text = f"{ta + ' + ' if ta else ''}the sum of {te} over {f'the {tn} times' if tn else 'each time'} round {where}"
+            return text, Tally(t, a, step, last, times)
+        return None
+
+    def _first(self, y: X, conds: list) -> tuple[str, list, tuple] | None:
+        """The first value for which the way out of the loop holds: (words, the conditions passed before the loop, the
+        head and the others). Only when there is one way from the loop's head to where it is left: a time round that
+        went on then failed one of the conditions on it, so the last one is the first that passed them all."""
+        flow, x = self.x.flow, self.x
+        mine = [n for n in y.syms() if n in flow.meet and int(n.rsplit("~", 1)[1], 16) in x.body.loop]
+        heads = {int(n.rsplit("~", 1)[1], 16) for n in mine if flow.rounds(n)}
+        if len(heads) != 1 or heads != {int(n.rsplit("~", 1)[1], 16) for n in mine}:
+            return None
+        t = heads.pop()
+        inside, before = [], []
+        for q, at in conds:  # those tested within the loop, and the others
+            blk = x.owner.get(at)
+            (inside if blk is not None and blk in x.body.loop and flow.dominates(t, blk) else before).append((q, at))
+        if any(isinstance(q, X) and q.op == "eq" and any(n.endswith(f"~{t:#x}") and self.w.pinned(S(n, flow.meet[n][0][1].w), [(q, at)]) is not None
+                                                         for n in q.syms() if n in flow.meet) for q, at in inside):
+            return None  # the loop ran to a bound: what it is left with is the last value, not a first match
+        way = flow.straight(t, x.owner[inside[-1][1]]) if inside and not any(isinstance(q, Ways) for q, _ in inside) else None
+        if way is None:
+            return None
+        again, told = flow.round(t), {x.owner[at] for _, at in inside}
+        if any(a not in told and any(b != to and b in again for b in x.body.blocks[a].succs) for a, to in zip(way, way[1:])):
+            return None  # a time round may have gone on for a test that is not among these
+        if not any(q == inside[-1] and b not in again for (a, b), q in flow.edge.items() if a == way[-1]):
+            return None  # the loop is not left there: what else was tested is not said
+        looked = {k for q, _ in inside for k in self._behind(q.value if isinstance(q, In) else q)}
+        if any(n not in looked and ((h := self._head(n)) is None or h[3].op != "c") for n in mine):
+            return None  # the largest so far, when the loop ran out: the first time round that ended it, and not a first of its own
+        ts = self.w.texts(inside)
+        if len(ts) != len({at for _, at in inside}) or sum(map(len, ts)) > 200:
+            return None
+        return f"the first for which {' and '.join(ts)}", before, (t, inside)
+
+    def _behind(self, v: X) -> set[str]:
+        """The names in a value and in the addresses of what it reads."""
+        out, todo = set(), list(v.syms())
+        while todo:
+            n = todo.pop()
+            if n not in out:
+                out.add(n)
+                todo += self.x.flow.ex.loads[n][0].syms() if n in self.x.flow.ex.loads else ()
+        return out
+
+    def carried(self, y: X, conds: list) -> tuple[str, list, Tally | None, tuple | None] | None:
+        """What a result that a loop made is as a whole, as far as the code proves it: (words, the conditions that are not
+        in them, what is added up, what it is the first of). The value itself stands before them."""
+        for only in ("sum", "count", "first", "moved"):
+            got = self._first(y, conds) if only == "first" else self._tally(y, conds, only)
+            if got is None or only == "count" and not got[1].last and self._first(y, conds):
+                continue  # the first index that matches says more than how often the loop went round before it
+            return (got[0], got[1], None, got[2]) if only == "first" else (got[0], conds, got[1], None)
+        return None
+
     def returns(self) -> None:
         p, x, c = self.p, self.x, self.c
         if self.f.lo in p.noreturn:
@@ -1320,7 +1508,11 @@ class _Maker:
                     untouched += 1
                     continue
                 conds = x.flow.along(path, (blk, at))
+                if len(leaves) > 1 and not x.flow.runs(path, conds, (blk, at)):
+                    continue
                 y = self.w.settled(y, conds)
+                z = self.w.pinned(y, conds)
+                y = z if z is not None and self.ret_text(z) is not None else y
                 t = self.ret_text(now(y, blk, at))
                 r = re.fullmatch(r"ret@(0x[0-9a-f]+)", y.a[0]) if y.op == "s" else None
                 if r:
@@ -1338,9 +1530,12 @@ class _Maker:
                 if t is None:
                     unknown += 1
                     continue
-                where = path[-1][0] if path else blk
-                rows.setdefault(t, (where, []))[1].append(conds)
-                c.facts.append(Fact(where, "return", f"return {t}", conds, blk, value=y))
+                where, shown, tally, first = path[-1][0] if path else blk, conds, None, None
+                if (whole := self.carried(y, conds)) is not None:
+                    words, shown, tally, first = whole
+                    t = f"{t} ({words})"
+                rows.setdefault(t, (where, []))[1].append(shown)
+                c.facts.append(Fact(where, "return", f"return {t}", conds, blk, value=y, tally=tally, first=first))
         for s, blk in tails:
             if s.name and p.own(s.target) is None and libsigs.bare(s.name) in libsigs.VOID:
                 untouched += 1

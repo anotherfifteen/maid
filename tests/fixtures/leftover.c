@@ -11,6 +11,11 @@ void clear(long *p) /* gcc: xor eax, eax; three stores of rax. Only called throu
     p[2] = 0;
 }
 
+void tripled(int *p, int v) /* every compiler works this out in eax, stores it and leaves it there. Only called through a pointer */
+{
+    *p = v * 3 + 1;
+}
+
 __attribute__((noinline)) void complain(const char *what)
 {
     if (*what)
@@ -51,9 +56,11 @@ __attribute__((noinline)) int before(void) /* gcc -O2: eax is read, and still th
 }
 
 void (*volatile use)(long *) = clear;
+void (*volatile put)(int *, int) = tripled;
 
 int main(int argc, char **argv)
 {
     use(box);
+    put(&seen, argc);
     return minus(argc) + hand_over(argc) + before() + argv[0][0];
 }

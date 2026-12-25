@@ -33,10 +33,10 @@ _FAM = {getattr(ix.Register, r.upper()): r for r in sx.GPR64}
 _ENDS = ("jump", "cjump", "ijump", "ret")
 
 
-def _steps_back(a: X, nbytes: int) -> bool:
-    """Is a an address before the one it was made from? Not the character before a place in a text (p[-1] = 0)."""
+def _steps_back(a: X) -> bool:
+    """Is a an address before the one it was made from?"""
     c, terms = sx._lin_parts(a)
-    return len(terms) == 1 and sx.signed(c, a.w) < 0 and not (c == sx.mask(a.w) and nbytes == 1)
+    return len(terms) == 1 and sx.signed(c, a.w) < 0
 
 
 @dataclass
@@ -206,7 +206,7 @@ class Exec(Steps, values._Dated):
     def _forget(self, s, at: int, a: X | None = None, nbytes: int = 0) -> None:
         """Drops what a store at a or, with none, code not followed here may have changed. (symex names it anew.)"""
         sb = stack_base(a) if a is not None else None
-        below = at in self.back if a is None else sb is None and _steps_back(a, nbytes)
+        below = at in self.back if a is None else sb is None and _steps_back(a)
         keep = []
         for e in s.mem:
             eb = stack_base(e[0])
@@ -263,7 +263,7 @@ class Exec(Steps, values._Dated):
                     name = f"?old {sx.show(a)}~{ins.addr:#x}"
                     prev.setdefault(name, set()).add(v)
                     s.mem[k] = (a, n, S(name, n * 8))
-        writes, odd = len(s.writes), len(s.unk)
+        writes, stored, odd = len(s.writes), len(s.stored), len(s.unk)
         self.step(s, code, lo, hi, None)
         if len(s.unk) > odd:  # an instruction symex does not model: whatever it may write is unknown
             for u in ix.InstructionInfoFactory().info(code).used_registers():
@@ -272,9 +272,9 @@ class Exec(Steps, values._Dated):
                     s.regs[fam] = S(f"?{fam}.{sx._MN.get(code.mnemonic, 'x')}@{ins.addr:#x}")
             if hidden_write(code):  # symex stored nothing, or not all of it
                 s.mem = [e for e in s.mem if self._safe(e[0])]
-        for _, fam, v, _n in s.writes[writes:]:  # a stack address outside the frame registers: it was taken
-            if fam in ("rsp", "rbp") and sx._MN.get(code.mnemonic) != "lea":
-                continue
+        # a stack address outside the frame registers, or stored right from one of them (mov [rsp+8], rsp): it was taken
+        for v in [v for _, fam, v, _n in s.writes[writes:] if fam not in ("rsp", "rbp") or sx._MN.get(code.mnemonic) == "lea"] + [
+                v for _, _a, v in s.stored[stored:]]:
             sb = stack_base(v) if v.w >= 32 else None
             if sb is not None:
                 self.escaped[sb[0]] = min(sb[1], self.escaped.get(sb[0], sb[1]))
@@ -294,9 +294,9 @@ class Body:
     loop: set[int] = field(default_factory=set)  # blocks that can run twice in one call
 
 
-def body(b, f, names, noreturn=frozenset(), parts: list[tuple[int, int]] = ()) -> Body | None:
+def body(b, f, names, noreturn=frozenset(), parts: list[tuple[int, int]] = (), stops=frozenset()) -> Body | None:
     """The blocks of f and of the split-off parts it jumps into. noreturn: starts of functions of the
-    program that never come back."""
+    program that never come back; stops: calls that do not, whatever else the function called does."""
     ranges = [(f.lo, f.hi)] + list(parts)
     insns = [i for lo, hi in ranges for i in b.decode(lo, hi)]
     if not insns:
@@ -306,7 +306,7 @@ def body(b, f, names, noreturn=frozenset(), parts: list[tuple[int, int]] = ()) -
     proven = b.jump_tables()
 
     def ends(ins) -> bool:
-        return cfg._noreturn_call(ins, names, b) or ins.flow == "call" and ins.target in noreturn \
+        return cfg._noreturn_call(ins, names, b) or ins.flow == "call" and ins.target in noreturn or ins.addr in stops \
             or ins.mnemonic in ("hlt", "ud2") or ins.flow == "invalid"
 
     leaders = {lo for lo, _ in ranges}
@@ -549,6 +549,29 @@ def _named_in(c) -> set[str]:
     if isinstance(c, Ways):
         return {n for w in c.ways for k, _ in w for n in _named_in(k)}
     return set((c.value if isinstance(c, In) else c).syms())
+
+
+def _bounds(q: X) -> list[tuple[X, bool, int, int]]:
+    """What a comparison with a constant says of the other side: (value, whether read as signed, least, most)."""
+    no = q.op == "lnot"
+    q = q.a[0] if no else q
+    if q.op == "eq" and not no:
+        k, terms = sx._lin_parts(q.a[0])
+        t, n = next(iter(terms.items())) if len(terms) == 1 else (None, 0)
+        if n not in (1, sx.mask(q.a[0].w)):
+            return []
+        v = (k if n != 1 else -k) & sx.mask(q.a[0].w)
+        return [(t, False, v, v), (t, True, sx.signed(v, t.w), sx.signed(v, t.w))]
+    if q.op not in ("ult", "ule", "slt", "sle") or (q.a[0].const is None) == (q.a[1].const is None):
+        return []
+    a, b = q.a
+    signed, w = q.op[0] == "s", a.w
+    least, most = (-(1 << w - 1), (1 << w - 1) - 1) if signed else (0, sx.mask(w))
+    v = a.const if a.const is not None else b.const
+    v, less = sx.signed(v, w) if signed else v, q.op[1:] == "lt"
+    if (a.const is None) != no:  # t < v, t <= v
+        return [(b if a.const is not None else a, signed, least, v - (less if not no else not less))]
+    return [(b if a.const is not None else a, signed, v + (less if not no else not less), most)]
 
 
 def _opposite(a: tuple[object, int], c: tuple[object, int]) -> bool:
@@ -1082,6 +1105,32 @@ class Flow:
         return out + [c for c in self.needed(blk) if c not in out and not (isinstance(c[0], Ways) and c[1] in joins) and not (
             isinstance(c[0], In) and any(isinstance(q, In) and q.value is c[0].value and at == c[1] for q, at in out))]  # all the ways' cases
 
+    def runs(self, path: list[tuple[int, int]] | None, conds: list[tuple[object, int]], here: tuple[int, int]) -> bool:
+        """Can these conditions all hold on the way here that this path is (see expand)? Not when what the joins of the
+        path bring settles one of them the other way (i is 1 when a loop is first come to, and i < n held), or when two
+        of them set an argument apart: n < 2 and n > 6."""
+        now: dict[X, X] = {}
+        for a, b in path or ():
+            for n, rows in self.meet.items():
+                if n.endswith(f"~{b:#x}") and not (b != path[0][1] and self._stale({n}, path[0][1], here)):
+                    got = [y for p, y in rows if p == a]
+                    if len(got) == 1 and got[0].const is not None:
+                        now[S(n, got[0].w)] = got[0]
+        span: dict[tuple[X, bool], tuple[int, int]] = {}
+        for c, _ in conds:
+            if isinstance(c, Ways):
+                continue
+            q = sx.subst(c.value if isinstance(c, In) else c, now) if now else c.value if isinstance(c, In) else c
+            if q.const is not None and not (c.holds(q.const) if isinstance(c, In) else q.const):
+                return False
+            for t, signed, lo, hi in () if isinstance(c, In) else _bounds(q):
+                if all(n.endswith("0") and n[:-1] in sx.GPR64 for n in t.syms()):  # nothing changes what an argument was
+                    a, b = span.get((t, signed), (lo, hi))
+                    span[(t, signed)] = lo, hi = max(a, lo), min(b, hi)
+                    if lo > hi:
+                        return False
+        return True
+
     # ---------------------------------------------------------------- where a value comes from
     def expand(self, v: X, here: tuple[int, int], limit: int = 24) -> list[tuple[X, list[tuple[int, int]] | None]] | None:
         """The values v may be at here (block, instruction) where ways met, each with the joins (from, to) it came
@@ -1187,6 +1236,40 @@ class Flow:
             return len(out) <= limit
 
         return [(x, path if path is None else list(path)) for x, path in out] if go(v, []) else None
+
+    def rounds(self, n: str) -> tuple[int, list[X], list[tuple[int, X]]] | None:
+        """For a meeting at the head of a loop: (the head, what it is on the ways in, what each way round brings and
+        from which block)."""
+        t = int(n.rsplit("~", 1)[1], 16)
+        first, later = [], []
+        for p, y in self.meet.get(n, ()):
+            if p is not None and self.dominates(t, p):
+                later.append((p, y))
+            else:
+                first.append(y)
+        return (t, first, later) if later else None
+
+    def round(self, t: int) -> set[int]:
+        """The blocks from which the loop head t is come to again: every one that one time round may pass."""
+        out, todo = {t}, [p for p in self.bd.blocks[t].preds if self.dominates(t, p)]
+        while todo:
+            b = todo.pop()
+            if b not in out:
+                out.add(b)
+                todo += [p for p in self.bd.blocks[b].preds if self.dominates(t, p)]
+        return out
+
+    def straight(self, t: int, s: int) -> list[int] | None:
+        """The blocks from the loop head t to s when there is one way only within one time round. Then the conditions
+        passed on it are all there are, and a time round that did not come to s failed one of them."""
+        out = [s]
+        while s != t:
+            preds = self.bd.blocks[s].preds
+            if len(preds) != 1 or len(out) > 64 or not self.dominates(t, s):
+                return None
+            s = preds[0]
+            out.append(s)
+        return out[::-1]
 
     def roots(self, v: X) -> set[tuple]:
         got = self._roots.get(v)

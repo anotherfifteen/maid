@@ -18,7 +18,8 @@ def built(request, tmp_path_factory):
     if shutil.which(CC) is None:
         pytest.skip("no C compiler")
     d, out = tmp_path_factory.mktemp("outside"), {}
-    for name in ("behaviour", "ownargs", "steps", "attribution", "either", "flags", "helper", "bits", "nextword"):
+    for name in ("behaviour", "ownargs", "steps", "attribution", "either", "flags", "helper", "bits", "nextword", "letters", "helps", "kept",
+                 "tally"):
         exe = str(d / name)
         subprocess.run([CC, request.param, "-o", exe, os.path.join(HERE, "fixtures", name + ".c")], check=True)
         subprocess.run(["strip", "-o", exe + ".strip", exe], check=True)
@@ -197,6 +198,128 @@ def test_each_part_of_the_command_line_is_named_as_it_is_typed(built):
         name = next(n for n in ("--v...", "--level=", "--color", "-O2", "-O", "-n") if n in named and args[0].startswith(n.rstrip(".")))
         said = " ".join(r.text for r in option(o, name).decides if r.how.startswith("with"))
         assert (word if word != "debug: starting" else "debug: %s") in said, (name, o.lines)
+
+
+def told(o):
+    return {n for x in o.options if x.does or x.decides for n in x.names}
+
+
+def test_letters_read_in_the_programs_own_loop_are_options(built):
+    """letters -vq -n 3 file: the program switches on each letter of a word after one dash, in a loop of its own."""
+    exe, o = built["letters"]
+    assert run(exe, "-q", "x")[1] == "" and run(exe, "x")[1] == "x\n" and run(exe, "-v", "-n", "2", "x")[1] == "1: x\n2: x\n"
+    assert not {n for x in o.options for n in x.names if len(n) == 2} - {"-h", "-q", "-v", "-n", "-x"}, o.lines  # no letter of the default case
+    assert set(o.named) == {"-h", "-q", "-v", "-n", "-x"}, o.named
+    assert set(o.bare) == set(o.named) - told(o), o.lines  # each has a line of its own, or stands in the line for those that have none
+    if "-v" not in told(o):
+        return  # the pointer along the word lives on the stack at -O0
+    assert {"-q", "-v", "-n"} <= told(o), o.lines
+    assert any(r.text.endswith("= 1") for r in option(o, "-q").does), o.lines
+    assert any(r.how.startswith("not with") and "puts" in r.text for r in option(o, "-q").decides), o.lines
+    assert any(r.how.startswith("with") and '"%d: "' in r.text for r in option(o, "-v").decides), o.lines
+
+
+@pytest.mark.parametrize("opt", ["-O0", "-O2", "-Os"])
+def test_a_pointer_that_another_function_moves_along_the_word_still_reads_options(opt, tmp_path):
+    """moved -k2Kvz: number(&p) moves p on along the word of the command line, so what follows are option letters too.
+    from_env(&how) may put a text from the environment there: -q in that is no option."""
+    if shutil.which(CC) is None:
+        pytest.skip("no C compiler")
+    exe = str(tmp_path / "moved")
+    subprocess.run([CC, opt, "-o", exe, os.path.join(HERE, "fixtures", "moved.c")], check=True)
+    subprocess.run(["strip", exe], check=True)
+    assert run(exe, "-k2Kv", "-b2f3")[1] == "2048 1 0 3 1 9\n" * 2 and run(exe, "-q")[0] == 2
+    b = open_binary(exe)
+    o = outside.compute(b, *contracts.compute(b))
+    assert {n for x in o.options for n in x.names} == {"-" + ch for ch in "vzkbfslpuh"} == told(o) | {"-h"}, o.lines  # (-h may only say that it is tested for)
+    assert any(re.search(r"call sub_\w+\(&local_\w+\)", r.text) for r in option(o, "-k").does), o.lines
+
+
+def test_an_option_the_help_text_names_and_the_code_never_reads_is_said_to_have_no_line(built):
+    exe, o = built["letters"]
+    assert run(exe, "-x", "f")[0] == 2  # the program does not know it either
+    line = next(ln for ln in o.lines if "the program's help names" in ln)
+    assert "-x" in o.bare and line.startswith("; ") and line.split(": ", 1)[1].split(", ") == o.bare
+
+
+def test_the_options_a_help_names_are_read_as_a_reader_would(built):
+    """helps prints its help through a function of its own, so no print of the text is seen: the text still counts,
+    as one handed to a call that reads as help. [ -ab ] is -a and -b, -Dname is -D with what it takes, -ab in a
+    sentence is -a and -b again, -2 is an option (a line begins with it) and -1 in a sentence is not. -z is in
+    the help and nowhere in the code: it has no line (nor has -h where gcc -Os ends in one help(o != 'h' ? 2 : 0))."""
+    exe, o = built["helps"]
+    assert run(exe, "-a", "-Dx", "-2", "f")[1] == "f x - 101\n" and run(exe, "-z", "f")[0] == 2
+    assert set(o.named) == {"-a", "-b", "-D", "-o", "-2", "-h", "-z"}, (o.named, o.lines)
+    assert set(o.bare) - {"-h"} == {"-z"}, (o.bare, o.lines)
+    assert o.bare != ["-z"] or "; the program's help names 1 option that no line above explains: -z" in o.lines
+
+
+def test_an_option_whose_effect_is_not_found_says_where_it_is_tested(built, tmp_path):
+    """kept -u: only c = toupper(c) hangs on it, a call that is said where its result is used. The option is named
+    with the place of its test, counted as one that no line explains."""
+    exe, o = built["kept"]
+    (tmp_path / "in").write_text("ab")
+    assert run(exe, "-x", str(tmp_path / "in"))[1] == "6162" and run(exe, "-u", str(tmp_path / "in"))[1] == "AB"
+    assert {"-u", "-x", "-n"} <= {n for x in o.options for n in x.names} and set(o.bare) == {"-u", "-x", "-n"} - told(o), o.lines
+    for n in o.bare:
+        assert any(re.search(rf": {n}: a branch tests for it(; what it sets or runs| and sets a local variable to 1; what that changes) was not found", ln)
+                   for ln in o.lines), o.lines
+
+
+def test_what_a_loop_variable_began_as_is_not_given_as_the_exit_status(built):
+    """tally: the status is a sum that a loop carried, 0 only when there is no word. Six words or more end the
+    program through exit(n), and by then every time round has added to n."""
+    exe, o = built["tally"]
+    assert run(exe)[0] == 0 and run(exe, "ab", "c")[0] == 5 and run(exe, "ab", "c", "d", "e", "f", "g")[0] == 13
+    ops = {"<": int.__lt__, "<=": int.__le__, ">": int.__gt__, ">=": int.__ge__, "==": int.__eq__, "!=": int.__ne__}
+    for status, rows in o.exits.items():
+        for r in rows:
+            if status >= 0 and "call exit(" in r.text:  # a number for it is right only where the loop cannot have run
+                tests = re.findall(r"arg1 (<=|<|>=|>|==|!=) (\d+)", r.when)
+                assert tests and not all(ops[op](7, int(k)) for op, k in tests), r.line()
+    assert any("call exit(" in r.text for r in o.exits.get(-1, [])), "\n".join(o.lines)
+
+
+def test_an_option_with_a_value_below_zero_and_a_loop_that_ends_in_error(tmp_path):
+    """The GNU tools: --help and --version have values below zero, and a wrong value ends in error(1, ...), after
+    which the compiler puts other code."""
+    if shutil.which(CC) is None:
+        pytest.skip("no C compiler")
+    (tmp_path / "gnu.c").write_text("""#include <errno.h>
+#include <error.h>
+#include <getopt.h>
+#include <stdio.h>
+#include <stdlib.h>
+static const struct option longs[] = {{"decode", 0, 0, 'd'}, {"wrap", 1, 0, 'w'}, {"help", 0, 0, -130}, {"version", 0, 0, -131}, {0, 0, 0, 0}};
+int main(int c, char **v) {
+    int o, decode = 0;
+    long wrap = 76;
+    while ((o = getopt_long(c, v, "dw:", longs, 0)) != -1)
+        switch (o) {
+        case 'd': decode = 1; break;
+        case 'w':
+            wrap = atol(optarg);
+            if (wrap < 0) error(1, 0, "invalid wrap size: %s", optarg);
+            break;
+        case -130: puts("Usage: gnu [-d] [-w COLS]"); exit(0);
+        case -131: puts("gnu 1.0"); exit(0);
+        default: exit(1);
+        }
+    if (decode) puts("decoding");
+    printf("%ld\\n", wrap);
+    return 0;
+}
+""")
+    for opt in ("-O1", "-O2"):
+        exe = str(tmp_path / ("gnu" + opt))
+        subprocess.run([CC, opt, "-o", exe, str(tmp_path / "gnu.c")], check=True)
+        subprocess.run(["strip", exe], check=True)
+        assert run(exe, "--version")[:2] == (0, "gnu 1.0\n") and run(exe, "-d", "-w", "5")[1] == "decoding\n5\n" and run(exe, "-w", "-5")[0] == 1
+        b = open_binary(exe)
+        o = outside.compute(b, *contracts.compute(b))
+        assert any('"gnu 1.0"' in r.text for r in option(o, "--version").does) and any("Usage: gnu" in r.text for r in option(o, "--help").does), o.lines
+        assert "--decode" in option(o, "-d").names and any(r.how.startswith("with") and '"decoding"' in r.text for r in option(o, "-d").decides), o.lines
+        assert any("atol(" in r.text or "strtol(" in r.text for r in option(o, "-w").does) and "--wrap" in option(o, "-w").names, o.lines
 
 
 def test_an_option_name_cannot_write_into_the_report(built):

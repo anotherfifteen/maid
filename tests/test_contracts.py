@@ -245,3 +245,134 @@ def test_a_switch_value_is_counted_from_where_the_table_read_starts():
     assert Flow._switched(flow(based), sx.S(name), 0xA654) == (v, 0)  # a register holds the table's address: as before
     off = sx.add(based, sx.C(-4 & (1 << 64) - 1, 64))
     assert Flow._switched(flow(off), sx.S(name), 0xA654) is None  # counted from a place the read does not give
+
+
+# ---------------------------------------------------------------- values that leave a loop
+LOOPS = os.path.join(HERE, "fixtures", "loops.c")
+
+
+@pytest.fixture(scope="module", params=["-O1", "-O2", "-Os"])
+def loops(request, tmp_path_factory):
+    if shutil.which(CC) is None:
+        pytest.skip("no C compiler")
+    out = str(tmp_path_factory.mktemp("loops") / "lib.so")
+    subprocess.run([CC, request.param, "-fPIC", "-shared", "-fno-inline", "-fno-semantic-interposition", "-o", out, LOOPS], check=True)
+    _, cs = contracts.compute(open_binary(out))
+    return {c.name: c for c in cs}
+
+
+def results(c):
+    return " | ".join(ln for ln in c.outputs if re.search(r": (returns|leaves in eax) ", ln))
+
+
+def test_a_count_and_a_first_match_are_said_beside_the_value(loops):
+    """The value itself stands first, as it is when the loop is left; in brackets, what it is as a whole."""
+    assert re.search(r"\(1 for each time round the loop at 0x\w+( before the last)?\)", results(loops["count_nodes"])), results(loops["count_nodes"])
+    t = results(loops["find_entry"])
+    assert re.search(r"\(the first for which .*dword\[v\d+ \+ 108\] == arg3", t), t
+    said = [f for f in loops["find_entry"].facts if f.first is not None]
+    assert said and all("the first for which" in f.text and f.conds for f in said)  # what the line leaves out, the fact keeps
+    assert "255" in results(loops["run_length"]), results(loops["run_length"])  # the bound it stops at
+
+
+def test_a_sum_says_what_is_added_and_how_often(loops):
+    c = loops["sum_ints"]
+    sums = [f for f in c.facts if f.tally is not None and "the sum of" in f.text]
+    assert sums or any("v" in ln for ln in c.outputs), c.outputs  # a vectorized loop has several sums, and none is the result
+    for f in sums:
+        assert re.search(r"\(the sum of dword\[[^\]]+\] over (the arg2 times|each time) round the loop at 0x\w+( before the last)?\)", c.words.fill(f.text)), c.outputs
+
+
+def test_a_result_that_goes_on_after_a_match_is_not_a_first_match(loops):
+    """last_positive() keeps the last one it saw: the loop ends when the index does, which says nothing of the value."""
+    assert "the first" not in results(loops["last_positive"]), results(loops["last_positive"])
+
+
+def test_every_way_a_joined_value_arrives_by_is_listed(loops):
+    """Eight calls, one result each, meet in one place. The value's line names all eight: it used to give up past
+    six ways and say "a value this view cannot put in words"."""
+    c = loops["one_of_eight"]
+    text = "\n".join(c.names + c.outputs)
+    joined = re.search(r": v\d+ is r\d+(?: or r\d+){7}$", text, re.M)
+    apart = len(re.findall(r"(?:returns|leaves in eax) arg1 \^ r\d+", text)) == 8  # or the compiler kept eight ways back
+    assert (joined or apart) and "cannot put in words" not in text, text
+
+
+def test_an_equality_passed_on_the_way_out_pins_a_loop_value():
+    """for (p = a; p != a + n*4; p += 4): after the loop p + 4 is a + n*4."""
+    from types import SimpleNamespace
+
+    from maid.words import Words
+
+    v = sx.S("?rdi~0x1140")
+    w = SimpleNamespace(flow=SimpleNamespace(meet={"?rdi~0x1140": [], "?rax~0x1140": []}), x=SimpleNamespace(body=SimpleNamespace(loop={0x1140})))
+    end = sx.add(sx.S("rdi0"), sx.mul(sx.S("rsi0"), sx.C(4, 64)))
+    out = sx.cmp("eq", sx.add(v, sx.C(4, 64)), end)
+    assert Words.pinned(w, sx.add(v, sx.C(4, 64)), [(out, 0x114D)]) == end
+    assert Words.pinned(w, v, [(out, 0x114D)]) == sx.sub(end, sx.C(4, 64))
+    assert Words.pinned(w, sx.S("rdx0"), [(out, 0x114D)]) is None  # nothing a loop carried in it
+    moved = sx.cmp("eq", v, sx.S("?rax~0x1140"))
+    assert Words.pinned(w, v, [(moved, 0x114D)]) is None  # equal to something the loop changes as well: no closed form
+    assert Words.pinned(w, v, [(sx.cmp("ult", v, end), 0x114D)]) is None  # an order is not an equality
+
+
+def _program(tmp_path, code, *how):
+    if shutil.which(CC) is None:
+        pytest.skip("no C compiler")
+    src, exe = tmp_path / "p.c", str(tmp_path / "p")
+    src.write_text(code)
+    subprocess.run([CC, "-O1", "-w", *how, "-o", exe, str(src)], check=True)
+    return open_binary(exe)
+
+
+def test_error_with_a_status_ends_the_program_there(tmp_path):
+    """error(1, ...) does not come back, and what the compiler puts after the call is another way through the function:
+    read on there, base64's options were not found (its loop seemed to go on with registers of other code)."""
+    b = _program(tmp_path, """#include <errno.h>
+#include <error.h>
+#include <stdlib.h>
+__attribute__((noinline)) int pick(char *s) { int n = atoi(s); if (n < 0) error(3, 0, "bad %s", s); return n + 7; }
+__attribute__((noinline)) int warn(char *s) { int n = atoi(s); if (n < 0) error(0, 0, "odd %s", s); return n + 7; }
+__attribute__((noinline)) int by(char *s, int st) { int n = atoi(s); if (n < 0) error(st, 0, "odd %s", s); return n + 7; }
+int main(int c, char **v) { return pick(v[1]) + warn(v[1]) + by(v[1], c); }
+""")
+    p, cs = contracts.compute(b)
+    by = {c.name: c for c in cs}
+    ends = {n: [s.noreturn for s, _ in by[n].words.x.calls if s.name == "error"] for n in ("pick", "warn", "by")}
+    assert ends == {"pick": [True], "warn": [False], "by": [False]}  # with 0, or a status not known here, it may come back
+    assert ">= 0" in results(by["pick"]) or "< 0" in results(by["pick"]), by["pick"].outputs
+    assert "only when" not in results(by["warn"]) and "only when" not in results(by["by"]), by["warn"].outputs
+
+
+def test_only_a_library_is_open_to_pointers_from_outside(tmp_path):
+    """A program that exports a function (gnulib's _obstack_free) is not a library: nothing hands it code of others."""
+    code = "int shown(int *p) { p[-1] = 3; return *p; } int main(int c, char **v) { return shown(&c + 1); }"
+    for how, program, is_open in ((["-rdynamic"], True, False), (["-rdynamic", "-no-pie"], True, False), (["-shared", "-fPIC"], False, True)):
+        b = _program(tmp_path, code, *how)
+        p = contracts.Program(b)
+        assert "shown" in b.exports and b.program is program, how
+        shown = next(f.lo for f in p.funcs if b.name_of(f.lo) == "shown")
+        assert p._some([shown]) is True and p._open is is_open and p._some([]) is is_open, how
+
+
+def test_a_caller_that_makes_minus_one_from_a_flag_does_not_read_the_result(tmp_path):
+    """sbb eax, eax is the carry flag's 0 or -1, whatever eax held: what a function without a result left there (here
+    the 0 of a check of the stack guard) is not used by it."""
+    b = _program(tmp_path, """int room; void leaves(int *p); int main(void);
+__asm__(".text\\n.globl leaves\\n.type leaves, @function\\nleaves: movl $1, (%rdi)\\n xorl %eax, %eax\\n ret\\n.size leaves, .-leaves\\n"
+        ".globl main\\n.type main, @function\\nmain: pushq %rbx\\n leaq room(%rip), %rbx\\n movq %rbx, %rdi\\n call leaves\\n"
+        "cmpl $5, (%rbx)\\n sbbl %eax, %eax\\n popq %rbx\\n ret\\n.size main, .-main\\n");
+""")
+    c = next(c for c in contracts.compute(b)[1] if c.name == "leaves")
+    assert "no result in eax is used" in c.outputs[0], c.outputs
+
+
+def test_a_stack_address_stored_straight_from_the_stack_pointer_is_given_away(tmp_path):
+    """gcc 15 -Os puts the address of its lowest local into a struct with mov %rsp, 8(%rsp), with no lea before it: the
+    function that gets the struct may change that local all the same."""
+    b = _program(tmp_path, """void fill(int **p) { **p = 40; } int two(void); int main(void) { return two(); }
+__asm__(".text\\n.globl two\\n.type two, @function\\ntwo: subq $24, %rsp\\n movl $1, (%rsp)\\n movq %rsp, 8(%rsp)\\n"
+        "leaq 8(%rsp), %rdi\\n call fill\\n movl (%rsp), %eax\\n addq $24, %rsp\\n ret\\n.size two, .-two\\n");
+""")
+    c = next(c for c in contracts.compute(b)[1] if c.name == "two")
+    assert results(c).endswith("returns local_18"), c.outputs

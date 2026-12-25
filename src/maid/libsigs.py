@@ -63,6 +63,10 @@ epoll_create1:1 epoll_ctl:4 epoll_wait:4 eventfd:2 timerfd_create:2 inotify_init
 posix_fadvise64:4 fallocate:4 cfgetospeed:1 cfsetospeed:2 cfmakeraw:1 cfsetispeed:2 login_tty:1 grantpt:1 unlockpt:1 ptsname:1 posix_openpt:1
 hcreate:1 hsearch:2 lfind:5 lsearch:5 tsearch:3 tfind:3 twalk:2 tdelete:3 crypt:2 getpass:1 confstr:3 ctermid:1 cuserid:1 fpathconf:2
 gethostbyaddr:3 getnetbyname:1 if_nametoindex:1 initgroups:2 innetgr:4 insque:2 remque:1 l64a:1 a64l:1 mallopt:2 malloc_usable_size:1
+fcntl64:2v clearerr_unlocked:1 __fpending:1 __freading:1 __fwriting:1 __fpurge:1 __fread_unlocked_chk:5 __xpg_basename:1 __isoc23_strtoimax:3
+__isoc23_strtoumax:3 strtold:2 rawmemchr:2 iswcntrl:1 mbsinit:1 mbrtoc32:4 mbsrtowcs:4 __mbsrtowcs_chk:5 __wcscpy_chk:3 __wcscat_chk:3
+__vsyslog_chk:4 gnu_get_libc_version:0 inotify_init1:1 inotify_rm_watch:2 statx:5 euidaccess:2 eaccess:2 getfilecon:2 lgetfilecon:2 freecon:1
+sched_getaffinity:3 __sched_cpucount:2 pthread_cond_init:2 pthread_cond_destroy:1 pthread_sigmask:3 sysinfo:1 on_exit:2
 """.split()
 
 _SIG: dict[str, tuple[int, int | None, bool]] = {}
@@ -75,7 +79,7 @@ for _row in _TABLE:
 VOID = frozenset("""abort exit _exit _Exit quick_exit free perror qsort rewind setbuf setlinebuf bzero bcopy srand srandom closelog openlog
 syslog vsyslog __syslog_chk err errx warn warnx verr verrx vwarn vwarnx error __assert_fail __stack_chk_fail __cxa_finalize freeaddrinfo
 regfree globfree longjmp siglongjmp _longjmp __longjmp_chk explicit_bzero __explicit_bzero_chk pthread_exit rewinddir sync tzset
-flockfile funlockfile clearerr endpwent endgrent cfmakeraw twalk""".split())
+flockfile funlockfile clearerr clearerr_unlocked __fpurge freecon endpwent endgrent cfmakeraw twalk""".split())
 
 # compute only: they change nothing but, at most, memory their arguments point to
 QUIET = frozenset("""abs atof atoi atol atoll basename bcmp bcopy bsearch bzero dirname feof ferror ffs fnmatch gmtime_r htonl htons index

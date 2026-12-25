@@ -118,3 +118,7 @@ Each program has one task with a fixed answer (`behaviour.json`, "task"). Protoc
   compares report structure, options named and coverage with v2 (`reportcheck.py`, `options.py`).
   `jobs/job-rebuild-v3-sonnet.sh` (paid, needs Heather's OK) pairs the Sonnet report arm on v2 and
   v3 reports at 32,000 answer tokens. The arms A/B/C head-to-head stays on v2's runs.
+- 2026-12-25: `xxhsum` was used to tune how maid's computed description reads options and loops. For
+  maid from that change on, its option and loop lines are tuned on, not held out, and results on the
+  real tools are given with and without it. No metric, arm or decision rule changed; earlier runs are
+  older than the tuning.
