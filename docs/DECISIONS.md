@@ -306,6 +306,11 @@ design is the doc *Small-model RE toolkit: architecture and design*.
     (ARIA and Square share it), TEA or RC5 on the golden-ratio constant, or SHA-256 or BLAKE2s
     on their shared initial state, is downgraded to a low hypothesis unless it cites a cue only
     that algorithm has. Naming the table itself ("uses the AES forward S-box") is not affected.
+    2026-12-25: SM3, ZUC, Kuznyechik and Streebog added. Before, maid found none of them in builds of GmSSL,
+    libgost and gost-engine; now all eleven that hold their constants are named. Kuznyechik and Streebog
+    share an S-box, so rule 5b covers them too. Over 3,270 system ELF files (2.9 GB) the new rules match
+    13, all of them programs or libraries that include crypto. The masked search for the three new
+    S-boxes, on every one of those files under 40 MB, gives no hit. Code that builds its tables at run time is not found.
 
 51. **Permission hierarchy (Heather's request).** Models read attacker-written text, so they get
     the read-only evidence tools of their task and nothing else, checked in code, not only by the

@@ -54,6 +54,8 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- maid recognizes the constants of SM3 and ZUC (Chinese standards) and of Kuznyechik and Streebog (Russian
+  standards). The last two share an S-box, which alone names neither.
 - The report says what every function takes, returns, changes and calls, and what each command-line option does, which
   messages the program prints and which exit status follows. All of it is computed from the code after the run
   (`contracts.py`, `outside.py`); no model writes or sees it. Each contract is checked a second way against single paths
