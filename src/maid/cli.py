@@ -15,6 +15,7 @@ from .coverage import compute
 from .db import connect
 from .heuristic import HeuristicModel
 from .llm import DEFAULT_MODEL, FallbackModel, OpenAICompatModel
+from .relay import DEFAULT_MAX_USD
 from .report import _model_lines, collect, write
 from .roles import ROLES
 from .worker import Worker
@@ -328,9 +329,13 @@ def _dynamic(args, binary, log) -> tuple[dict, object]:
 
 
 def cmd_trust(args) -> int:
+    """`add` and `remove` only hash the file here, outside the fence. What parses it (`check`, and the
+    malware signs `add` looks for) runs in a confined process, as an analysis does."""
     import time
+    from types import SimpleNamespace
+
+    from . import confine, risk
     from .authority import Refused
-    from . import risk
     if args.action == "list":
         for r in risk.trusted_list():
             print(f"{r['sha256']}  {r.get('name', '?')}  added {time.strftime('%Y-%m-%d', time.localtime(r['added']))}"
@@ -340,22 +345,50 @@ def cmd_trust(args) -> int:
         print("maid trust: name the program file", file=sys.stderr)
         return 2
     if args.action == "remove":
-        what = open_binary(args.target).sha256 if os.path.isfile(args.target) else args.target
+        what = risk.file_sha256(args.target) if os.path.isfile(args.target) else args.target
         n = risk.untrust(what)
         print(f"removed {n} trusted file(s)")
         return 0 if n else 1
-    b = open_binary(args.target)
     if args.action == "check":
-        print(json.dumps(risk.decide(b, risky=False).as_dict(), indent=1))
+        print(json.dumps(risk.decide(open_binary(args.target), risky=False).as_dict(), indent=1))
         return 0
+    if args.action == "signals":  # the confined half of `add`
+        try:
+            found = risk.static_flags(open_binary(args.target))
+        except UnsupportedBinary as e:
+            found = [str(e)]
+        for why in found:
+            print(f"maid: {why}", file=sys.stderr)
+        return SIGNS_FOUND if found else 0
+    target = SimpleNamespace(path=args.target, sha256=risk.file_sha256(args.target))
+    blocks = risk.file_signals(target)
+    look = argparse.Namespace(**{**vars(args), "action": "signals"})
+    if not blocks:
+        if confine.wanted(look):
+            rc = confine.launch(look, ["--max-memory", str(args.max_memory), "trust", "signals", args.target])
+            if rc == SIGNS_FOUND:
+                blocks = ["maid's triage found signs of malware or could not read it (above)"]
+            elif rc:
+                print(f"refused: the file could not be checked for signs of malware (exit {rc})", file=sys.stderr)
+                return 2
+        else:
+            try:
+                blocks = risk.static_flags(open_binary(args.target))
+            except UnsupportedBinary as e:
+                blocks = [str(e)]
     try:
-        rec = risk.trust(b, note=args.note or "")
+        if risk.file_sha256(args.target) != target.sha256:
+            raise Refused("the file changed while it was checked")
+        rec = risk.trust(target, note=args.note or "", blocks=blocks)
     except Refused as e:
         print(f"refused: {e}", file=sys.stderr)
         return 2
     print(f"trusted {rec['name']} (sha256 {rec['sha256']}): `maid run {args.target} --no-risky` may now run it, "
           "confined, to check claims")
     return 0
+
+
+SIGNS_FOUND = 5  # exit code of `maid trust signals`: this file shows signs of malware
 
 
 def cmd_trace(args) -> int:
@@ -1520,6 +1553,11 @@ def main(argv: list[str] | None = None) -> int:
                         default=os.environ.get("MAID_EFFORT", "medium"),
                         help="hosted providers only: how much the model thinks before it answers (default "
                              "medium, or $MAID_EFFORT; openai takes low, medium or high)")
+        sp.add_argument("--max-usd", type=float, default=float(os.environ.get("MAID_MAX_USD", DEFAULT_MAX_USD)),
+                        help="hosted providers only: the most this run may cost, counted outside the confined "
+                             f"analysis from the provider's usage at list prices (default {DEFAULT_MAX_USD:g}, or "
+                             "$MAID_MAX_USD). At the limit the rest of the run uses the rules alone. Not "
+                             "applied with --no-confine or to a ChatGPT plan")
         sp.add_argument("--strict", action="store_true", help="judge every claim (same as --judge all)")
         sp.add_argument("--judge", choices=["off", "interpretive", "all"],
                         help="entailment check in review; default: interpretive with a local model, off with a hosted "
@@ -1886,7 +1924,8 @@ def main(argv: list[str] | None = None) -> int:
         a.parallel, a.kv_type))
 
     tr = sub.add_parser("trust", help="mark a program you know as trusted, so --no-risky may run it confined")
-    tr.add_argument("action", choices=["add", "list", "remove", "check"])
+    tr.add_argument("action", choices=["add", "list", "remove", "check", "signals"],
+                    metavar="{add,list,remove,check}")
     tr.add_argument("target", nargs="?", default="", help="the program file (remove: the file or its sha256)")
     tr.add_argument("--note", help="add: why you trust it, kept with the record")
     tr.set_defaults(fn=cmd_trust)
@@ -1953,6 +1992,9 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as e:
             print(f"maid: {e}", file=sys.stderr)
             return 2
+    if getattr(args, "max_usd", None) is not None and not args.max_usd >= 0:  # NaN too
+        print("maid: --max-usd: give a number of dollars, 0 or more", file=sys.stderr)
+        return 2
     if getattr(args, "record_dir", None):  # read by llm.record; --procs workers inherit it
         from .llm import RECORD_ENV
         os.environ[RECORD_ENV] = os.path.abspath(args.record_dir)

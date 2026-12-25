@@ -38,7 +38,8 @@ def pe_path(tmp_path_factory):
 def _state_dir(tmp_path, monkeypatch):
     """Grants and the audit log go to a per-test folder, never the user's own."""
     monkeypatch.setenv("MAID_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.setenv("MAID_KB", str(tmp_path / "kb.sqlite"))  # never the user's knowledge base
+    # never the user's knowledge base; in a folder of its own, which a confined run may write (not the state's)
+    monkeypatch.setenv("MAID_KB", str(tmp_path / "kb" / "kb.sqlite"))
 
 
 @pytest.fixture(autouse=True, scope="session")

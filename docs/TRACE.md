@@ -58,7 +58,7 @@ If any fails, maid says why on stderr and in the report, and the analysis goes o
 **What it does not stop.** The program runs as your user. It cannot reach the network. Since the
 analysis itself became confined ([CONFINE.md](CONFINE.md)), the program also sees only that
 fence's file view (system folders, the inputs, the output folder), but inside it ptrace and nested
-namespaces stay allowed (gdb and `unshare` need them), so the seccomp filter there is the relaxed
+namespaces stay allowed for a file on your trusted list (gdb and `unshare` need them), so the seccomp filter there is the relaxed
 one. That is acceptable only for software you would run anyway,
 which is what the trust step asks you. For anything else, keep the switch on.
 

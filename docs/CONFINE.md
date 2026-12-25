@@ -19,7 +19,7 @@ be set up and nothing ran.
 |---|---|---|
 | Files | system and Python folders (read-only), the input files named on the command line (read-only), the output folder (read-write), the knowledge base folder (read-write); an empty HOME and /tmp | everything you can reach |
 | Network | none: its own loopback only | the model server and hosted APIs |
-| Model server | a relay on the endpoint's own port, carried over a Unix socket to the supervisor | HTTP proxy to the real endpoint; adds `MAID_API_KEY` / the hosted API key |
+| Model server | a relay on the endpoint's own port, carried over a Unix socket to the supervisor | checks each request, sends its own copy of it to the real endpoint with `MAID_API_KEY` / the hosted API key ([below](#what-the-relay-lets-through)) |
 | Keys | none (`*KEY*`/`*TOKEN*` variables dropped, `~/.config/maid` not visible) | saved keys, ChatGPT sign-in |
 | Terminal | none (new session: no TIOCSTI, no `/dev/tty`) | asks your confirmation for user-only actions |
 | Grants, audit log | asks the supervisor over a socket, from a fixed list (`emulate-code`, `big-model-pass`, already-approved endpoints); details shown are cleaned and marked "asked by the confined analysis" | the grant key, `grants.json`, the audit chain |
@@ -42,10 +42,13 @@ escape tests are Linux only). If it is wrong, analyses on macOS fail to start (s
 reports the error); `--no-confine` runs them unconfined. The profile is deny-by-default: reads only from system, Python and the
 named folders; writes only to the output folders; no network but the supervisor's relay ports on
 localhost; no exec but Python itself. macOS has no namespaces: the supervisor's relay ports are TCP
-on localhost, reachable by other local processes of the same user (who can already read your keys).
+on localhost. They answer only requests that carry a token made for this run, so another local user or a
+web page cannot spend your key through them.
 
-`maid trace` and `--no-risky` runs keep ptrace and nested namespaces allowed inside the fence,
-because gdb and `unshare` need them to run the trusted program ([TRACE.md](TRACE.md)).
+`maid trace --no-risky` and `--no-risky` runs keep ptrace and nested namespaces allowed inside the fence,
+because gdb and `unshare` need them to run the trusted program ([TRACE.md](TRACE.md)). That holds only
+for a file on your trusted list (`maid trust add`) that is on no malware list: the supervisor hashes the
+file and looks, before the fence is built. With any other file the full filter stays on.
 
 `--memory-safe off` and confinement work together: the supervisor asks for your code (or spends
 the `memory-safe-off` grant) before the fence is built, without parsing the sample, and passes the
@@ -57,19 +60,56 @@ program behind rzpipe) starts there as well: it must live under `/usr` or a Pyth
 visible, and it inherits the same file view, seccomp filter and limits.
 
 `maid mcp` runs confined too. Binaries are readable only under the folders in `$MAID_MCP_ROOTS`
-(`:`-separated; default the folder the server starts in); outputs go to `$MAID_HOME`
+(`:`-separated; `$MAID_ROOTS` is its older name; default the folder the server starts in). A folder that
+holds your home folder (`/`, `~`) is refused, so a client that starts servers there needs the variable
+set. Outputs go to `$MAID_HOME`
 (`~/.cache/maid`). It relays `$MAID_ENDPOINT` and the local servers in `$MAID_MCP_ENDPOINTS`
 (comma-separated); remote endpoints and hosted providers are refused while confined. A confined
 MCP server never prompts on the terminal: user-only actions need a grant.
 
-Not confined: `serve` (it never reads a sample; it has its own memory cap), `trust` (hashes the
-file only), `grant`, `audit`, `doctor`, `login`, `logout`, `sandbox` (its results parser has its
+Not confined: `serve` (it never reads a sample; it has its own memory cap), `trust add`, `list` and
+`remove` (they hash the file only; the look for signs of malware that `add` starts with, and `trust
+check`, run confined), `grant`, `audit`, `doctor`, `login`, `logout`, `sandbox` (its results parser has its
 own confinement) and `frontier` (an orchestrator: its runs are confined).
+
+## What the relay lets through
+
+The relay (`relay.py`) puts your key on requests from a process the sample may control, so it forwards
+only what maid itself asks and answers 403 to the rest:
+
+- the one inference call of each kind of server (`/chat/completions`, Anthropic's `/v1/messages`,
+  OpenAI's `/responses`), and the lookups maid makes before a run (`/props`, `/models`, one model's
+  entry). No other path of a provider's API is reachable: not files, batches, admin or stored responses;
+- fields maid sends, with plain text messages. Tools, MCP servers, containers, file and image references
+  and stored responses are refused: each could reach another host or your account's data;
+- its own encoding of the checked body and its own headers (no beta feature of the sample's choosing);
+- on a server elsewhere, only the models this run was started with;
+- for a hosted API key, at most `--max-usd` for the run (default $25, `$MAID_MAX_USD`), counted from the
+  provider's usage figures at list prices. A call starts only if the most it could cost still fits.
+  At the limit the rest of the run is done by the rules alone, and maid says so. A ChatGPT plan has its
+  own limits and is not counted. A server you name with `--endpoint` has no price maid knows.
+
+## Folders an analysis may write
+
+The output folder is writable, so what an analysis leaves there is not trusted by the next run:
+
+- maid does not follow a symbolic link that sits where an analysis could have made it and points out of
+  its own folder (`out/maid.db -> ~/.config/...`). It names the link and its target and runs nothing; if
+  the link is yours, name the target itself. Links directly in `~`, in system folders, or made by root
+  are followed.
+- An output folder is refused if it holds your home folder, is a system folder, `~/bin`, `~/Library` or
+  a hidden folder in `~` (settings, keys, start-up files; a folder inside `~/.cache`,
+  `~/.local/share/maid` and `~/.maid*` are fine), or holds maid's own keys and records.
+- Python's and maid's own code, and `.git`, stay read-only when they lie directly in the output folder.
+  Code further down is refused, because its parent could be renamed.
+
+Give runs a folder of their own (`--out runs/x`). Anything else you keep in a writable folder (a
+Makefile, a script you run) could be changed by a compromised analysis.
 
 ## Fail closed, and the opt-out
 
 If bubblewrap is missing, the kernel or AppArmor refuses unprivileged user namespaces, or the
-output folder would be your home folder, maid prints why and runs nothing. `maid doctor` runs a
+output folder is one no analysis may write, maid prints why and runs nothing. `maid doctor` runs a
 probe and shows the result. To install bubblewrap: Arch `pacman -S bubblewrap`, Debian/Ubuntu
 `apt install bubblewrap`, Fedora `dnf install bubblewrap`. Ubuntu 24.04+ restricts user namespaces
 through AppArmor and needs a profile that allows `bwrap`.
@@ -87,8 +127,11 @@ for files you trust, or inside a disposable VM.
 - Knowledge-base poisoning. The knowledge base folder is writable, so a compromised run could add
   wrong entries that later runs trust.
 - Exfiltration through the model. A compromised analysis can send what it can read (the sample, the
-  output folder) to the model server, and with a hosted provider that leaves the machine. It cannot
-  read your other files.
+  output folder) to the model server as prompt text, and with a hosted provider that leaves the machine,
+  and it can spend up to the run's limit. It cannot read your other files.
+- A race between two runs. maid checks an output path and bubblewrap mounts it a moment later; a
+  compromised run that is still writing the folder above it could swap it in between. Do not give one
+  run an output folder inside another running one's.
 - Resource use on macOS beyond maid's own memory limit (no cgroups).
 - Landlock is not used (it needs ctypes, which the memory-safety rule forbids); the mount
   namespace is the file fence.
