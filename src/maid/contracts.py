@@ -1410,7 +1410,8 @@ class _Maker:
             where = f"the loop at {t:#x}" + ("" if last else " before the last")
             tn = tn if tn and re.fullmatch(r"\w+", tn) else None
             # (what it began as and what is added, as each was then: memory may have changed since)
-            ahead = min(b for b, _ in x.flow.meet[n] if b is not None and not x.flow.dominates(t, b)) if a.const is None else None
+            # (none: the function begins with the loop, and nothing was read before it)
+            ahead = min((b for b, _ in x.flow.meet[n] if b is not None and not x.flow.dominates(t, b)), default=None) if a.const is None else None
             ta = None if a.const == 0 else w.atom(w.then(a, ahead, x.body.blocks[ahead].insns[-1].end) if ahead is not None else a)
             if a.const != 0 and (ta is None or len(ta) > 40):
                 continue

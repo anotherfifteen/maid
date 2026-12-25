@@ -376,3 +376,15 @@ __asm__(".text\\n.globl two\\n.type two, @function\\ntwo: subq $24, %rsp\\n movl
 """)
     c = next(c for c in contracts.compute(b)[1] if c.name == "two")
     assert results(c).endswith("returns local_18"), c.outputs
+
+
+def test_a_function_that_begins_with_a_loop(tmp_path):
+    """Its first instruction is the loop's head: no block stands before it whose end says what the sum began as."""
+    b = _program(tmp_path, """long total(long a, long b, long n); long moved(char *p);
+int main(int c, char **v) { return (int)total(c, 3, 4) + (int)moved(v[0]); }
+__asm__(".text\\n.globl total\\n.type total, @function\\ntotal: addq %rsi, %rdi\\n decq %rdx\\n jne total\\n movq %rdi, %rax\\n ret\\n.size total, .-total\\n"
+        ".globl moved\\n.type moved, @function\\nmoved: addq $1, %rdi\\n cmpb $0, (%rdi)\\n jne moved\\n movq %rdi, %rax\\n ret\\n.size moved, .-moved\\n");
+""")
+    by = {c.name: c for c in contracts.compute(b)[1]}
+    assert "(arg1 + the sum of arg2 over the arg3 times round the loop at " in results(by["total"]), by["total"].outputs
+    assert "the first for which byte[v1 + 1] == 0" in results(by["moved"]), by["moved"].outputs
