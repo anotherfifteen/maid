@@ -9,7 +9,7 @@ import string
 from . import libsigs
 from . import symex as sx
 from .lockops import Half
-from .fills import FILLS, FIXED
+from .fills import FILLS, FIXED, vain
 from .lockstep import CHANGES, COUNTS, FILES, HIGHEST, LOWEST, POINTER_CALL, ZERO, Event, World
 from .symex import S, X
 
@@ -241,22 +241,24 @@ def _reads(name: str, args: list[int], view) -> int | None:
 def _possible(name: str, v: int, args: list[int], view) -> bool:
     """Whether the call can give back v."""
     low, whole = sx.signed(v, 32), sx.signed(v, 64)
+    if (only := vain(name, args, view.text)) is not None:
+        return not (v ^ only[0]) & only[1]
     if name in ("strtol", "strtoul") and args[2] & 0xFFFF_FFFF in (0, 2) and _BINARY.match(view.text(args[0]) or b""):
         return False  # 2 for one strtol and 0 for another (lockstep.Event.binary)
     if name in _READERS and (says := _reads(name, args, view)) is not None:
         got = low if name not in ("atol", "strtol", "strtoul") else whole
         return (got > 0) - (got < 0) == says if name.startswith("str") and "cmp" in name else got == says
-    if name == POINTER_CALL or name in ("getuid", "geteuid", "getgid", "getegid", "clock"):
+    if name == POINTER_CALL or name in ("getuid", "geteuid", "getgid", "getegid"):
         return True
     if name in ("dup2", "dup3"):
         return low in (-1, sx.signed(args[1], 32))
     if name in FILES:
-        return -1 <= low < 1 << 20
+        return -1 <= low < 1 << 20 and (name != "dup" or low != sx.signed(args[0], 32))
     if name in _POINTERS:
         return v == 0 or LOWEST <= v < HIGHEST and (v % 16 == 0 or not name.endswith("alloc"))
     if name in COUNTS:
         n = args[2] if len(args) > 2 else 0
-        return -1 <= whole <= sx.signed(n, 64)
+        return -1 <= whole <= min(sx.signed(n, 64), 4095 if name == "readlink" else 0x7FFF_F000)  # (the most that Linux does at once)
     if name in ZERO:
         return low in (0, -1)
     if name in ("rand", "random"):
@@ -268,7 +270,7 @@ def _possible(name: str, v: int, args: list[int], view) -> bool:
         return -1 <= c < 256 and (c > 127 or bool(low) == (c >= 0 and chr(c) in _LETTERS[name]))
     if name == "lseek" and sx.signed(args[2], 32) == 0:  # from the start: to where it was told
         return whole in (-1, sx.signed(args[1], 64)) and (whole != -1 or low == -1)
-    if name in ("lseek", "ftell"):
+    if name in ("lseek", "ftell", "clock"):
         return whole >= -1
     if name in ("getchar", "fgetc"):
         return -1 <= low <= 255
@@ -287,7 +289,7 @@ def _possible(name: str, v: int, args: list[int], view) -> bool:
     if name in ("wait", "waitpid", "fork"):
         return -1 <= low < 1 << 22 and (low or name != "wait")
     if name == "system":
-        return low == -1 or _status(low & 0xFFFFFFFF)
+        return low in (0, 1) if not args[0] else low == -1 or _status(low & 0xFFFFFFFF)
     return name in ("getpid", "getppid") and 0 < low < 1 << 22
 
 
@@ -345,16 +347,16 @@ def doubtful(w: World, events: list[Event], names, view) -> list[str]:
             if _failed(last.name, w, int(k)) and 0 < w.ev(S(n, 32)) < 134:
                 continue
         e = events[int(k) - 1] if int(k) <= len(events) else None
-        if e is not None and not n.startswith("[") and m.startswith("ret") and _possible(name, w.ev(S(n, 64)), [w.ev(x) for x in e.args], view) \
+        got = (w.ev(S(n, 64)), 64) if m.startswith("ret") and not inside else w.values.get(f"ret{k}:{name}")
+        can = e is not None and got is not None and _possible(name, got[0], [w.ev(x) for x in e.args], view)
+        if can and not inside and m.startswith("ret") \
                 and not (name in _READERS and _told_elsewhere(w, events, int(k), names)) and not (name in _STEADY and _changed(w, events, int(k), name)):
             continue
         if inside and name in ("malloc", "realloc", "getenv", POINTER_CALL):
             continue  # memory with anything in it
-        if m.startswith("out") and not inside and (got := w.values.get(f"ret{k}:{name}")) is not None \
-                and _written(name, int(m.rsplit("+", 1)[1], 16), w.ev(S(n, 64)), got[0]):
+        if can and m.startswith("out") and not inside and _written(name, int(m.rsplit("+", 1)[1], 16), w.ev(S(n, 64)), got[0]):
             continue
-        if m.startswith("out") and name in COUNTS and f"ret{k}:{name}" in w.values \
-                and sx.signed(w.values[f"ret{k}:{name}"][0], 64) > int(m.rsplit("+", 1)[1], 16):  # what it did not write is not looked at
+        if can and m.startswith("out") and name in COUNTS and sx.signed(got[0], 64) > int(m.rsplit("+", 1)[1], 16):  # what it did not write is not looked at
             continue
         out.append(n)
     return out

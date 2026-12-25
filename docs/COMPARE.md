@@ -74,7 +74,7 @@ a function that uses more of the buffer than it was given is seen to do so.
 The original was compiled too, and its compiler may have changed more than the C shows. These differences are reported as **may differ**, with the reason:
 
 - **It needs a library function to return a value it may never return**, such as -1 from `strlen`. For about 60 functions maid knows what they can return: that
-  `atoi` gives 10 for some text, but not for the constant `"12"`, or that `dup2(a, b)` gives b or -1. A difference that needs only what they can return is proof.
+  `atoi` gives 10 for some text, but not for the constant `"12"`, or that `dup2(a, b)` gives b or -1. It also knows calls that cannot succeed with what they are given, such as `read(-1, p, n)` or `open("", 0)`. A difference that needs only what they can return is proof.
 - **The C calls a function that compilers replace or leave out**, and the original has no such call: `abs`, `sprintf`, `strlen`, `malloc` for a block nobody
   uses, `strtol` of a constant text, `sin` and `cos` of the same number, which gcc makes one call to `sincos`. Those that a header of the C library writes as another call, such as `putchar(c)` as `putc(c, stdout)`, count as that call. For `strlen`, `strcmp` and others like them, a plain version of maid's own first stands in on both sides, and the report says so.
   When the C asks for memory in more places than the program does, the compiler may have left one out, so a difference that hangs on what `malloc` gives is not proof.

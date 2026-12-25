@@ -92,3 +92,65 @@ def written(name: str, args: list[X], r: X, i: int, n: int, got) -> X:
     if name == "strftime":
         return also(sx.land(sx.lnot(eq(r, C(0, 64))), sx.lnot(lt(r, at, False))))
     return lt(at, got(), False)
+
+
+# ---------------------------------------------------------------------- calls in vain
+# where a file's descriptor (or a kind of socket) and a path are among the arguments: none that is negative is open, and nothing has the name ""
+_OPEN = {**dict.fromkeys("""read write recv send pread pwrite recvfrom sendto accept dup fchmod fchown listen bind connect shutdown setsockopt ftruncate
+fsync fstat close lseek fdopen""".split(), (0,)), "dup2": (0, 1), "dup3": (0, 1), "socket": (0, 1, 2)}
+_PATHS = {**dict.fromkeys("open creat unlink chdir mkdir rmdir remove access chmod chown truncate mkfifo stat lstat readlink fopen opendir".split(), (0,)),
+          "openat": (1,), "rename": (0, 1), "link": (0, 1), "symlink": (0, 1)}
+_NAMES = {"setenv": b"=", "unsetenv": b"=", "getenv": b""}  # and here a name that is empty, or has one of these in it
+_NONE, _LONG, _INT = (0, sx.mask(64)), (sx.mask(64), sx.mask(64)), (sx.mask(32), sx.mask(32))
+_SAYS = {**dict.fromkeys("fopen fdopen opendir getenv malloc calloc realloc fgets getcwd fread strtol strtoul".split(), _NONE),
+         **dict.fromkeys("read write recv send pread pwrite recvfrom sendto readlink lseek".split(), _LONG),
+         **dict.fromkeys("strncmp strncasecmp strcmp strcasecmp memcmp bcmp".split(), (0, sx.mask(32)))}
+
+
+def vain(name: str, args: list[int], text) -> tuple[int, int] | None:
+    """(what it gives back, which bits of that count) for a call that can give back only one thing with these arguments, wherever it
+    is made: `read(-1, p, n)` fails. None for any other call. text(address) is the string constant there, if one is."""
+    def number(k: int, bits: int = 32) -> int:
+        return sx.signed(args[k], bits)
+
+    if any(number(k) < 0 for k in _OPEN.get(name, ())) or any(not args[k] or text(args[k]) == b"" for k in _PATHS.get(name, ())):
+        never = True
+    elif name in _NAMES:
+        given = text(args[0])
+        never = not args[0] or given is not None and (not given or any(c in _NAMES[name] for c in given))
+    elif name in ("malloc", "calloc", "realloc"):  # there is no room for that much
+        never = (args[0] if name == "malloc" else args[1] if name == "realloc" else args[0] * args[1]) >= 1 << 47
+    elif name in ("fopen", "fdopen"):
+        mode = text(args[1])
+        never = mode is not None and mode[:1] not in (b"r", b"w", b"a")
+    elif name == "lseek":
+        never = not 0 <= number(2) <= 4 or not number(2) and number(1, 64) < 0
+    elif name in ("ftruncate", "truncate", "pread", "pwrite"):
+        never = number(3 if name[0] == "p" else 1, 64) < 0
+    elif name == "access":
+        never = args[1] & 0xFFFF_FFF8
+    elif name in ("kill", "raise"):
+        never = not 0 <= number(name == "kill") <= 64
+    elif name == "waitpid":
+        never = args[2] & 0x1FFF_FFF4  # not a way to wait
+    elif name == "shutdown":
+        never = not 0 <= number(1) <= 2
+    elif name == "fseek":
+        never = not 0 <= number(2) <= 4
+    elif name == "dup3":
+        never = number(0) == number(1)
+    elif name == "epoll_create":
+        never = number(0) <= 0
+    elif name == "fgets":
+        never = number(1) <= 0
+    elif name == "getcwd":
+        never = not args[1] and args[0]
+    elif name == "fread":
+        never = not args[1] or not args[2]
+    elif name in ("strtol", "strtoul"):  # there are no numbers to any other base
+        never = number(2) not in (0, *range(2, 37))
+    elif name in ("strcmp", "strncmp", "strcasecmp", "strncasecmp", "memcmp", "bcmp"):  # the same text, or none of it
+        never = args[0] == args[1] or len(args) > 2 and not args[2]
+    else:
+        never = False
+    return _SAYS.get(name, _INT) if never else None

@@ -241,6 +241,7 @@ class World:
         self.valid: set[str] = set()  # pointers known to point somewhere
         self.why_not: dict[str, None] = {}  # reasons no mark can be given, in order
         self.unsure: dict[str, None] = {}  # reasons a difference would not count either
+        self.vain: dict[str, tuple[int, int]] = {}  # result of a call that cannot succeed here -> (what it is, which bits of it are)
         self.idle: set[X] = set()  # files the original was seen to print nothing to
         self.count = 0
         self.other_nan = False  # the last term gave another number that is not one than the same term did before
@@ -249,8 +250,11 @@ class World:
     def symbol(self, name: str, w: int) -> X:
         if name not in self.values:
             v = self.input.value(name, w)
-            if name in self.pointers and name not in self.input.chosen:
-                v = self.nice(name)
+            if name not in self.input.chosen:
+                if name in self.vain:
+                    v = v & ~self.vain[name][1] | self.vain[name][0]
+                elif name in self.pointers:
+                    v = self.nice(name)
             self.values[name] = v, w
             self.env.fixed[name] = v
         return S(name, w)
@@ -1419,6 +1423,8 @@ class Run:
                                                          or name in libsigs.ONLY_READS):
             self.out.trace += [(None, o, 0, 0, [], "") for o in sorted(w.syms(*args, *rest[0]))]
         self.out.events[-1].freed, self.out.events[-1].binary = was, binary
+        if (only := fills.vain(name, [w.ev(x) for x in args], self.v.text)) is not None:
+            w.vain[f"ret{len(self.out.events)}:{name}"] = only
         if name in ("malloc", "calloc"):
             self.out.sizes[f"ret{len(self.out.events)}:{name}"] = args[0] if name == "malloc" else sx.mul(args[0], args[1])
         if block:

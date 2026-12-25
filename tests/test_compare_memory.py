@@ -8,7 +8,8 @@ import time
 
 import pytest
 
-from maid import compare, rebuilt
+from maid import compare, fills, rebuilt
+from maid import symex as sx
 from maid.binary import open_binary
 from maid.compare import AGREES, DIFFERS, MAY, VERIFIED
 from test_compare_library import HEAD, MORE
@@ -162,6 +163,44 @@ def test_where_things_lie_and_what_a_call_can_give(programs, name, way):
     original, rebuilt_as, may, *_ = CASES[name]
     r = against(programs(way), name, rebuilt_as or original)
     assert r.kind in may, r.lines()
+
+
+# (a call that cannot succeed with what it is given, what it gives back then)
+IN_VAIN = {
+    "no such file": ("long", "read(-1, p, 1)", "-1"), "nor to write to": ("long", "write(-2, p, 4)", "-1"), "nor to close": ("int", "close(-1)", "-1"),
+    "nor a copy of it": ("int", "dup2(k, -1)", "-1"), "from before its beginning": ("long", "lseek(k, -4, 0)", "-1"),
+    "no name": ("int", 'open("", 0)', "-1"), "no name to remove": ("int", 'unlink("")', "-1"), "no name to look for": ("char *", 'getenv("")', "0"),
+    "a name with =": ("int", 'setenv("a=b", p, 1)', "-1"), "too much memory": ("void *", "malloc(1UL << 62)", "0"),
+    "no room for a line": ("char *", "fgets(p, 0, stdin)", "0"), "a mode there is not": ("void *", 'fopen(p, "x")', "0"),
+    "no such base": ("long", "strtol(p, 0, 1)", "0"),
+}
+
+
+@pytest.mark.parametrize("name", IN_VAIN)
+def test_what_a_call_in_vain_gives_back(tmp_path, name):
+    """Codex found the first: maid took it that `read(-1, p, 1)` may give back 1, and said that a C differs which takes it to fail."""
+    kind, call, gives = IN_VAIN[name]
+    more = f"{EXTRA} extern void *stdin; void *fopen(const char *, const char *); char *fgets(char *, int, void *);"
+    head = f"{kind} vain(int k, char *p, char *q)"
+    (tmp_path / "p.c").write_text(f"{HEAD}{MORE}{more} {head} {{ return {call}; }} int main(void) {{ return 0; }}")
+    subprocess.run([CC, "-march=x86-64", "-O1", "-w", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
+    b = open_binary(str(tmp_path / "p"))
+    r = against(b, "vain", f"{more.removeprefix(EXTRA)} {head} {{ {kind} r = {call}; return r == ({kind}){gives} ? r : ({kind})9; }}")
+    assert r.kind == MAY and "to be a value it may never be" in " ".join(r.lines()), r.lines()
+    assert against(b, "vain", f"{more.removeprefix(EXTRA)} {head} {{ {kind} r = {call}; return ({kind})(1 + (long)r); }}").kind == DIFFERS
+
+
+@pytest.mark.parametrize("name,args,gives", [
+    ("rename", (16, 0), -1), ("rename", (16, 32), None), ("strncasecmp", (16, 32, 0), 0), ("strncasecmp", (16, 32, 1), None), ("strcasecmp", (16, 16), 0),
+    ("ftruncate", (3, 1 << 63), -1), ("pwrite", (3, 16, 8, sx.mask(64)), -1), ("pwrite", (3, 16, 8, 0), None), ("kill", (sx.mask(32), 65), -1), ("kill", (sx.mask(32), 9), None),
+    ("raise", (0,), None), ("access", (16, 8), -1), ("access", (16, 7), None), ("shutdown", (3, 3), -1), ("fseek", (16, 0, 5), -1), ("dup3", (4, 4, 0), -1), ("dup3", (4, 5, 0), None),
+    ("epoll_create", (0,), -1), ("getcwd", (16, 0), 0), ("getcwd", (0, 0), None), ("fread", (16, 0, 9, 32), 0), ("fread", (16, 1, 9, 32), None), ("calloc", (1 << 40, 1 << 40), 0),
+    ("lseek", (3, 0, 7), -1), ("lseek", (3, sx.mask(64), 1), None), ("getuid", (), None),
+    ("waitpid", (5, 0, 4), -1), ("waitpid", (5, 0, 3), None), ("socket", (2, 1, sx.mask(32)), -1), ("socket", (2, 1, 0), None),
+])
+def test_calls_that_can_give_back_one_thing_only(name, args, gives):
+    only = fills.vain(name, [*args], lambda at: None)
+    assert only is None if gives is None else not (gives ^ only[0]) & only[1]
 
 
 def test_a_local_buffer_too_large_to_look_at_is_not_the_same(tmp_path):
