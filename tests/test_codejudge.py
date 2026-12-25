@@ -294,3 +294,44 @@ def test_a_name_the_user_gave_is_not_the_servers_word_for_the_file(serve, board)
     s.model.model = "Qwen3.5-9B-Q4_K_M.gguf"
     judge_claims(st, s.model, [claim("sub_1000 x.", ids["a"])], task=task, scores=scores)
     assert "does not say" in scores[0].by and not unsure.measured(scores[0].by)
+
+
+def _code(lo, n, pad=60):
+    return f"; whole code of sub_{lo:x}\n" + "\n".join(f"{lo + 4 * i:#x}: mov eax, {i}  ; {'x' * pad}" for i in range(n))
+
+
+def test_the_function_under_review_gets_the_room_first():
+    """Review 4, A1: a 128-instruction part was sent as 46 instructions with room left over."""
+    from maid.llm import fit_evidence
+    own, callee = _code(0x1000, 128), _code(0x9000, 40)
+    cited = "[ev:1] disasm.range\n" + "\n".join(own.splitlines()[5:12] + ["0x8000: call rax  ; elsewhere"])
+    facts = "; facts proven by code (not under review):\n" + "it calls puts\n" * 30
+    shown = [own, callee, cited, facts]
+    room = len(own) + 1500
+    equal, got = fit_evidence(shown, room), codejudge.filled(shown, room, 0x1000)
+    assert equal.count("0x1") < 80 and own in got and len(got) <= room
+    assert "0x8000: call rax" in got and got.count(own.splitlines()[6]) == 1  # a cited line it already holds is not repeated
+    assert facts.strip() in got and "sub_9000" in got and "\n..." in got  # the callee gets what is left
+    assert codejudge.filled(shown, 10 ** 6, 0x1000) == fit_evidence(shown, 10 ** 6)
+
+
+@pytest.mark.parametrize("room", [300, 900, 3000, 9000, 14000])
+@pytest.mark.parametrize("lo", [0x1000, None])
+def test_filled_evidence_never_passes_its_room_and_keeps_the_cited_lines(room, lo):
+    own = _code(0x1000, 300)
+    cited = "[ev:1] disasm.range\n" + own.splitlines()[290]
+    got = codejudge.filled([own, _code(0x9000, 300), cited, "; facts proven by code\nf"], room, lo)
+    assert len(got) <= room and (room < 900 or cited.splitlines()[1] in got)
+
+
+def test_the_filled_layout_is_asked_for_by_name(serve, board):
+    st, task, ids = board
+    long = st.put("disasm.range", "1", {"long": 1}, "\n".join(f"{0x1000 + i:#x}: nop ; {'x' * 500}" for i in range(32)), {}, 0x1000, 0x1020)
+    texts = []
+    for style in ("code", "code-filled"):
+        s = serve()
+        s.model.judge_style = style
+        assert codejudge.usable(s.model)
+        judge_claims(st, s.model, [claim("sub_1000 x.", long)], task=task)
+        texts.append(s.seen[0]["messages"][1]["content"])
+    assert texts[0].count(": nop") < texts[1].count(": nop")

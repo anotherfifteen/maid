@@ -102,9 +102,9 @@ def _settings(model, args):
     """Settings that travel with the model that answers: on it, and on each model a fallback wrapper holds."""
     if model is not None:
         style = getattr(args, "judge_style", None)
-        if style in ("code", "cited"):
+        if style in ("code", "code-filled", "cited"):
             for m in (model, *getattr(model, "models", ())):
-                if style == "cited" or getattr(m, "judge_style", "code") == "code":  # a hosted model stays "cited"
+                if style == "cited" or getattr(m, "judge_style", "code") != "cited":  # a hosted model stays "cited"
                     m.judge_style = style
         lim = _limits(args)
         if not lim.default:  # the size limits that live on the model: the judge's evidence, the reply's room
@@ -1657,11 +1657,14 @@ def main(argv: list[str] | None = None) -> int:
                              "run; name a judge with --judge-endpoint, --judge-model-name or --judge-provider, "
                              "or turn the judge off. A model shares its blind spots with itself whatever its "
                              "size. $MAID_JUDGE_SELF")
-        sp.add_argument("--judge-style", choices=["code", "cited"],
-                        default="cited" if os.environ.get("MAID_JUDGE_STYLE", "").strip().lower() == "cited" else "code",
+        style = os.environ.get("MAID_JUDGE_STYLE", "").strip().lower()
+        sp.add_argument("--judge-style", choices=["code", "code-filled", "cited"],
+                        default=style if style in ("code-filled", "cited") else "code",
                         help="code (default): the judge reads the whole function and maid uses how sure it is, when "
                              "the server returns token probabilities. cited: it reads the cited lines and writes a "
-                             "reason and a verdict, as before (docs/ACCURACY.md, iteration 10; $MAID_JUDGE_STYLE)")
+                             "reason and a verdict, as before (docs/ACCURACY.md, iteration 10; $MAID_JUDGE_STYLE). code-filled "
+                             "(experimental): as code, but evidence too long for one question is cut last in the "
+                             "function under review; not measured yet")
         sp.add_argument("--values", choices=["on", "off"],
                         help="on (default with a local model): each function task also gets a values.view record computed by symbolic "
                              "execution (what each call receives and from where, the stack buffers written, the "

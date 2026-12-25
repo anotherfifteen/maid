@@ -98,8 +98,8 @@ def describe(model) -> dict:
                       "seed": getattr(model, "seed", None),
                       "thinking": False, "output": "json_schema",
                       **({"reason_first": True} if getattr(model, "reason_first", False) else {})}
-    if getattr(model, "judge_style", "code") == "cited":
-        out["request"]["judge_style"] = "cited"
+    if getattr(model, "judge_style", "code") != "code":
+        out["request"]["judge_style"] = model.judge_style
     props = model.props() if hasattr(model, "props") else None
     if props:
         gen = props.get("default_generation_settings") or {}

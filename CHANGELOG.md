@@ -51,6 +51,9 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   constants where they are used, argument counts, functions that never return, tail calls, whether a function
   loops, and what a fixed address holds (`morefacts.py`). A call line's `{args: ...}` then names only the
   registers the callee reads. Not measured on claims yet.
+- `--judge-style code-filled` (experimental, off): when a claim's evidence is too long for the judge, the function under
+  review keeps its lines first, then the cited lines, the proven facts and the other functions named. Today every text
+  is cut to the same share. Whether it judges better is being measured.
 - `--max-usd` (default 25): the most a run may spend on a hosted model, counted by the supervisor.
 
 - `maid accuracy sheet --blind`: a grading sheet without the marks or the arm each claim came from, drawn from tasks every arm

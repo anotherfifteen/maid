@@ -2034,3 +2034,14 @@ combine with every new default, so the ones below are gone. Their results stay i
 - **Kept: `--decompiled`.** It lost on unstripped builds; the accuracy work is testing it on parts of long functions.
 - **Kept: `--judge-style cited`.** It is what a hosted model or a server without token probabilities falls back to.
 - The judge-family bench reads the whole-code judge's score where it read a share of three votes.
+## Evidence too long for the judge, function first (`--judge-style code-filled`, 2026-12-25, off)
+
+The fourth review (A1) found that evidence over the judge's budget is cut to equal shares: a 128-instruction part with a callee,
+cited lines and facts was sent as 46 instructions, with room left over. Of the 839 claims of the first judge test 72 had cut
+evidence. The scores of the 40 from unseen programs told true from false slightly worse than the rest (AUROC 0.854 against 0.874).
+
+- The new layout is a value of an option that exists, not a new switch, and changes nothing for evidence that fits.
+- It is off: the judge's rates were measured with the old one. A replay on graded claims decides, by a rule written before it. If the
+  new layout does not win, it is removed.
+- Reading a named function that the run has not disassembled yet, which the review also asked for, is left out. It would mix two
+  changes in one measurement.
