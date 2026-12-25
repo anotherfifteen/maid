@@ -2,7 +2,10 @@
 information says how many arguments each function has, which of them are pointers and whether it returns
 anything. Prints one line per binary and the disagreements.
 
-    python bench/contractcheck.py prog.full [other.full ...] [--show 20]
+    python bench/contractcheck.py prog.full [other.full ...] [--show 20] [--stripped .strip]
+
+With --stripped the contracts are computed from a stripped copy next to each (prog.full -> prog.strip), as maid
+meets most programs, and only the comparison reads the debug information.
 
 Only facts the contract states are counted: a function whose contract says it may take more arguments is
 not wrong about their number. An optimizing compiler drops arguments nobody reads and turns a pointer into
@@ -76,8 +79,10 @@ def source(path: str) -> dict[int, dict]:
     return out
 
 
-def check(path: str) -> tuple[Counter, list[str]]:
-    b = open_binary(path)
+def check(job: tuple[str, str | None]) -> tuple[Counter, list[str]]:
+    path, stripped = job
+    named = open_binary(path)
+    b = open_binary(os.path.splitext(path)[0] + stripped) if stripped else named
     _, cs = contracts.compute(b, time.monotonic() + 60)
     src = source(path)
     n, bad = Counter(), []
@@ -89,8 +94,9 @@ def check(path: str) -> tuple[Counter, list[str]]:
 
     for c in cs:
         s = src.get(c.lo)
-        if s is None or re.search(r"\.(constprop|isra|part|cold)", c.name) or c.part_of is not None:
+        if s is None or re.search(r"\.(constprop|isra|part|cold)", named.name_of(c.lo) or c.name) or c.part_of is not None:
             continue
+        c.name = s["name"]
         n["functions"] += 1
         n["full"] += c.full
         if not c.inputs:
@@ -126,10 +132,11 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("binaries", nargs="+")
     ap.add_argument("--show", type=int, default=20)
+    ap.add_argument("--stripped", metavar="EXT", help="compute from the stripped copy with this ending")
     a = ap.parse_args()
     total: Counter = Counter()
     with multiprocessing.Pool(min(len(a.binaries), os.cpu_count() or 1)) as pool:
-        rows = pool.map(check, a.binaries, chunksize=1)
+        rows = pool.map(check, [(path, a.stripped) for path in a.binaries], chunksize=1)
     for path, (n, bad) in zip(a.binaries, rows):
         total += n
         print(f"{path}: {n['functions']} functions, {n['full']} full contracts")

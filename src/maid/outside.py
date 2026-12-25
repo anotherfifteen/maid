@@ -149,7 +149,7 @@ class Outside:
         small = v.w <= 8
         v = peel(v) if v.w <= 32 or v.op in ("zext", "sext") else v
         if small or v.w <= 8 or v.op == "s" and v.a[0] in flow.ex.loads and flow.ex.loads[v.a[0]][1] == 1:
-            xs = [y for y, _ in flow.expand(v, 8) or []]
+            xs = flow.sources(v, 8) or []
             got = {self._of(lo, peel(y), flow, depth) for y in xs if y.op != "c"}
             return "char" if got == {"char"} else None
         rs = flow.roots(v)
@@ -175,9 +175,9 @@ class Outside:
 
     def _getopt(self, c: Contract, t: X) -> Site | None:
         """The getopt call t is the result of."""
-        rows = c.words.flow.expand(peel(t), 6)
+        rows = c.words.flow.sources(peel(t), 6)
         sites = set()
-        for y, _ in rows or []:
+        for y in rows or []:
             y = peel(y)
             if y.op == "c":
                 continue
@@ -234,7 +234,7 @@ class Outside:
                 elif s is not None and libsigs.bare(s.name or "") in ALLOCATES:
                     out = {(("new", s.at), 0)}
             elif n in flow.meet:
-                for y, _ in flow.expand(t, 6) or []:
+                for y in flow.sources(t, 6) or []:
                     if y is not t and y.op != "c":
                         out |= self._places(c, y, depth + 1)
             elif n in flow.ex.loads and flow.ex.loads[n][0].op == "c":
@@ -577,7 +577,10 @@ class Outside:
                             how = "not with" if how == "not with" else "with"
                             left += [] if now else [(q, at)]
                         elif now is True and before is not True:
-                            how = how or "with"
+                            # true with the option, open without it (`x == 0 or other`): the other way runs it too, so it
+                            # is not what the option alone brings. Say that it depends on it, and keep the condition
+                            how = how or "depends on"
+                            left.append((q, at))
                         elif now is None:
                             how = how or ("depends on" if self._open(q, given) != self._open(q, old) else "")
                             left.append((q, at))
@@ -685,7 +688,7 @@ class Outside:
         flow, out = c.words.flow, set()
 
         def ends(x: X) -> list[X]:
-            return [z for y, _ in flow.expand(x, 8) or [] for z in ([y.a[1], y.a[2]] if y.op == "ite" else [y])]
+            return [z for y in flow.sources(x, 8) or [] for z in ([y.a[1], y.a[2]] if y.op == "ite" else [y])]
 
         for y in ends(v):
             t = c.words.val(y)
@@ -698,7 +701,7 @@ class Outside:
     def _texts(self, c: Contract, v: X) -> list[str]:
         """The constant texts a value can point to."""
         out = []
-        for y, _ in c.words.flow.expand(v, 8) or []:
+        for y in c.words.flow.sources(v, 8) or []:
             for z in ([y.a[1], y.a[2]] if y.op == "ite" else [y]):
                 t = self.p.text_at(z.const)
                 if t:
@@ -763,8 +766,7 @@ class Outside:
         k = self._mine(v)
         if k is not None:
             return {("arg", k)}
-        ys = c.words.flow.expand(v, 6) or [(v, [])]
-        return {None if y.const is None else y.const & 0xFF for y, _ in ys}
+        return {None if y.const is None else y.const & 0xFF for y in c.words.flow.sources(v, 6) or [v]}
 
     def _fate(self, c: Contract, blk: int, at: int) -> str:
         """How the program ends after this point, when every way on ends it one way."""
@@ -795,10 +797,10 @@ class Outside:
                 todo.append((t, 0))
         out: set = set()
         for kind, v, known, k in ends:
-            rows = c.words.flow.expand(v, 8) or [(v, [])] if v is not None else []
+            rows = c.words.flow.expand(v, (k, x.body.blocks[k].end), 8) or [(v, [])] if v is not None else []
             rows = [(y, path) for y, path in rows if all(t not in came or p in came[t] for p, t in path or [])]
             out |= {(kind, e) for e in known}
-            out |= {(kind, c.words.settled(y, c.words.flow.along(path, k)).const) for y, path in rows}
+            out |= {(kind, c.words.settled(y, c.words.flow.along(path, (k, x.body.blocks[k].end))).const) for y, path in rows}
         if len(out) != 1:
             return ""
         kind, v = out.pop()
@@ -879,9 +881,9 @@ class Outside:
                     n = libsigs.bare(f.site.name or "")
                     g, e = self.p.own(f.site.target), self._exit_of(f.site, c)
                     if e and (g is None or any(isinstance(v, tuple) for v in self.statuses.get(g.lo, ()))):
-                        ways = c.words.flow.expand(f.site.args[0], 6) if g is None else None
+                        ways = c.words.flow.expand(f.site.args[0], (f.block, f.at), 6) if g is None else None
                         if ways and len(ways) > 1:  # one exit() that several ends of the program share
-                            rows = [(None if y.const is None else y.const & 0xFF, c.words.flow.along(path, f.block)) for y, path in ways]
+                            rows = [(None if y.const is None else y.const & 0xFF, c.words.flow.along(path, (f.block, f.at))) for y, path in ways]
                         else:
                             rows = [(v if isinstance(v, int) else None, f.conds) for v in sorted(e, key=str) if not isinstance(v, tuple)]
                         for v, conds in rows:

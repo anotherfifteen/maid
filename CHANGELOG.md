@@ -57,8 +57,8 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 - The report says what every function takes, returns, changes and calls, and what each command-line option does, which
   messages the program prints and which exit status follows. All of it is computed from the code after the run
   (`contracts.py`, `outside.py`); no model writes or sees it. Each contract is checked a second way against single paths
-  through the function, and one that does not fit is held back. On 15 real tools the contracts agree with the source
-  on 1,287 of 1,289 facts that debug information can settle; on ten programs kept aside for testing, on 74 of 74.
+  through the function, and one that does not fit is held back. On 90 stripped builds of 15 real tools the contracts agree
+  with debug information on 8,002 of 8,008 facts it can settle; on 72 builds of programs kept aside for testing, on 905 of 905.
   `--contracts off` leaves it out. x86-64 only, and not for Go.
 - `maid spec FILE` prints the same for any file without a run; `maid spec FILE --db maid.db` adds it to a finished run.
 - The report's coverage table counts the functions with a contract, those a model reading describes and the options whose
@@ -114,6 +114,18 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Fixed
 
+- Computed contracts and option lines that were wrong. `bench/runcheck.py` runs each function on made-up arguments in maid's
+  own interpreter and holds its lines against what happens: over 90 builds of 15 real tools 27 results and 185 option
+  lines were wrong, over 84 builds of programs kept aside 26 results. Now none is.
+  - A result made of a loop's counter was given in terms of the counter as it is after the loop (`return v1 + 1` for
+    `last = i + 1`), and a condition could be one an earlier time round had passed.
+  - "with -x" stood before something that also runs without the option, where the test was `x || other`.
+  - The cases of a switch had the wrong numbers when the compiler counts the table from 1.
+  - A register pushed only to align the stack (`push rdx ... pop rax`, gcc -Os) was an argument and a result.
+  - What is left over in eax was called a result when it was a constant, or when a caller had `or eax, -1` after the call.
+- Contracts took for granted that code given an address changes nothing below it. Code with the address of a structure's
+  member may go back to where the structure starts (`container_of`); a value there is now unknown after such a call.
+- A contract had lost the stack arguments and other known values of a function that shares an address in its frame (#79).
 - Pointers that a linker packed (`-z pack-relative-relocs`, DT_RELR) were not read as pointers, so a table of
   functions in such a file was plain data. They are decoded like the unpacked kind.
 - Computed facts shown to the model that were wrong. On 23 real tools, 301 of 1,178 functions had at least one; now none

@@ -26,10 +26,17 @@ from .symex import KERNEL, C, S, X, hidden_write, stack_base
 
 MAX_BLOCKS = 4000
 _SITE = re.compile(r"@(0x[0-9a-f]+)\b")
+_WHERE = re.compile(r"[~@!](0x[0-9a-f]+)$")
 _WRITE = {ix.OpAccess.WRITE, ix.OpAccess.READ_WRITE, ix.OpAccess.COND_WRITE, ix.OpAccess.READ_COND_WRITE}
 _READ = {ix.OpAccess.READ, ix.OpAccess.READ_WRITE, ix.OpAccess.COND_READ, ix.OpAccess.READ_COND_WRITE}
 _FAM = {getattr(ix.Register, r.upper()): r for r in sx.GPR64}
 _ENDS = ("jump", "cjump", "ijump", "ret")
+
+
+def _steps_back(a: X, nbytes: int) -> bool:
+    """Is a an address before the one it was made from? Not the character before a place in a text (p[-1] = 0)."""
+    c, terms = sx._lin_parts(a)
+    return len(terms) == 1 and sx.signed(c, a.w) < 0 and not (c == sx.mask(a.w) and nbytes == 1)
 
 
 @dataclass
@@ -165,6 +172,8 @@ class Steps:
 class Exec(Steps, values._Dated):
     """symex's executor, with names that do not change between rounds and memory that forgets."""
 
+    back: frozenset[int] = frozenset()  # calls that may write below an address they are given (contracts.Program._stepping)
+
     def __init__(self, binary):
         super().__init__(binary)
         self.loads: dict[str, tuple[X, int, int]] = {}  # name of a value read -> (address, bytes, instruction)
@@ -184,38 +193,40 @@ class Exec(Steps, values._Dated):
             self.loads[v.a[0]] = (a, nbytes, at)
         return v
 
-    def _safe(self, sa: X) -> bool:
-        """A remembered slot no pointer in the program can reach."""
+    def _safe(self, sa: X, below: bool = False) -> bool:
+        """A remembered slot no pointer in the program can reach. below: nor code that steps back from the address
+        it has, to the start of what holds the thing it points to (container_of)."""
         sb = stack_base(sa)
         if sb is None or not sb[2]:
             return False
         if not self.escaped:
             return True
-        return sb[0] in self.escaped and len(self.escaped) == 1 and sb[1] < self.escaped[sb[0]]
+        return not below and sb[0] in self.escaped and len(self.escaped) == 1 and sb[1] < self.escaped[sb[0]]
 
-    def store(self, s, a, nbytes: int, v: X, at: int) -> None:
-        super().store(s, a, nbytes, v, at)
-        sb, last = stack_base(a), s.mem[-1]
+    def _forget(self, s, at: int, a: X | None = None, nbytes: int = 0) -> None:
+        """Drops what a store at a or, with none, code not followed here may have changed. (symex names it anew.)"""
+        sb = stack_base(a) if a is not None else None
+        below = at in self.back if a is None else sb is None and _steps_back(a, nbytes)
         keep = []
-        for e in s.mem[:-1]:
-            if sx.apart(a, e[0]) is not None:  # a fixed distance apart: load() sees whether they overlap
+        for e in s.mem:
+            eb = stack_base(e[0])
+            if a is not None and sx.apart(a, e[0]) is not None:  # a fixed distance apart: load() sees whether they overlap
                 keep.append(e)
-            elif sb is None:
-                if self._safe(e[0]):
-                    keep.append(e)
-            else:  # an indexed store into the frame: an array that starts at its fixed offset
-                eb = stack_base(e[0])
+            elif sb is not None:  # an indexed store into the frame: an array that starts at its fixed offset
                 if eb is not None and eb[2] and eb[0] is sb[0] and eb[1] < sb[1]:
                     keep.append(e)
-        s.mem = keep + [last]
+            elif self._safe(e[0], below) or eb is not None and eb[2] and e[2].op == "s" and (
+                    e[2].a[0].startswith("fs:") or e[2].a[0][:-1] in self.saved and e[2].a[0].endswith("0")):
+                keep.append(e)  # a register saved for the caller, or the canary: no correct program changes one
+        s.mem = keep
 
     def _call(self, s, ins, target, at: int) -> X:
         slot = self.get(s, ins, 0, self.bits) if ins.op_count and ins.op_kind(0) == ix.OpKind.MEMORY else None  # before rax is its result
-        ret = super()._call(s, ins, target, at)
-        c = s.calls[-1]
         sp, w = s.regs["rsp"], self.bits // 8
         room = 4 if self.win else 0  # Windows leaves room for the four register arguments
-        slots = {a: v for a, n, v in s.mem if n == w}
+        slots = {a: v for a, n, v in s.mem if n == w}  # before the call can change them
+        ret = super()._call(s, ins, target, at)
+        c = s.calls[-1]
         stack = []
         for k in range(room, room + 8):
             v = slots.get(sx.trunc(sx.add(sp, C(w * k, 64)), self.bits))
@@ -229,7 +240,6 @@ class Exec(Steps, values._Dated):
                 if ins.op_kind(0) == ix.OpKind.REGISTER else None
         self.sites[at] = Site(at, target, c.name, c.args, through, stack, ins.flow_control in (
             ix.FlowControl.UNCONDITIONAL_BRANCH, ix.FlowControl.CONDITIONAL_BRANCH), c.noreturn)
-        s.mem = [e for e in s.mem if self._safe(e[0])]
         return ret
 
     def dates(self, v: X) -> frozenset[int]:
@@ -534,6 +544,13 @@ def _key(c: tuple[object, int]):
     return x
 
 
+def _named_in(c) -> set[str]:
+    """The names in a branch condition."""
+    if isinstance(c, Ways):
+        return {n for w in c.ways for k, _ in w for n in _named_in(k)}
+    return set((c.value if isinstance(c, In) else c).syms())
+
+
 def _opposite(a: tuple[object, int], c: tuple[object, int]) -> bool:
     if isinstance(a[0], In) and isinstance(c[0], In):
         return a[0].value is c[0].value and a[0].cases == c[0].cases and a[0].no != c[0].no and not (a[0].rest or c[0].rest)
@@ -694,7 +711,9 @@ class Flow:
         self.same: dict[X, X] = {}  # a meeting where every way brings one value -> that value
         self._needed: dict[int, list] = {}
         self._roots: dict[X, set[tuple]] = {}
-        self._cycles: set[str] | None = None
+        self._cycles: dict[str, set[str]] | None = None
+        self._between: dict[tuple[int, int, bool], set[int]] = {}
+        self._owner = {i.addr: s for s, bl in bd.blocks.items() for i in bl.insns}
         self._solve()
 
     # ---------------------------------------------------------------- the fixed point
@@ -726,7 +745,8 @@ class Flow:
                 continue
             for k in [k for k in slots if (d := sx.apart(k[0], a)) is not None and -k[1] < d < n]:
                 del slots[k]
-            slots[(a, n)] = v
+            if v.w == 8 * n:  # else: a block of memory cleared or copied to, with no value of its own
+                slots[(a, n)] = v
         return s.regs, slots, s.flags
 
     def _branch(self, start: int, ins, s) -> None:
@@ -749,24 +769,35 @@ class Flow:
                     self.edge[(start, -t)] = (x, ins.addr)  # it leaves the function
         elif ins.flow == "ijump" and ins.addr in cfg._switches(self.b):
             table, targets = cfg._switches(self.b)[ins.addr]
-            v = self._switched(ex.get(s, code, 0, ex.bits), table)
-            if v is None:
+            got = self._switched(ex.get(s, code, 0, ex.bits), table)
+            if got is None:
                 return
+            v, first = got  # the table's entry k is taken when v == first + k
             outside = {t for p in bl.preds for t in self.bd.blocks[p].succs}
             for t in bl.succs:
-                self.edge[(start, t)] = (In(v, [k for k, x in enumerate(targets) if x == t], t in outside), ins.addr)
+                self.edge[(start, t)] = (In(v, [first + k for k, x in enumerate(targets) if x == t], t in outside), ins.addr)
 
-    def _switched(self, target: X, table: int) -> X | None:
-        """The value a jump through a table switches on: the scaled part of the address read."""
+    def _switched(self, target: X, table: int) -> tuple[X, int] | None:
+        """The value a jump through a table switches on (the scaled part of the address read), and the value
+        that takes the table's first entry. A compiler may index from 1 (`lea r12, [rbx-1]`), and the table found
+        may start past the address the read is counted from: entry k is then not the value k (figlet's UTF-8
+        writer, clang -O1: values 5 and 6 were written as cases 0 and 1)."""
+        loose = None
         for n in sorted(target.syms()):
             if n not in self.ex.loads:
                 continue
             a, _, _ = self.ex.loads[n]
             c, terms = sx._lin_parts(a)
-            scaled = [t for t, k in terms.items() if k in (4, 8)]
-            if len(scaled) == 1 and (c == table and len(terms) == 1 or len(terms) == 2):
-                return scaled[0]
-        return None
+            scaled = [(t, k) for t, k in terms.items() if k in (4, 8)]
+            if len(scaled) != 1:
+                continue
+            t, k = scaled[0]
+            if len(terms) == 1:  # the address is a constant and the scaled value: the constant says where it counts from
+                if (table - c) % k == 0 and 0 <= (table - c) // k < 4096:
+                    return t, (table - c) // k
+            elif len(terms) == 2 and c == 0:
+                loose = t  # a register holds the table's address and nothing is added: counted from the table, as before
+        return None if loose is None else (loose, 0)
 
     def _merge(self, t: int, old: tuple, new: tuple) -> tuple | None:
         regs, mem, flags = old
@@ -1029,38 +1060,96 @@ class Flow:
         w = self.needed(p)
         return (w[len(base):] if w[:len(base)] == base else w) + ([self.edge[(p, s)]] if (p, s) in self.edge else [])
 
-    def along(self, path: list[tuple[int, int]] | None, blk: int) -> list[tuple[object, int]]:
-        """The conditions passed on the way to blk when a value took this path (see expand); with no path,
-        only those every way to blk passes."""
+    def along(self, path: list[tuple[int, int]] | None, here: tuple[int, int]) -> list[tuple[object, int]]:
+        """The conditions passed on the way here (block, instruction) when a value took this path (see expand); with
+        no path, only those every way here passes. Not one about a value that is another by now: what a loop
+        tested on its last round but one."""
+        blk = here[0]
         if path is None:
             return [c for c in self.needed(blk) if not isinstance(c[0], Ways)]
         out: list = []
         for a, b in reversed(path):
-            out += self.needed(a) + ([self.edge[(a, b)]] if (a, b) in self.edge else [])
+            out += [c for c in self.needed(a) + ([self.edge[(a, b)]] if (a, b) in self.edge else [])
+                    if not self._stale(_named_in(c[0]), b, here)]
         joins = {b for _, b in path}
         return out + [c for c in self.needed(blk) if not (isinstance(c[0], Ways) and c[1] in joins)]
 
     # ---------------------------------------------------------------- where a value comes from
-    def expand(self, v: X, limit: int = 24) -> list[tuple[X, list[tuple[int, int]] | None]] | None:
-        """The values v may be where ways met, each with the joins (from, to) it came through, once for each
-        such path. No path either for a value a loop carries: it may be from an earlier time round, when other
-        conditions held. When there are too many paths, each value once and no path; None when that is too
-        many too."""
-        got = self._expand(v, limit, True)
+    def expand(self, v: X, here: tuple[int, int], limit: int = 24) -> list[tuple[X, list[tuple[int, int]] | None]] | None:
+        """The values v may be at here (block, instruction) where ways met, each with the joins (from, to) it came
+        through, once for each such path. No path either for a value a loop carries: it may be from an earlier time
+        round, when other conditions held. A meeting itself, where a way brings something made of a value that is
+        another by now: i after i += 1 is not i + 1. When there are too many paths, each value once and no path;
+        None when that is too many too."""
+        got = self._expand(v, limit, True, here)
         if got is None:
-            got = self._expand(v, limit, False)
+            got = self._expand(v, limit, False, here)
             got = got and [(x, None) for x in {x: 1 for x, _ in got}]
         return got
 
-    def _carried(self) -> set[str]:
-        """Meetings that a loop brings back to themselves."""
+    def sources(self, v: X, limit: int = 24) -> list[X] | None:
+        """What v may have been made from, in terms of its names: for where a value comes from, not for what it is
+        now. None when that is too many."""
+        got = self._expand(v, limit, False)
+        return got if got is None else list(dict.fromkeys(x for x, _ in got))
+
+    def _after(self, t: int, blk: int, again: bool) -> set[int]:
+        """The blocks that can run after block t and before a later blk, with no t in between unless again; blk
+        itself only when it can run twice."""
+        got = self._between.get((t, blk, again))
+        if got is None:
+            def reach(start: int, way: str) -> set[int]:
+                seen: set[int] = set()
+                todo = [start]
+                while todo:
+                    for s in getattr(self.bd.blocks[todo.pop()], way):
+                        if (s != t or again) and s not in seen:
+                            seen.add(s)
+                            todo.append(s)
+                return seen
+            got = self._between[(t, blk, again)] = reach(t, "succs") & reach(blk, "preds") if again or blk != t else set()
+        return got
+
+    def _stale(self, names, t: int, here: tuple[int, int], again: bool = False) -> bool:
+        """Can one of these names have got another value since block t was last entered, or with again, since some
+        time it was?"""
+        blk, at = here
+        for n in names:
+            m = _WHERE.search(n)  # where it gets its value: an instruction, or for a meeting a block's start
+            if m is None:
+                continue
+            z = int(m[1], 16)
+            zb = self._owner.get(z)
+            if zb is None or zb == blk and (z < at or n in self.meet) or zb == t != blk or zb in self._after(t, blk, again):
+                return True
+        return False
+
+    def _moved(self, n: str, rows: list[tuple[int | None, X]], here: tuple[int, int]) -> bool:
+        """Is a value that some way brings to the meeting n no longer what its names say here?"""
+        mates = self._carried().get(n)
+        if mates is None:
+            t = int(n.rsplit("~", 1)[1], 16)
+            return any(self._stale(y.syms(), t, here) for _, y in rows)
+        for m in mates:  # a loop may bring the value back unchanged: it can be from any time round
+            t = int(m.rsplit("~", 1)[1], 16)
+            for _, y in self.meet[m]:
+                base, wrap = _bare(y)
+                if base.op == "s" and base.a[0] in mates:
+                    if any(op not in ("trunc", "zext", "sext") or op == "trunc" and w < 32 for op, w in wrap):
+                        return True
+                elif self._stale(y.syms(), t, here, True):
+                    return True
+        return False
+
+    def _carried(self) -> dict[str, set[str]]:
+        """Meetings that a loop brings back to themselves -> those it does so through."""
         if self._cycles is None:
             def after(n: str) -> list[str]:
                 return [b.a[0] for _, y in self.meet[n] if (b := _bare(y)[0]).op == "s" and b.a[0] in self.meet]
-            self._cycles = {n for c in components(list(self.meet), after) for n in c if len(c) > 1 or n in after(n)}
+            self._cycles = {n: set(c) for c in components(list(self.meet), after) for n in c if len(c) > 1 or n in after(n)}
         return self._cycles
 
-    def _expand(self, v: X, limit: int, every: bool) -> list[tuple[X, list[tuple[int, int]] | None]] | None:
+    def _expand(self, v: X, limit: int, every: bool, here: tuple[int, int] | None = None) -> list[tuple[X, list[tuple[int, int]] | None]] | None:
         out: dict = {}
         seen: set[str] = set()
         steps = 0
@@ -1075,17 +1164,21 @@ class Flow:
                 n = base.a[0]
                 if n in seen:
                     return True
-                seen.add(n)
-                t = int(n.rsplit("~", 1)[1], 16)
-                loop = path is None or n in self._carried()
+                rows = []
                 for p, y in self.meet[n]:
                     for op, w in reversed(wrap):
                         y = sx.shift(op, y, w) if isinstance(w, X) else sx.trunc(y, w) if op == "trunc" else sx.ext(op, y, w) if y.w <= w else sx.trunc(y, w)
-                    if not go(y, None if loop else path + ([(p, t)] if p is not None else [])):
-                        return False
-                if every:
-                    seen.remove(n)
-                return True
+                    rows.append((p, y))
+                if here is None or not self._moved(n, rows, here):
+                    seen.add(n)
+                    t = int(n.rsplit("~", 1)[1], 16)
+                    loop = path is None or n in self._carried()
+                    for p, y in rows:
+                        if not go(y, None if loop else path + ([(p, t)] if p is not None else [])):
+                            return False
+                    if every:
+                        seen.remove(n)
+                    return True
             out.setdefault((x, None if path is None else tuple(path)), None)
             return len(out) <= limit
 
