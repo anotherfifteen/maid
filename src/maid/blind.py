@@ -19,7 +19,7 @@ TARGET = {"rate": 0.90, "low": 0.85, "claims": 300, "programs": 25, "loss": 0.2}
 
 def claims_of(con: Any) -> tuple[list[dict], set[tuple]]:
     """(the model's claims in this run's report with their marks, the tasks the run finished)."""
-    from .report import collect
+    from .report import collect, refuted
 
     rows, done, seen = [], set(), set()
     for t in collect(con)["tasks"]:
@@ -28,8 +28,8 @@ def claims_of(con: Any) -> tuple[list[dict], set[tuple]]:
         task = (t["kind"], t["lo"], t["hi"], t["name"] or t["key"])
         done.add(task)
         for c, struck in [(c, False) for c in t["claims"]] + [(c, True) for c in t["disputed"]]:
-            if c.get("by", "model") != "model" or (task, c["claim"]) in seen or c.get("struck_by") not in (None, "judge"):
-                continue  # rules' claims are not the model's; what the critic refuted is not in the report
+            if c.get("by", "model") != "model" or (task, c["claim"]) in seen or struck and refuted(c):
+                continue  # rules' claims are not the model's; what code or the critic refuted is struck out in the report
             seen.add((task, c["claim"]))  # "returns 0" of another function is another claim
             mark = "unsure" if struck or c.get("unsure") else "sure" if c.get("is_sure") else "unmarked"
             rows.append({"task": t["id"], "task_kind": t["kind"], "func": t["name"] or t["key"], "lo": t["lo"],

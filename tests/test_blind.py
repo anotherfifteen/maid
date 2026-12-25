@@ -67,6 +67,15 @@ def test_the_same_words_about_two_functions_are_two_claims(monkeypatch):
     assert [(r["func"], r["mark"]) for r in blind.claims_of(None)[0]] == [("a", "unmarked"), ("b", "unsure")]
 
 
+def test_only_what_the_report_strikes_out_is_left_out(monkeypatch):
+    c = {"kind": "behavior", "cites": []}
+    gone = [dict(c, claim="judge"), dict(c, claim="code", check={"by": "symbolic", "result": "refuted"}),
+            dict(c, claim="critic", struck_by="critic"), dict(c, claim="unknown", check={"by": "symbolic", "result": "unknown"})]
+    task = {"id": 1, "kind": "func", "state": "done", "key": "k", "lo": 1, "hi": 2, "name": "a", "claims": [], "disputed": gone}
+    monkeypatch.setattr("maid.report.collect", lambda con: {"tasks": [task]})
+    assert [(r["claim"]["claim"], r["mark"]) for r in blind.claims_of(None)[0]] == [("judge", "unsure"), ("unknown", "unsure")]
+
+
 def test_what_a_report_says_is_counted_on_the_tasks_every_arm_finished(runs):
     _, key, _ = blind.make([(a, "p", connect(db)) for a, db in zip(("old", "new"), runs)], 30, 1)
     old, new = key["reports"]
