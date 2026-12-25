@@ -42,7 +42,6 @@ from .outside import PURE, Option, Row
 from .spec import shorter
 from .unsure import SURE
 from .validator import Validator, Verdict, norm
-from .verify import cited_lines
 
 VERSION = "1"
 KEEP = SURE
@@ -146,6 +145,19 @@ def _spelled(names: list[str]) -> re.Pattern:
     return re.compile("|".join(said))
 
 
+def quoted(text: str, quote: str) -> list[str]:
+    """The lines of a record a quote touches, wherever it stands in it. The validator reads line breaks as spaces, so a
+    quote can run over several."""
+    rows = [(norm(ln), ln) for ln in text.splitlines() if ln.strip()]
+    whole, want, at, out = " ".join(r for r, _ in rows), norm(quote), 0, []
+    spans = [(m.start(), m.start() + len(want)) for m in re.finditer(f"(?={re.escape(want)})", whole)] if want else []
+    for r, ln in rows:
+        if any(lo < at + len(r) and at < hi for lo, hi in spans):
+            out.append(ln)
+        at += len(r) + 1
+    return out
+
+
 class OptionCheck(Check):
     """And for an option, the two mistakes code can see in a claim about its path."""
 
@@ -166,9 +178,7 @@ class OptionCheck(Check):
         far = {int(a): h for a, h in (rec["result"] or {}).get("how", {}).items()} if isinstance(rec["result"], dict) else {}
         for ci in c["cites"]:
             of = self.v.store.get(ci["ev"])
-            for ln in of["text"].splitlines():
-                if norm(ci["quote"]) not in norm(ln):
-                    continue
+            for ln in quoted(of["text"], ci["quote"]):
                 if ci["ev"] == self.ev:
                     on = True
                     how |= {m[1]} if (m := _HOW.match(ln)) else set()
@@ -355,12 +365,16 @@ class Maker:
 # ---------------------------------------------------------------- asking
 def _view(store: EvidenceStore, c: dict, texts: list[str], room: int, plain=lambda t: t) -> tuple[str, bool]:
     """(the records for the judge within the room, whether every line the claim cites is whole in them). When cutting each
-    to its share loses one, the lines cited go first."""
-    cited = [ln for ci in c["cites"] for ln in (store.get(ci["ev"]) or {"text": ""})["text"].splitlines() if norm(ci["quote"]) in norm(ln)]
-    out = ""
-    for first in ([], cited_lines(store, [c], around=1)):
+    to its share loses one, the lines cited go first. A quote found nowhere counts as lost."""
+    rows = [quoted((store.get(ci["ev"]) or {"text": ""})["text"], ci["quote"]) for ci in c["cites"]]
+    cited, out = [ln for r in rows for ln in r], ""
+    by: dict[str, list[str]] = {}
+    for ci, r in zip(c["cites"], rows):
+        by.setdefault(ci["ev"], []).extend(r)
+    alone = ["\n".join([store.preview(ev, 0).split("\n", 1)[0], *dict.fromkeys(r)]) for ev, r in by.items()]
+    for first in ([], alone):
         out = fit_evidence([plain(t) for t in [*first, *texts]], room)
-        if all(plain(ln) in out for ln in cited):
+        if all(rows) and all(plain(ln) in out for ln in cited):
             return out, True
     return out, False
 

@@ -263,6 +263,25 @@ def test_a_claims_kind_is_no_way_round_the_rules_and_a_guess_is_not_shown(speaks
     assert s["option"]["shown"] == 0 and s["option"]["held"]
 
 
+def test_a_quote_over_several_lines_is_all_of_them():
+    text = '0x10: -q: writes data_8 = 1\n\n0x20: with  -q: return 3\n0x30: not with -q: call puts("done")\n0x40: with -q: return 3'
+    a, b, c, d = (ln for ln in text.splitlines() if ln)
+    assert explain.quoted(text, "with -q: return 3") == [b, d] and explain.quoted(text, "return 3 0x30: not") == [b, c]
+    assert explain.quoted(text, f"{a}\n{b}\n{c}") == [a, b, c] and explain.quoted(text, "nowhere") == explain.quoted(text, " ") == []
+    st = EvidenceStore(connect(":memory:"), "s")
+    ev = st.put(explain.PATH, "t", {"option": "-q"}, text, {})
+    got = explain.OptionCheck(Validator(st, set()), ev, ["-q"]).check(
+        {"claim": "With -q the program calls puts with its text.", "kind": "behavior", "confidence": "high",
+         "cites": [{"ev": ev, "quote": a}, {"ev": ev, "quote": f"{b}\n{c}"}]})
+    assert "NOT given" in " ".join(got.errors)
+    # and the judge must have them all in view
+    far = st.put(explain.PART, "t", {"part": "x"}, "\n".join(f"0x{i:x}: does thing {i}" for i in range(400)), {})
+    claim = {"claim": "It does things.", "kind": "behavior", "cites": [{"ev": far, "quote": "0x18e: does thing 398 0x18f: does thing 399"}]}
+    seen, whole = explain._view(st, claim, [st.preview(far, 4000)], 2000)
+    assert whole and "0x18e: does thing 398\n0x18f: does thing 399" in seen
+    assert not explain._view(st, dict(claim, cites=[{"ev": far, "quote": "0x18e: does nothing"}]), [st.preview(far, 4000)], 2000)[1]
+
+
 def test_the_judge_sees_every_line_a_claim_cites():
     st = EvidenceStore(connect(":memory:"), "s")
     rows = [f"0x{i:x}: -q: writes data_{i} = 1 [in main]" for i in range(60)] + [f"0x{i:x}: not with -q, through data_8: call f({i}) [in main]" for i in range(60, 80)]

@@ -17,9 +17,10 @@ OPTIONS, PROGRAM, HELD, ROLLUP = 6, 12, 5, 5
 KEY = "key-DO-NOT-OPEN-BEFORE-GRADING.json"
 
 
-def draw(con, g: random.Random) -> tuple[list[dict], list[dict]]:
-    """(rows to grade, the options drawn) of one run."""
-    x, s = explain.load(con) or {"parts": []}, spec.load(con)
+def draw(con, g: random.Random, failed: bool = False) -> tuple[list[dict], list[dict]]:
+    """(rows to grade, the options drawn) of one run. Of a failed one, what was explained before it stopped does not count."""
+    x, s = None if failed else explain.load(con), spec.load(con)
+    x = x or {"parts": []}
     if not s:
         raise SystemExit("a run without computed contracts: maid explain did not start on it")
     rows: list[dict] = []
@@ -62,7 +63,7 @@ def main(argv: list[str]) -> None:
     rows, options = [], {}
     for p in sorted({*a.tools, *a.failed}):
         con = connect(os.path.join(a.runs, p, "maid.db"))
-        got, options[p] = draw(con, g)
+        got, options[p] = draw(con, g, p in a.failed)
         rows += [{"program": p, **r} for r in got]
         c = (explain.load(con) or {"counts": None})["counts"]
         print(p, len(got), "to grade |", explain.line(c) if c else "no explanation", flush=True)

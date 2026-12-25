@@ -62,7 +62,7 @@ def test_the_blind_sheet_is_written_once_and_only_when_every_tool_is_done(tmp_pa
     import extract
     import pytest
     run_of(tmp_path, "one")
-    run_of(tmp_path, "two", explained=False, done=False)
+    run_of(tmp_path, "two", done=False)  # stopped on the way: what it had explained is in its database
     runs, out = str(tmp_path / "runs"), tmp_path / "out"
     with pytest.raises(SystemExit, match="not finished: two"):
         extract.main([runs, str(out), "one", "two"])
