@@ -32,6 +32,7 @@ from . import bottomup, cfg, effects, libsigs, values
 from . import symex as sx
 from .dataflow import KERNEL, Body, Exec, Flow, In, Site, body, demand, hidden_write, lowest, stack_base
 from .inventory import function_at, function_starting, inventory
+from .morefacts import drops_return
 from .symex import S, X
 from .words import INTS, SIZE, Words
 
@@ -196,6 +197,10 @@ class Program:
                     return True
                 if ins.mnemonic in ("hlt", "ud2"):
                     continue
+                if ins.flow in ("call", "icall") and b.caught(a):
+                    return True  # by way of a handler
+                if ins.flow == "call" and ins.target is not None and drops_return(b, ins.target):
+                    return True
                 if ins.flow in ("call", "icall") and (ins.target in out or quits(ins)):
                     continue
                 if ins.flow in ("jump", "cjump"):

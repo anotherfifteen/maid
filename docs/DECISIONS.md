@@ -2130,11 +2130,13 @@ the evidence, and the claim passes. So a note is held to a stricter rule than a 
   disagree. It names registers and not a count, because "takes 2 arguments" is false for a function that reads only rdi and rdx.
 - **On by default without a graded test.** The rule that nothing new is on by default before one is for new
   notes. These replace or remove false statements.
-- **What a call may change is unknown after it.** The symbolic executor forgets every place in memory the callee could have an address of. A
-  value read there later is a value of its own, which no check may take for the old one, and `values.view` names the place: "[a] as it was
-  when read". This changes no verdict on the graded claims.
-- **The check shares no code with what writes the conditions and notes** (the decoder and the list of functions are common to both).
-  It reads the finished text, and `tests/test_viewcheck.py` plants fourteen kinds of mistake to see each one found. It is still only as good
+- **What a call may change is unknown after it.** The symbolic executor forgets all memory outside the function's own frame, and the frame too
+  once an address in it was given away. Keeping what lies below that address looked safe, and was not: a callee may write `p[-1]`, or reach the
+  struct around a member. It costs little (50 of 1,177 functions show a line that says less). A value read there later
+  is a value of its own, which no check may take for the old one, and `values.view` names the place: "[a] as it was when read". This
+  changes no verdict on the graded claims.
+- **The check shares no code with what writes the conditions and notes** (the decoder, the list of functions and the jump tables are common to both).
+  It reads the finished text, and `tests/test_viewcheck.py` plants seventeen kinds of mistake to see each one found. It is still only as good
   as its list: a first version that asked fewer questions also counted none.
   Run it on real tools after a change to cfg.py, glosses.py, argregs.py or values.py; the test runs it on small programs.
 - The review's other proposals (new judge layouts, conditions stated by code, a list of roles) stay out until measured.

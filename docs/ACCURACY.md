@@ -1091,10 +1091,11 @@ earlier finding or a verdict. The runs in this file are older than that rule; no
 The fifth outside review found that maid's own computed notes were sometimes false, so a model that copied them
 faithfully wrote a false claim. `bench/checks/viewcheck.py` now reads those lines back and judges them by the decoder. It
 evaluates each condition on pairs of numbers beside the flags the compare would set, asks whether what a line names still
-holds when the jump or the call is reached, and whether a return line names every way out of the function. Fourteen kinds of planted
-mistake (an opposite condition, a number off by one, a wrong register, a way out left out...) are each found, with one limit: a
-number that reaches a call through a jump or a saved register is not checked. Nor is a returned value that takes more than a load to
-compute; `tests/test_symex_diff.py` covers those on another emulator. On 23 real tools used in earlier runs, 1,178 functions,
+holds when the jump or the call is reached, and whether a return line names every way out of the function. Seventeen kinds of planted
+mistake (an opposite condition, a number off by one, a wrong register, a way out left out...) are each found, with two limits: a
+number that reaches a call through a jump or a saved register is not checked, nor a register that the function called reads only
+after a call of its own. A returned value that takes more than a load to compute is not checked either;
+`tests/test_symex_diff.py` covers those on another emulator. On 23 real tools used in earlier runs, 1,178 functions,
 before and after, by the same script:
 
 | | before | after |
@@ -1104,13 +1105,18 @@ before and after, by the same script:
 | block conditions wrong | 69 of 10,395 | 0 of 10,395 |
 | conditions with no comparison named | 120 | 85 |
 | return lines wrong | 44 of 579 | 0 of 695 |
-| arguments of another function's calls listed as this one's (`values.view`) | 228 of 10,864 | 0 of 10,507 |
+| arguments of another function's calls listed as this one's (`values.view`) | 228 of 10,864 | 0 of 10,501 |
 | registers listed that the function called does not take: notes | 124 of 2,639 | 17 of 2,488 |
-| the same, `values.view` | 210 of 1,962 | 32 of 1,851 |
+| the same, `values.view` | 210 of 1,962 | 32 of 1,831 |
 
 The last two rows compare with the debug information the tools were built with. The repository's own test programs (gcc and clang,
-five levels, 220 builds) show none after the change either. "0 found" is what this script can see. A store through one pointer
-over what was read through another, or a jump into the middle of a stretch whose table maid did not find, would pass it. What was wrong:
+five levels, 220 builds) show none after the change either. Nor was one found among the notes of `--facts more`: 121 "never returns"
+and 1,387 "reads only".
+
+"0 found" is what this script can see. It would pass a store through one pointer over what was read through another, memory
+that a call changed and maid held to be the same, and a jump into the middle of a stretch whose table maid did not find. The other notes
+of `--facts more` are not checked at all. Catch blocks are known from the tables ELF files carry; in a Windows program they are
+not read, so a line there may leave out what a handler returns. What was wrong:
 
 - **Conditions.** `cmp` was taken as the setter over an `add` or `and` that came after it, and a register
   changed between the compare and the jump was named as if it still held the value compared. Now: "eax == 5 (eax as it was at 0x…)".
@@ -1127,7 +1133,14 @@ over what was read through another, or a jump into the middle of a stretch whose
   field and read it back "returned" the value from before.
 - **Memory after a call.** Found by the review of this change: the executor kept what a local variable held across a call that
   was given its address, so `int x = 0; sscanf(s, "%d", &x); return x;` "returned 0", and a true claim that it returns
-  the number read was refuted. A call now makes everything it can reach unknown, and the line says "[a] as it was when read".
+  the number read was refuted. Once a function has given away an address in its own frame, a call or a store through a pointer now
+  makes the whole frame unknown, and memory outside it always, and the line says "[a] as it was when read". Calls to a short list of
+  library functions that only read keep it (`strlen`, `puts`); `errno` is then unknown all the same.
+- **C++ catch blocks.** Found by the same review: no jump leads to one, so a function that ends in its handler was held never
+  to return, and what followed a call of it was left out. A function with a catch block now gets no return line, because
+  the ways through the handler are not followed.
+- **Switches whose first case is not 0.** Each case was tied to the wrong number (six was read as three) where the index is 64 bits
+  wide. No line showed it; claims about such a case could not be settled, and now can.
 
 Which registers a function reads, against debug information: of 985 functions of the twenty real tools, 611 equal,
 36 lower (parameters the code never reads, or on the stack), 336 not stated, 2 higher (both really read the register).
@@ -1137,7 +1150,7 @@ What this does NOT show is a gain in claims. Of the 255 false claims among 820 g
 repeat one of these facts (one reader), so expect a point at most. The symbolic check, which settles only four of the 820, gives the same verdicts as before. These are corrections of false statements, so they are on without a
 graded test, and the next graded run has them in every arm. Every prompt for a changed function differs from
 before, so an old `--record-dir` recording no longer replays through it, and the evidence ids of those notes are new. The five graded banks
-replay to the same verdicts. Making the views of a large C program takes about an eighth longer (`git`, 600 functions: 147 s and 166 s).
+replay to the same verdicts. Making the views of a large C program takes no longer (`git`, 600 functions, run side by side: 177 s before, 118 s now).
 
 ## The target (set 2026-12-24): nine in ten claims true on tools maid has never seen
 

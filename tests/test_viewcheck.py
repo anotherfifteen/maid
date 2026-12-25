@@ -62,6 +62,9 @@ PLANTED = {
     "computed elsewhere": ("arguments", r"(computed at )(0x\w+)([,}])", _more),
     "a jump out left out": ("returns", r"(; eax .*: )(.*\| )?trunc32\(ret@0x\w+\)(?: \| )?(.*)", None),
     "another number returned": ("returns", r"(; eax when it returns: )(0x\w+|\d+)()$", _more),
+    "an argument left out": ("left_out", r"(\{args: .*), \w+ [^,}]*(\})", lambda m: m[1] + m[2]),
+    "a register left out": ("reads_all", r"(\{reads only [\w, ]*), \w+(\})", lambda m: m[1] + m[2]),
+    "said not to come back": ("never", r"(: call 0x\w+  ; <(?!\w+@)[^>]*>)(?! \{never)( .*)?$", lambda m: m[1] + " {never returns: no path}" + (m[2] or "")),
     "another number given": ("received", r"(= )(0x\w+|\d+)(: a constant)", _more),
 }
 
@@ -88,8 +91,8 @@ def test_the_checker_finds_a_planted_mistake(programs, monkeypatch, planted):
                 bad = ln.split(": ", 1)[0] + ": " + " | ".join(keep) if ln.startswith("; eax") and keep else ln
             else:
                 bad = re.sub(pattern, new, ln, count=1)
-            for *_, why, _ in real(c, code, bad, *rest):
-                if bad != ln:
+            for addr, _, why, _ in real(c, code, bad, *rest):
+                if bad != ln and (which != "left_out" or ln.startswith(f"{addr:#x}: ")):  # it asks about every call
                     changed.append((ln, bad))
                     if why is not None:
                         found.append((ln, bad))
@@ -97,8 +100,9 @@ def test_the_checker_finds_a_planted_mistake(programs, monkeypatch, planted):
             yield from ()
     monkeypatch.setattr(viewcheck, which, judge)
     for exe in programs:
-        for _ in viewcheck.check(exe, dwarf=False):
+        for _ in viewcheck.check(exe, dwarf=False, more=True):
             pass
     missed = [c for c in dict.fromkeys(changed) if c not in found]
-    # a number that reached the call in another register, or from before a jump, is one the script cannot vouch for
-    assert found and len(missed) <= (len(found) // 10 if which == "received" else 0), (len(found), missed[:5])
+    # not looked for: a number that reached the call from before a jump, a register the callee reads only after a call
+    allowed = {"received": len(found) // 10, "reads_all": len(changed), "left_out": len(changed)}.get(which, 0)
+    assert found and len(missed) <= allowed, (len(found), missed[:5])

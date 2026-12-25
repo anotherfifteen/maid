@@ -132,6 +132,58 @@ def entropy(buf: bytes) -> float:
     return max(0.0, -sum(c / n * math.log2(c / n) for c in counts if c))  # never "-0.00"
 
 
+def caught_calls(raw: bytes, start: int, size: int, bits: int) -> list[tuple[int, int]]:
+    """The code ranges whose calls have a handler that catches, from the table at raw of the function part at start. A
+    handler that only cleans up and unwinds on is left out. All of the part when the table cannot be read."""
+    p = 0
+
+    def leb(signed: bool = False) -> int:
+        nonlocal p
+        v = shift = 0
+        while True:
+            b = raw[p]
+            p += 1
+            v |= (b & 0x7F) << shift
+            shift += 7
+            if not b & 0x80 or shift > 70:
+                return v - (1 << shift) if signed and b & 0x40 else v
+
+    def field(enc: int) -> int:
+        nonlocal p
+        if enc & 0x0F in (1, 9):
+            return leb(enc & 0x0F == 9)
+        n = {0: bits // 8, 2: 2, 3: 4, 4: 8, 10: 2, 11: 4, 12: 8}[enc & 0x0F]
+        p += n
+        return int.from_bytes(raw[p - n:p], "little")
+
+    try:
+        for skip in (field, lambda _: leb()):  # where landing pads are counted from; where the types are
+            enc = raw[p]
+            p += 1
+            if enc != 0xFF:
+                skip(enc)
+        enc = raw[p]
+        p += 1
+        end = leb()
+        end += p
+        rows, out = [], []
+        while p < end:
+            rows.append((field(enc), field(enc), field(enc), leb()))
+        for lo, n, pad, action in rows:
+            p = end + action - 1
+            for _ in range(64 if pad and action else 0):  # the chain of what it catches; 0 is "clean up only"
+                kind, at = leb(True), p
+                nxt = leb(True)
+                if kind:
+                    out.append((start + lo, start + lo + n))
+                if kind or not nxt:
+                    break
+                p = at + nxt
+        return out
+    except (IndexError, KeyError):
+        return [(start, start + size)]
+
+
 class Binary:
     def __init__(self, path: str, data: bytes | None = None):
         """path: the file, or only a label when data (the bytes, already in memory) is given."""
@@ -148,6 +200,8 @@ class Binary:
         # where a Go or MSVC program keeps its .bss. (start, end); not a Section, so file scans skip it
         self.zero_fill: list[tuple[int, int]] = []
         self.symbols: dict[int, tuple[str, int]] = {}  # addr -> (name, size)
+        self.lsda: dict[int, int] = {}  # function part -> its table of exception handlers (.gcc_except_table)
+        self._caught: list[tuple[int, int]] | None = None
         self.got_names: dict[int, str] = {}  # import slot (ELF GOT / PE IAT) -> imported symbol
         self.slot_suffix = "@got"
         self.stub_suffix = "@plt"
@@ -514,6 +568,8 @@ class Binary:
                     start, size = entry.header["initial_location"], entry.header["address_range"]
                     if size and self.section_for(start) is not None:
                         self.func_ranges.setdefault(start, size)
+                        if entry.lsda_pointer:
+                            self.lsda[start] = entry.lsda_pointer
             self.func_range_source = "eh_frame"
         except Exception:  # noqa: BLE001 - unwind data is a hint; a malformed table is ignored
             self.func_ranges.clear()
@@ -880,6 +936,16 @@ class Binary:
                 break
             lo = hi
         return out
+
+    def caught(self, addr: int) -> bool:
+        """Whether an exception thrown out of the call at addr is caught in the same function (ELF, C++ and the like):
+        the code then goes on at a place no jump leads to."""
+        with self._lock:
+            if self._caught is None:
+                self._caught = sorted(r for start, at in self.lsda.items()
+                                      for r in caught_calls(self.read(at, 1 << 14), start, self.func_ranges.get(start, 0), self.bitness))
+        k = bisect.bisect_right(self._caught, (addr, 1 << 64)) - 1
+        return k >= 0 and self._caught[k][0] <= addr < self._caught[k][1]
 
     def landings(self) -> frozenset[int]:
         """Every address a direct jump or a recovered jump table goes to (computed once). Straight-line

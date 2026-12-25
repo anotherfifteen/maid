@@ -42,6 +42,20 @@ NI long calc(unsigned op, long a) {
     }
 }
 
+/* the table starts at case 3 */
+NI long route(long a, long b) {
+    switch (a) {
+    case 3: return 11;
+    case 4: return b * 22;
+    case 5: return b + 33;
+    case 6: return 44;
+    case 7: return b ^ 55;
+    case 8: return 66;
+    case 9: return b - 77;
+    }
+    return b;
+}
+
 typedef int (*fn)(int, int, int);
 NI static int plus(int a, int b, int c) { return a + b * c; }
 NI static int minus(int a, int b, int c) { return a - b * c; }
@@ -52,6 +66,6 @@ int main(int c, char **v) {
     struct s s = {0};
     s.c[2] = 1;
     printf("%d %d %d %d\n", far_branch(c, 2), scan("42"), scan_if(0, "77"), read_setting(0));
-    printf("%ld %d %ld\n", clear(&s, 9), use_out() + late(c), calc(c, 3) + pick(10, 20, 30, c));
+    printf("%ld %d %ld\n", clear(&s, 9), use_out() + late(c), calc(c, 3) + route(c + 2, 3) + pick(10, 20, 30, c));
     return 0;
 }

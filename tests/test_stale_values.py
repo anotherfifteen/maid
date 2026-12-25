@@ -10,9 +10,9 @@ import pytest
 from asmcode import Asm, linked
 from conftest import CC, HERE
 
-from maid import argregs, morefacts, values
+from maid import argregs, glosses, morefacts, values
 from maid import symex as sx
-from maid.binary import Binary
+from maid.binary import Binary, caught_calls
 from maid.claimcheck import Checker
 from maid.db import connect
 from maid.evidence import EvidenceStore
@@ -43,6 +43,52 @@ def test_what_a_callee_may_have_stored_is_not_the_old_value(built):
     b, syms = built
     for name, old in (("scan", "0"), ("use_out", "9"), ("clear", "rsi0")):
         assert old not in (returned(b, syms[name]) or []), name
+
+
+@pytest.mark.parametrize("opt", ["-O0", "-O1", "-O2"])
+def test_a_local_whose_address_was_given_away_is_not_what_was_stored(opt, tmp_path):
+    if shutil.which(CC) is None:
+        pytest.skip(f"{CC} not available")
+    exe = str(tmp_path / "given")
+    subprocess.run([CC, opt, "-w", "-o", exe, os.path.join(HERE, "fixtures", "given.c")], check=True)
+    b = Binary(exe)
+    syms = {v[0]: a for a, v in b.symbols.items()}
+    # what each would return if nothing but its own stores counted; it returns something else
+    for name, old in (("two", "3"), ("lower", "0x78 = 120"), ("around", "7"), ("other_name", "4"), ("wide", "0x3f = 63"), ("why", "0"), ("nested", "1")):
+        ways = returned(b, syms[name]) or []
+        assert not {old, old.split(" = ")[0]} & set(ways), (name, ways)
+    assert len(returned(b, syms["found"])) == 2  # 'a' where strchr found nothing, else what is there by then
+    assert returned(b, syms["minus_one"]) == ["-1"]  # `or eax, -1` at some levels
+
+
+@pytest.mark.parametrize("cxx", ["g++", "clang++"])
+def test_a_caught_exception_is_a_way_on(cxx, tmp_path):
+    if shutil.which(cxx) is None:
+        pytest.skip(f"{cxx} not available")
+    exe = str(tmp_path / "caught")
+    if subprocess.run([cxx, "-O2", "-o", exe, os.path.join(HERE, "fixtures", "caught.cpp")], capture_output=True).returncode:
+        pytest.skip(f"{cxx} has no C++ library")
+    b = Binary(exe)
+    syms = {v[0]: a for a, v in b.symbols.items()}
+    catches = {n for n in ("answer", "swallow", "after", "cleans", "always") for f in [function_starting(b, syms[n])]
+               if any(b.caught(i.addr) for i in b.decode(f.lo, f.hi) if i.flow == "call")}
+    assert catches == {"answer", "swallow"}
+    # swallow ends in a handler, where no jump leads: held not to return, it cut the way with 3 out of `after`
+    never = morefacts.no_return(b)
+    assert syms["always"] in never and syms["swallow"] not in never
+    assert set(returned(b, syms["after"])) == {"3", "4"} and returned(b, syms["cleans"]) == ["6"]
+    assert returned(b, syms["answer"]) is None  # 1, or what the handler gives
+    f = function_starting(b, syms["answer"])
+    said = Checker(b).check({"claim": f"sub_{f.lo:x} always returns 1."}, {"id": 1, "kind": "func", "lo": f.lo, "hi": f.hi, "payload": {}})
+    assert said.result != "proved"
+
+
+def test_exception_tables_that_cannot_be_read():
+    # no landing-pad base, no types; calls at 0x10 (action 1, a handler), 0x20 (action 0, only a cleanup), 0x30 (no pad)
+    table = bytes([0xFF, 0x00, 0x20, 0x01, 12, 0x10, 5, 0x40, 1, 0x20, 5, 0x50, 0, 0x30, 5, 0, 0, 1, 0]) + bytes(8)
+    assert caught_calls(table, 0x1000, 0x100, 64) == [(0x1010, 0x1015)]
+    for bad in (b"", table[:3], table[:9], b"\xff\xff\x01\xff\xff\xff\xff\xff", bytes([0xFF, 0xFF, 0x77]) + table[3:]):
+        assert caught_calls(bad, 0x1000, 0x100, 64) == [(0x1000, 0x1100)], bad  # any call may be caught
 
 
 def test_what_was_read_after_a_change_is_shown_as_the_place_it_came_from(built):
@@ -79,6 +125,8 @@ def test_a_claim_about_what_the_code_does_not_settle_is_not_refuted(built):
     assert verdict("read_setting", "returns 9 if rdi is 1.") == "proved"  # this path does settle it
     assert verdict("read_setting", "returns 9 if rdi is zero.") == "refuted"
     assert verdict("late", "returns 0 if edi is over 1000.") == "refuted"  # 1 then, whatever the other path reads
+    # a switch from case 3: each case was tied to the number three lower, which its own range check rules out
+    assert verdict("route", "returns 44 if rdi is 6.") == "proved" and verdict("route", "returns 44 if rdi is 3.") == "refuted"
 
 
 def _ends(text):
@@ -121,6 +169,25 @@ def test_jumps_a_compiler_does_not_write(tmp_path):
         assert argregs.taken(b, at[name]) in (None, ALL) and argregs.exact(b, at[name]) is None, name
     assert argregs.exact(b, at["kept"]) == {0}
     assert 3 in argregs.taken(b, at["twice"])
+
+
+def test_a_call_that_drops_its_return_address_is_a_jump(tmp_path):
+    """gcc's and clang's retpoline: `call 2f; 1: pause; lfence; jmp 1b; 2: mov [rsp], rax; ret` goes to rax."""
+    thunk = "call 2f; 1: pause; lfence; jmp 1b; 2: mov [rsp], rax; ret"
+    b, at = linked(str(tmp_path), {
+        "start": "call by; call uses; hlt",
+        "by": "mov rax, rdi; mov rdi, rsi; mov rsi, rdx; jmp thunk",
+        "uses": "push rbx; mov rax, rdi; call thunk; add rax, 1; pop rbx; ret",
+        "thunk": thunk})
+    assert not morefacts.no_return(b) & {at["by"], at["uses"], at["thunk"]}
+    assert returned(b, at["uses"]) not in (None, [])
+    assert argregs.exact(b, at["by"]) is None and (argregs.taken(b, at["by"]) or ALL) == ALL
+
+
+def test_a_system_call_takes_its_fourth_argument_in_r10():
+    c = Asm("mov ecx, 5; mov edx, 3; mov edi, 1; syscall; ret")
+    k = next(k for k, i in enumerate(c.insns) if i.mnemonic == "syscall")
+    assert glosses.call_args(c, c.insns, k, argregs.at_call(c, c.insns[k])) == "{args: 1st edi = 1, 3rd edx = 3}"
 
 
 def test_a_call_through_a_table_of_functions_may_read_every_register(built):

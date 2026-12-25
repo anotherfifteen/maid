@@ -44,6 +44,7 @@ _WRITES = {ix.OpAccess.WRITE, ix.OpAccess.READ_WRITE}
 _ANY_WRITE = _WRITES | {ix.OpAccess.COND_WRITE, ix.OpAccess.READ_COND_WRITE}
 _INFO = ix.InstructionInfoFactory()
 _KERNEL = {"syscall", "sysenter", "int"}  # reads the registers the system call number asks for
+KERNEL_ARGS = frozenset({0, 1, 2, 4, 5})  # of `syscall`, which writes rcx: the fourth argument goes in r10
 OPENS = {"open": 1, "open64": 1, "openat": 2, "openat64": 2}  # position of the flags: a mode follows if they create a file
 MAX_BYTES = 0x4000  # of one function: a longer one is not followed
 MAX_FUNCS = 20_000  # functions solved for one question
@@ -115,6 +116,8 @@ def at_call(b, ins) -> frozenset[int] | None:
     many as an import's signature has. None when that is not known, and every register set then counts."""
     if b.bitness != 64 or b.reloc_in(ins):  # in an object file the target is filled in by the linker
         return None
+    if ins.mnemonic == "syscall":
+        return KERNEL_ARGS
     name = _import(b, ins)
     if name is not None:
         n = _arity(name)
@@ -188,7 +191,6 @@ def _effect(b, ins, regs: tuple) -> tuple[_Step, int]:
     if _sets(d):
         reads = 0
     if ins.mnemonic in _KERNEL:
-        # the fourth argument of a system call goes in r10: syscall itself writes rcx
         rcx = 1 << regs.index(_R.RCX) if ins.mnemonic == "syscall" else 0
         return _Step([whole, part, whole], [every & ~rcx, 0, 0]), part
     # `sete dl` leaves the rest of rdx the caller's, so it ends the register's life for one answer only: what is

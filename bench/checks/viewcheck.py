@@ -10,11 +10,14 @@ against iced-x86's operand, flag and register data, sharing no code with what wr
 - a branch condition is evaluated on pairs of numbers beside the flags the compare would set and what the jump does
   with them, so a swapped operand, a wrong direction or a constant off by one is found; what it names must still
   hold at the jump, or the line must say as of when it does; the jump must go where the line says;
-- an argument note must say what the last instruction to write that register put there, and the same about when;
+- an argument note must say what the last instruction to write that register put there, and the same about when; it
+  must have every register set just above the call that the function called reads before writing it;
 - a return line must name every way out of the function through a jump to another one, call `ret@` only what is a
   call or such a jump, and list the constant that a return is seen to load. Whether a value computed in more steps
   is right is not checked here but by tests/test_symex_diff.py, which runs the code on another emulator;
-- a call line's constant must be the one the code before the call loads.
+- a call line's constant must be the one the code before the call loads;
+- with --more, a function said never to return must have no way through it that does, and one that "reads only"
+  some registers must not be seen to read another.
 
 A path that the code itself rules out (`test eax, eax` and then `jb`) counts as a way out here, so a true line can
 be called wrong; no compiler's output did that in the runs so far.
@@ -93,6 +96,7 @@ class Code:
         self.b = b
         self.seen: dict[int, tuple] = {}
         self.back: dict[int, bool] = {}  # function -> whether it may return
+        self.reads: dict[int, set[int]] = {}  # function -> the argument registers it is seen to read (_reads)
         jumps = {i.target for part in b.sweep().values() for i in part if i.flow in ("jump", "cjump")}
         self.lands = jumps | {t for d in b.jump_table_details().values() for t in d.targets}
 
@@ -369,6 +373,7 @@ def _slot(c: Code, ins) -> str:
 
 # ------------------------------------------------------------------ argument notes on call lines
 CALL = re.compile(r"^(0x[0-9a-f]+): .*\{args: (.*)\}")
+NEAR = 12  # a note looks this many instructions back
 ARG = re.compile(r"^(1st|2nd|3rd|4th|5th|6th) (\w+) (?:computed at (0x[0-9a-f]+)|= (.*?)(?: as it was at (0x[0-9a-f]+))?)$")
 
 
@@ -474,6 +479,12 @@ def _source(said: str, d) -> str | None:
 
 
 # ------------------------------------------------------------------ what a function returns, what a call receives
+def _takes_return(c: Code, t: int) -> bool:
+    """The code at t starts by overwriting or dropping its own return address."""
+    first = next(iter(c.b.decode(t, t + 15)), None)
+    return first is not None and re.match(r"mov (?:qword ptr )?\[rsp\], |pop |add rsp, |lea rsp, ", first.text) is not None
+
+
 class Ways:
     """Where a function's paths lead, wherever its code lies: the jumps to another function (out) or to nobody
     knows where (open), the returns (rets), and what runs right before each instruction (before)."""
@@ -509,6 +520,9 @@ class Ways:
                 # the compiler's own (de)register_tm_clones compares an address with itself, so never gets to its jump
                 if not table and not any("_ITM_" in _slot(c, i) for i in c.b.decode(a - 12, a)):
                     self.open.add(a)
+            elif ins.flow == "call" and t is not None and _takes_return(c, t):
+                self.open.add(a)  # a retpoline: it goes on to where a register says
+                on = []
             elif ins.flow in ("call", "icall") and (ins.end == hi or ins.end in starts or not self._back(c, ins, t, starts)):
                 on = []
             for x in on:
@@ -695,7 +709,76 @@ def extra(c: Code, insns: list, text: str, params: dict[int, int], form) -> list
     return out
 
 
+NEVER_NOTE = re.compile(r"^(0x[0-9a-f]+): .*\{never returns")
+
+
+def never(c: Code, insns: list, text: str, starts: set[int]):
+    """Each "never returns" note on a call of a function here: no way through it may lead to a return."""
+    at = {i.addr: i for i in insns}
+    for m in filter(None, map(NEVER_NOTE.match, text.splitlines())):
+        t = at[int(m[1], 16)].target
+        if t is None or t not in starts or t in c.b.plt_names():
+            continue
+        hi = min((x for x in starts if x > t), default=t + LONG)
+        ways = Ways(c, t, hi, starts)
+        why = "a path in it returns, or goes on elsewhere" if ways.rets or ways.out or ways.open else None
+        if why is None and t in c.b.lsda and any(i.flow == "ret" for i in c.b.decode(t, hi)):
+            why = "it has an exception handler, and a return that no other way leads to"
+        yield int(m[1], 16), m[0], why, "stated"
+
+
+def _reads(c: Code, t: int) -> set[int]:
+    """The argument registers that some path from t reads before writing them, up to its first call. A push only keeps
+    the value, and `sbb edx, edx` gives the same whatever edx held."""
+    if t in c.reads:
+        return c.reads[t]
+    got, seen, work = set(), set(), [(t, frozenset(getattr(ix.Register, r) for r in SYSV))]
+    while work and len(seen) < 5000:
+        a, whole = work.pop()
+        if (a, whole) in seen or not whole:
+            continue
+        seen.add((a, whole))
+        ins = next(iter(c.b.decode(a, a + 15)), None)
+        if ins is None or ins.flow not in ("other", "jump", "cjump") or c.b.reloc_in(ins):
+            continue
+        d, wrote, _ = c.of(ins)
+        same = d.op_count == 2 and d.op1_kind == KIND.REGISTER and d.op0_kind == KIND.REGISTER and d.op0_register == d.op1_register
+        if d.mnemonic not in (MN.PUSH, MN.NOP) and not (d.mnemonic == MN.SBB and same):
+            got |= {full(u.register) for u in INFO.info(d).used_registers() if u.access not in (ACC.WRITE, ACC.COND_WRITE)} & whole
+        whole -= set(wrote)
+        work += [(n, whole) for n in ((ins.target,) if ins.flow == "jump" else (ins.end, ins.target) if ins.flow == "cjump"
+                                      else (ins.end,)) if n is not None]
+    c.reads[t] = got
+    return got
+
+
+def left_out(c: Code, insns: list, text: str, starts: set[int]):
+    """Each argument register that the function called is seen to read and the lines just above the call set: the
+    call's note must have it."""
+    order = [getattr(ix.Register, r) for r in (WIN if c.b.format in ("PE32+", "COFF") else SYSV)]
+    said = {int(m[1], 16): {p.split(" ", 1)[0] for p in m[2].split(", ")} for m in map(CALL.match, text.splitlines()) if m}
+    for k, ins in enumerate(insns):
+        if ins.flow != "call" or ins.target not in starts or ins.target in c.b.plt_names() or c.b.reloc_in(ins):
+            continue
+        for n, reg in enumerate(order):
+            if reg not in _reads(c, ins.target):
+                continue
+            j, _ = writer(c, insns, k, reg)
+            if j is not None and k - j <= NEAR:
+                yield ins.addr, f"{ORD[n]} set by `{insns[j].text}`", None if ORD[n] in said.get(ins.addr, ()) else \
+                    "the note leaves it out, and the function called reads it", "stated"
+
+
 READS = re.compile(r"^(0x[0-9a-f]+): .*\{reads only ([a-z0-9, ]+)\}")
+
+
+def reads_all(c: Code, insns: list, text: str):
+    """Each "reads only" note: it must name every register the function is seen to read."""
+    at = {i.addr: i for i in insns}
+    for m in filter(None, map(READS.match, text.splitlines())):
+        left = _reads(c, at[int(m[1], 16)].target) - {REGS[r] for r in m[2].split(", ")}
+        yield int(m[1], 16), m[2], "the function called also reads " + ", ".join(
+            r.lower() for r in SYSV if getattr(ix.Register, r) in left) if left else None, "stated"
 
 
 def reads_only(insns: list, text: str, params: dict[int, int]) -> list:
@@ -735,7 +818,10 @@ def check(path: str, dwarf: bool = True, more: bool = False):
         if b.bitness == 64:
             rows += [("argument note", r) for r in arguments(c, insns, dis)]
             rows += [("argument note, extra", r) for r in extra(c, insns, dis, params, CALL)]
+            rows += [("argument set and read", r) for r in left_out(c, insns, dis, starts)]
             rows += [("reads only, extra", r) for r in reads_only(insns, dis, params)]
+            rows += [("reads only", r) for r in reads_all(c, insns, dis)]
+            rows += [("never returns", r) for r in never(c, insns, dis, starts)]
             vid = tools.values_view(f.lo)
             if vid is not None:
                 val = store.get(vid)["text"]

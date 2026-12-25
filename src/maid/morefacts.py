@@ -291,6 +291,17 @@ def _exits(name: str | None) -> bool:
     return bool(n) and n.lstrip("_") in _ending()
 
 
+def drops_return(b, target: int) -> bool:
+    """The code called starts by taking or overwriting its own return address (a retpoline: `mov [rsp], rax; ret`), so
+    where it goes on is not known and what follows the call says nothing."""
+    d = b.machine(target)
+    if d is None or not d.op_count:
+        return False
+    if d.op0_kind == ix.OpKind.MEMORY:
+        return d.mnemonic == ix.Mnemonic.MOV and d.memory_base == ix.Register.RSP and not d.memory_index and not d.memory_displacement
+    return d.mnemonic == ix.Mnemonic.POP or d.op0_register == ix.Register.RSP and d.mnemonic in (ix.Mnemonic.ADD, ix.Mnemonic.LEA)
+
+
 def _returns(b, p: Program, f, name) -> bool:
     """True when some path from f's entry may come back to the caller. Anything this scan cannot follow
     (an indirect jump, a jump out of the function, running off its end) counts as returning."""
@@ -306,9 +317,13 @@ def _returns(b, p: Program, f, name) -> bool:
         ins = code.get(a)
         if ins is None or ins.flow in ("ret", "ijump", "invalid") or len(seen) > MAX_STEPS:
             return True
+        if ins.flow in ("call", "icall") and b.caught(a):
+            return True  # by way of a handler: `try { fail(); } catch (...) { }`
         if ins.flow == "call":
             if ins.target is not None and (ins.target in p.noreturn or _exits(name(ins.target))):
                 continue
+            if ins.target is not None and drops_return(b, ins.target):
+                return True
         elif ins.flow == "icall":  # through an import's own slot: to follow a register to one costs too much here
             from . import callees
             c = callees.slot(b, ins)

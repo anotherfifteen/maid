@@ -112,6 +112,9 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   disassembly and in `values.view`, for every run. `--facts more` states the registers themselves, no longer a count.
 - The symbolic executor kept what a local variable held across a call that was given its address (`sscanf(s, "%d", &x)`), so
   the return line gave the old value and a true claim about the new one was refuted.
+- A C++ function that ends in a catch block was held never to return, and what followed a call of it was left out of its
+  caller's return line. The handlers in an ELF file's exception tables are now read.
+- The symbolic executor tied the cases of a switch to the wrong numbers when the first case is not 0 and the index is 64 bits wide.
 - The symbolic executor kept the old contents of a buffer after `rep stos` or `rep movs` filled it, and the old value of
   registers such an instruction or a one-operand `mul` changes.
 - A run could end as "stalled" (exit code 1) with every function done. The coverage figures were read in
