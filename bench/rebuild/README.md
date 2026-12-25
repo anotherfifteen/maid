@@ -58,6 +58,10 @@ them is refused). `rebuild.py build` clones each at its commit into `build/src/`
 gcc or g++ directly: none of the projects' own build scripts runs. cmark needs two generated
 headers; `real/cmark/` holds small hand-written ones. The sources are not committed here.
 
+**`xxhsum` is partly spent (2026-12-25).** An outside review tuned the option and loop lines of the computed description
+(`outside.py`, `contracts.py`) on it, and maid took that over. Those lines are tuned on for this program, not held out.
+Report every result on the real tools twice, with and without `xxhsum`. It stays fenced off from training.
+
 Real tools have no hand-written key. Coverage counts every own function of the `.full` build
 (start-up code, the C++ standard library's instantiations and language runtimes left out), and the
 blind facet sheet samples 25 functions per tool with four generic facets: what it takes, what it

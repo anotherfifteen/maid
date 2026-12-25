@@ -22,7 +22,11 @@ not shown.
 **Second.** `explained` minus `computed`, the same way. No bar: the truth test (bench/explain/PLAN.md) decides whether explanations become
 the default; this says whether they help.
 
-**Also reported.** The five real tools apart (cmark, xxhsum, jo, astyle, xq), per program, rewrites that did not compile, cost.
+**Also reported.** The five real tools apart (cmark, xxhsum, jo, astyle, xq), with and without xxhsum, per program, rewrites that did not compile, cost.
+
+**Added 2026-12-25, before any run: xxhsum apart.** The option and loop lines of the computed description were later tuned on xxhsum. The commits these
+jobs are pinned to (0dc9e47 and 9da8657) are older than that, so their xxhsum is still unseen; in a round on a later commit it is not. To compare
+rounds, the real tools are given with and without it in both. The primary score does not use it.
 
 **Changed 2026-12-25, before any run: `whole` takes the place of `v3/report`.** Job v3 shortened a report to 26,000 characters and took the
 summary as one line, so a summary over 2,580 characters was left out whole. That was mended later, and `computed` would have been shown its summary where

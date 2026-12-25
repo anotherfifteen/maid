@@ -211,6 +211,7 @@ class Binary:
         # section symbols included: how an object file reaches its own strings and static functions
         self.reloc_ptrs: dict[int, tuple[int, bool]] = {}
         self.fat_slice: tuple[int, int] | None = None
+        self.program = False  # a program, known not to be a library others load: only it calls what it exports
         self.image_base: int | None = None  # where other tools put RVA 0 (ELF lowest PT_LOAD, PE ImageBase)
         self.imports: set[str] = set()
         self.import_dlls: dict[str, str] = {}  # import -> the DLL it comes from (PE)
@@ -368,6 +369,7 @@ class Binary:
             raise UnsupportedBinary(f"too many symbols ({nsyms}; maid reads at most {MAX_SYMBOLS})")
         loads = [seg["p_vaddr"] for seg in elf.iter_segments() if seg["p_type"] == "PT_LOAD"]
         self.image_base = min(loads) & ~0xFFF if loads and not relocatable else None
+        self.program = self.file_type == "ET_EXEC" or self.file_type == "ET_DYN" and self._is_pie(elf)
         # Object files put every section at address 0; lay them out like a linker would so
         # addresses are unique. base[i] is section i's address.
         base: dict[int, int] = {}
@@ -604,6 +606,7 @@ class Binary:
             raise UnsupportedBinary(f"PE machine {machine:#x} not supported (maid targets x86 and x86-64)")
         self.format = "PE32+" if pe.OPTIONAL_HEADER.Magic == 0x20B else "PE32"
         self.file_type = "DLL" if pe.FILE_HEADER.Characteristics & 0x2000 else "EXE"
+        self.program = self.file_type == "EXE"
         self.slot_suffix = "@iat"
         self.stub_suffix = "@stub"  # import thunks: jmp [__imp_name]
         base = pe.OPTIONAL_HEADER.ImageBase
@@ -865,6 +868,17 @@ class Binary:
                     out.append(s.addr + at)
                 at = buf.find(needle, at + 1)
         return sorted(set(out))[:limit]
+
+    @staticmethod
+    def _is_pie(elf) -> bool:
+        """Did the linker mark it as a program that can be loaded anywhere (DF_1_PIE)? The file type is a library's."""
+        from elftools.elf.dynamic import DynamicSegment
+
+        try:
+            return any(t.entry.d_tag == "DT_FLAGS_1" and t.entry.d_val & 0x08000000
+                       for seg in elf.iter_segments() if isinstance(seg, DynamicSegment) for t in seg.iter_tags())
+        except Exception:  # noqa: BLE001 - a damaged dynamic table: not known
+            return False
 
     def pointed_at(self) -> set[int]:
         """Every address pointer_slots() would find a slot for: one pass over the data, for asking about many."""

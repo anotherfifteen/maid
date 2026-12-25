@@ -754,7 +754,9 @@ resampled). The scores are in [paper/data/rebuild/](paper/data/rebuild/), as `re
   evidence against the lists. `job-rebuild-v4-sonnet.sh` therefore compares the computed description with the reports of 21 December as they should have
   been shown (`whole` in PLAN-v4.md), not with the 19%.
 - The five real tools are left out: they are too long for one answer, and in both rounds a report did about as well as the name alone
-  (15% and 16%; 18 to 24% and 20%).
+  (15% and 16%; 18 to 24% and 20%). Without xxhsum, which holds most of the matches: 4% and 8%; 9 to 15% and 12%.
+- **xxhsum is no longer unseen.** On 25 December, after these rounds, the option and loop lines of the computed description were tuned on it.
+  For any later version those lines are tuned on, not held out, and results on the real tools are given with and without it.
 - **Not measured:** reports with the computed description of 25 December (`maid spec`; x86-64, not Go). `bench/rebuild/jobs/PLAN-v4.md` has the
   arms and the pass bar. An outside review had another model rebuild the eight C programs once from that description
   and, for five of them, the list of strings: 311 of 320. Scored again here on fresh builds the eight rewrites get the same 311, and `maid spec` at `b056276` writes the same eight
@@ -1382,6 +1384,59 @@ gcc 13 and clang 18; 69.8% of the effects told there). So expect about none, not
 12,000 the true rate is most likely below 1 in 4,000 such programs. These programs are small, read their options through getopt, get one option at a time and
 print short texts; a real tool can still do something they do not. A line may leave a condition out
 (the report says "there may be others"), and that is counted apart: 4 of the 8,000 and 1 of the 3,000.
+
+### Every line against an emulator, and what a loop leaves (2026-12-25)
+
+An outside review (round 4) brought `bench/emucheck.py`. It runs each function in Unicorn on made-up arguments and memory, answers each call with
+a made-up result, and holds every line it reaches against what happened: results, also those a loop made, written addresses and values, call
+arguments, conditions, option lines and what each named value is. Results are compared over their whole width, all eight bytes of a pointer.
+`runcheck.py` does this with maid's own interpreter and gives up on most results of
+loops. `tests/test_emucheck.py` runs it on 21 small programs at -O1, -O2 and -Os with gcc and clang, and then puts nine known mistakes back, one
+at a time: each makes it fail.
+
+| emulator check, gcc and clang at -O1, -O2 and -Os | functions run | results decided | wrong lines |
+|---|---|---|---|
+| main before this change (9da8657), 90 builds of the 15 tools | 4,782 | 25,010 | 0 |
+| after, the same 90 builds | 4,782 | 25,011 | 0 |
+| after, 45 builds of ten tools the review tuned on | 2,461 | 10,979 | 0 |
+| after, 72 held-out builds | 983 | 8,984 | 0 |
+| after, 8 builds of xxhsum (tuned on) | 890 | 2,877 | 0 |
+
+Nine lines were first called wrong, on main and in drafts of this change, where the check itself was: it took what `free()` leaves in a register
+for a result, and a test that two branches make for one. Six mistakes on main were real. None showed on the 90 builds; small test programs found them, the fifth only with gcc 15:
+
+- a function that writes one byte below the address it is given (`p[-1] = 0`) was said to write into its own frame;
+- "exit status 0" was listed for `exit(sum)` where the sum began as 0 and every time round the loop adds to it;
+- where another function put a new text into a pointer that had held a word of the command line, its letters were listed as options;
+- code after `error(1, ...)`, which ends the program, was read as if it ran after the message;
+- a local whose address was stored straight from the stack pointer (gcc 15 -Os) was taken to be unchanged by the function that got it;
+- a function without a result "returned 0" when its caller next ran `sbb eax, eax`, which does not read what eax held.
+
+A draft of the new wording was wrong too: "the first for which A and B" left out a third condition in three builds of pmccabe. The check found it.
+
+A result that a loop made now says what it is, where the code proves it: a count, a sum, or the first value that passes a test. More values have
+words at all. Lines with "a value this view cannot put in words", main and now, two builds of each tool (gcc -O2, clang -O1) and the benchmark's own builds of the real tools:
+
+| | lines | before | after |
+|---|---|---|---|
+| 15 tools maid was developed on, 30 builds | 44,648 | 538 | 230 |
+| the benchmark's five real tools | 41,890 | 587 | 339 |
+| the same without xxhsum | 39,502 | 538 | 299 |
+
+**Options.** The eleven tools the review counted on (tree unifdef ncompress symlinks entr figlet jhead, the ls, sort and base64 of Ubuntu 24.04, xxhsum) and
+the five real tools, by `optioncheck.py`:
+
+| | options in the texts | listed: before | after | explained: before | after |
+|---|---|---|---|---|---|
+| eleven tools of the review | 304 | 284 | 301 | 247 | 284 |
+| the same without xxhsum | 283 | 275 | 280 | 238 | 265 |
+| the benchmark's five real tools | 136 | 34 | 48 | 25 | 35 |
+| the same without xxhsum | 115 | 25 | 27 | 16 | 16 |
+
+**Read the last row.** On four tools that nobody tuned on, this round explained no more options than the one before. All of the gain on the real
+tools is xxhsum. 88 of the 115 are astyle's, which reads its options in a style of its own (C++); not one is listed. The other three tools: 16 of 27. The eleven
+tools are development tools for option lines from here on. The description now ends its options with those the program's help
+names and no line explains, so a reader sees the gap.
 
 ## The target (set 2026-12-24): nine in ten claims true on tools maid has never seen
 

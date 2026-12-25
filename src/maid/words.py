@@ -19,7 +19,7 @@ import re
 from . import libsigs
 from . import symex as sx
 from .binary import escape
-from .dataflow import In, Site, Ways, lowest, reduce, simplest, spread, stack_base
+from .dataflow import In, Site, Ways, _bare, lowest, reduce, simplest, spread, stack_base
 from .inventory import function_starting
 from .symex import S, X
 
@@ -103,6 +103,7 @@ class Words:
         self.regs = {r + "0": f"arg{k + 1}" for k, r in enumerate(p.regs)}
         self.meets: dict[int, str] = {}  # number in a mark -> the meeting's name
         self._num: dict[str, int] = {}
+        self._defining = False  # while a named value's own line is written
         self.names: dict[tuple[str, int], str] = {}  # (kind, number in a mark) -> r1, v1, ...
         self.named_calls: dict[int, str] = {}  # call site -> its result's name
         self._busy: set[int] = set()
@@ -172,7 +173,7 @@ class Words:
 
     # ------------------------------------------------ values
     def val(self, x: X, char: bool = False) -> str | None:
-        key = (x, char)
+        key = (x, char, self._defining)  # more values may be named in a definition: what had no words may have some there
         if key not in self.memo:
             self.memo[key] = None  # a value made of itself has no words
             t = self._val(x, char)
@@ -525,7 +526,9 @@ class Words:
         ts = {None} if any(k in self.flow.meet for _, y in rows for k in y.syms()) else {self.val(y) for _, y in rows}
         if len(ts) == 1 and None not in ts:  # one variable, read on each way
             return ts.pop()
-        if len(self._num) >= MAX_VARS and n not in self._num or self._hollow(n):
+        # a value that says what a named one is gets a name too, past the number that lines may name by themselves:
+        # "v7 is 0, then each time round a value this view cannot put in words" says nothing of the loop
+        if len(self._num) >= (2 if self._defining else 1) * MAX_VARS and n not in self._num or self._hollow(n):
             return None
         return self._mark("v", n)
 
@@ -868,6 +871,31 @@ class Words:
                     return z
         return y
 
+    def pinned(self, y: X, conds: list[tuple[object, int]]) -> X | None:
+        """y, with what a loop carried written as what an equality passed on the way out says it is:
+        after if (v + 4 == arg1 + arg2*4), v + 4 is arg1 + arg2*4. Only by what the loop cannot have changed."""
+        def carried(x: X) -> bool:
+            return any(n in self.flow.meet and int(n.rsplit("~", 1)[1], 16) in self.x.body.loop for n in x.syms())
+
+        if not carried(y):
+            return None
+        for c, _ in conds:
+            if not isinstance(c, X) or c.op != "eq":
+                continue
+            d = c.a[0]
+            k, terms = sx._lin_parts(d)
+            for t, n in terms.items():
+                if n not in (1, sx.mask(d.w)) or not carried(t):
+                    continue
+                rest = sx._mk_lin(k, {u: m for u, m in terms.items() if u is not t}, d.w)  # n*t + rest == 0
+                e = sx.neg(rest) if n == 1 else rest
+                if not all(q.endswith("0") and q[:-1] in sx.GPR64 for q in e.syms()):
+                    continue
+                z = sx.subst(y, {t: e})
+                if z is not y and not carried(z):
+                    return z
+        return None
+
     def _implied(self, c, at: int, pins: list[tuple[X, list[int], int]]) -> bool:
         """Does another condition, that a value equals something, already say this one?"""
         if isinstance(c, X):
@@ -923,9 +951,15 @@ class Words:
             if self._gone(y):
                 continue
             y = lowest(y, self.bits(name, y.w))
+            if self._gone(_bare(y)[0]):
+                continue  # the low part of what a library call left there: as little read as the whole
             if p in self.x.body.blocks and self.x.body.blocks[p].insns:
                 y = self.then(y, p, self.x.body.blocks[p].insns[-1].end)
-            s = self.val(y)
+            self._defining = True
+            try:
+                s = self.val(y)
+            finally:
+                self._defining = False
             if s is None:
                 sb = stack_base(y)
                 s = f"&local_{-sb[1]:x}" if sb is not None and sb[2] and sb[1] < 0 else None
@@ -936,8 +970,8 @@ class Words:
         me = self._mark("v", name)
         first = list(dict.fromkeys(s for s in first if s != me))
         later = list(dict.fromkeys(s for s in later if s != me and s not in first))
-        if len(first) + len(later) > 6:
-            return None
+        if len(first) + len(later) > 6 and sum(map(len, first + later)) > 660:
+            return None  # more than the room six long ones may take: every way is listed, or none
         out = " or ".join(first)
         if later:
             out += (", then each time round " if out else "each time round ") + " or ".join(later)

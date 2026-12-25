@@ -2290,3 +2290,21 @@ trust a claim, but a reader met facts and guesses in one list, in the order the 
 - **Picked claims** (`--claims picked`) are written by code from a computed fact, so they are facts here.
 - A claim the judge doubts now also gets its evidence files written. Before, a citation only such a claim used
   linked to a file that was not there.
+
+## Computed lines are checked in an emulator, and xxhsum is given up as unseen (2026-12-25)
+
+An outside review's fourth round brought an emulator check, a wording for what loops leave and more option parsing. maid took over what held up.
+
+- **Unicorn in the tests, not in maid.** `bench/emucheck.py` runs a function in Unicorn, which is C code. It needs the `unicorn` extra and runs only in
+  tests and benches, on programs built from this repository or by a developer. The check is worth it because `runcheck.py` uses maid's own
+  interpreter: a mistake that both share would never show.
+- **The value first, the words after.** The review put the words in the place of the value ("the number of times round the loop"). maid keeps
+  the exact value and adds the words in brackets, so a reader can check one against the other.
+- **"The first for which" needs every condition.** It is said only when one way leads from the loop's start to where it is left, every test on it from which the loop
+  can go round again is named, and the last one leaves the loop.
+- **A pointer another function gets is followed only as far as that function's code allows.** The review took a letter as an option letter when one of its
+  sources was a word of the command line and the others were not known. maid asks what each function that gets the pointer's address writes there: the pointer
+  moved on is the same word, anything else is not.
+- **xxhsum stays in the benchmark, marked.** It is one of the five real tools, and the review tuned on it. Taking it out would break the comparison with
+  earlier rounds, and keeping it unmarked would pass tuning off as progress: on 25 December all of the gain in option lines on the five tools was xxhsum's.
+  So results on the real tools are given with and without it.
