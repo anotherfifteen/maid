@@ -16,11 +16,11 @@ GPT = {"model": "gpt-6.2-astra", "max_output_tokens": 100, "input": MSG, "store"
 LOCAL = {"model": "q", "messages": MSG}
 
 
-def _ask(kind, body, path=None, method="POST", models=None, paths=None):
+def _ask(kind, body, path=None, method="POST", models=None, paths=None, plan=False):
     path = path or {"local": "/v1/chat/completions", "anthropic": "/v1/messages", "openai": "/v1/responses"}[kind]
     models = models or {"local": None, "anthropic": {"claude-opus-5-5"}, "openai": {"gpt-6.2-astra"}}[kind]
     raw = body if isinstance(body, bytes) or body is None else json.dumps(body).encode()
-    return Policy(kind, paths, models).check(method, path, raw)
+    return Policy(kind, paths, models, plan).check(method, path, raw)
 
 
 def test_the_requests_maid_makes_pass():
@@ -37,7 +37,9 @@ def test_the_requests_maid_makes_pass():
     assert _ask("openai", {**GPT, "instructions": "i", "reasoning": {"effort": "low"},
                            "text": {"format": {"type": "json_schema", "name": "step", "strict": True, "schema": schema}}})
     plan = {k: v for k, v in GPT.items() if k != "max_output_tokens"}
-    assert _ask("openai", {**plan, "stream": True})[2]["Accept"] == "text/event-stream"
+    assert _ask("openai", {**plan, "stream": True}, plan=True)[2]["Accept"] == "text/event-stream"
+    with pytest.raises(Refused, match="output limit"):  # with an API key each token costs: none without a limit
+        _ask("openai", {**plan, "stream": True})
     for kind, path in (("local", "/props"), ("local", "/v1/models"), ("anthropic", "/v1/models/claude-opus-5-5"),
                        ("openai", "/v1/models/gpt-6.2-astra")):
         assert _ask(kind, None, path, "GET")[0] == path
@@ -153,7 +155,14 @@ def test_a_fallback_model_is_reserved_at_the_dearest_price():
     b.finish(b.start(body, 100), body, None)
     with pytest.raises(Refused):
         b.start({**body, "fallbacks": "default"}, 100)
-    assert b._worst({**body, "fallbacks": "default"}, 0) == pytest.approx(1.6)
+    assert b._worst({**body, "fallbacks": "default"}, 0) == pytest.approx(1.6, abs=0.03)
+
+
+def test_the_prompt_is_reserved_at_a_token_a_byte():
+    """Random characters take a token for each one or two: half the size was not the most a prompt can cost."""
+    b = Budget(100)
+    size = 1_000_000
+    assert b._worst({**CLAUDE, "max_tokens": 1}, size) >= b.cost(CLAUDE, _reply(cache_creation_input_tokens=size))
 
 
 # ------------------------------------------------------------------ over HTTP
@@ -226,6 +235,19 @@ def test_the_relay_refuses_at_the_limit(served):
     budget.spent = 0.9999
     r = requests.post(url + "/v1/messages", json=CLAUDE, headers={"x-api-key": "tok"}, timeout=10)
     assert r.status_code == 402 and "--max-usd" in r.json()["error"]["message"] and not _Api.seen
+
+
+def test_near_the_limit_a_call_goes_without_the_fallback(served):
+    import requests
+    url, budget = served
+    body = {**CLAUDE, "max_tokens": 40_000, "fallbacks": "default"}
+    r = requests.post(url + "/v1/messages?beta=true", json=body, headers={"x-api-key": "tok"}, timeout=10)
+    assert r.status_code == 200 and budget.refused == 0
+    _, _, headers, sent = _Api.seen[-1]
+    assert "fallbacks" not in json.loads(sent) and "anthropic-beta" not in {k.lower() for k in headers}
+    body["max_tokens"] = 1000
+    assert requests.post(url + "/v1/messages?beta=true", json=body, headers={"x-api-key": "tok"}, timeout=10).ok
+    assert json.loads(_Api.seen[-1][3])["fallbacks"] == "default"
 
 
 def test_too_many_requests_at_once_are_dropped(monkeypatch):

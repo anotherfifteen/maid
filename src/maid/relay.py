@@ -28,6 +28,7 @@ MAX_REPLY = 64 << 20
 MAX_OUTPUT_TOKENS = 64_000  # one hosted reply: maid asks for its own cap plus the thinking room (hosted.py)
 CONCURRENT = 64
 DEFAULT_MAX_USD = 25.0
+FRAME_TOKENS = 2000  # what a provider adds to a request: roles, its own words about the reply's schema
 
 LOCAL_KEYS = frozenset({"model", "messages", "temperature", "max_tokens", "response_format", "chat_template_kwargs",
                         "seed", "cache_prompt", "logprobs", "top_logprobs", "id_slot"})
@@ -76,14 +77,16 @@ class Policy:
     """What one upstream may be asked. kind: "local" (an OpenAI-compatible server, wherever it runs),
     "anthropic" or "openai". paths: where the API sits on that server ("/v1"; "" for Anthropic's, whose
     SDK adds it). models: the names this run was started with, None where any name will do (a server on
-    this machine)."""
+    this machine). plan: the requests draw on a ChatGPT plan, whose flow is streamed and takes no output
+    limit; one that costs money must name its limit, or the spend limit could not hold."""
 
-    def __init__(self, kind: str, paths: set[str] | None = None, models: set[str] | None = None):
+    def __init__(self, kind: str, paths: set[str] | None = None, models: set[str] | None = None, plan: bool = False):
         if kind not in ("local", "anthropic", "openai"):
             raise ValueError(f"no relay policy for {kind!r}")
         self.kind = kind
         self.paths = {p.rstrip("/") for p in (paths or {"" if kind == "anthropic" else "/v1"})}
         self.models = models
+        self.plan = plan
 
     def check(self, method: str, target: str, raw: bytes | None) -> tuple[str, dict | None, dict[str, str]]:
         """(path to ask the upstream, body to send or None, headers), or Refused."""
@@ -154,8 +157,7 @@ class Policy:
             if "format" in o:
                 _schema_format(o["format"], {"type", "schema"}, "output_config.format")
 
-    @staticmethod
-    def _openai(b: dict) -> None:
+    def _openai(self, b: dict) -> None:
         _keys(b, OPENAI_KEYS, "the request")
         _messages(b.get("input"), ("user", "assistant"))
         _need(b.get("store") is False, "the request must say store: false")
@@ -164,7 +166,7 @@ class Policy:
         if "max_output_tokens" in b:
             _positive(b["max_output_tokens"], "max_output_tokens", MAX_OUTPUT_TOKENS)
         else:
-            _need(b.get("stream") is True, "no output limit")  # the ChatGPT flow takes none
+            _need(self.plan and b.get("stream") is True, "no output limit")
         if "reasoning" in b:
             _keys(b["reasoning"], {"effort"}, "reasoning")
         if "text" in b:
@@ -196,7 +198,12 @@ class Budget:
         if "fallbacks" in body:  # the provider picks the model that answers when this one declines
             p = _dearest([p, *(v for k, v in PRICES.items() if k.startswith("claude-"))])
         out = body.get("max_tokens") or body.get("max_output_tokens") or MAX_OUTPUT_TOKENS
-        return (size / 2 * max(p[0], p[3]) + out * p[1]) / 1e6  # two bytes a token: dense text, not typical text
+        # a token holds at least one byte: ordinary text has three or four, a sample's could be made not to
+        return ((size + FRAME_TOKENS) * max(p[0], p[3]) + out * p[1]) / 1e6
+
+    def fits(self, body: dict, size: int) -> bool:
+        """Would this call fit if no other were under way?"""
+        return self.spent + self._worst(body, size) <= self.max_usd
 
     def start(self, body: dict, size: int) -> float:
         worst = self._worst(body, size)
@@ -332,6 +339,11 @@ def handler(up: Upstream):
                 path, body, headers = up.policy.check(self.command, self.path, self.rfile.read(n) if n else None)
                 data = json.dumps(body, allow_nan=False).encode() if body is not None else None
                 if up.budget is not None and body is not None:
+                    if "fallbacks" in body and not up.budget.fits(body, len(data or b"")):
+                        # near the limit: without a second, perhaps dearer, model the call may still fit
+                        body = {k: v for k, v in body.items() if k != "fallbacks"}
+                        data = json.dumps(body, allow_nan=False).encode()
+                        headers = {k: v for k, v in headers.items() if k != "anthropic-beta"}
                     held = up.budget.start(body, len(data or b""))
             except Refused as e:
                 return self._refuse(e.status, str(e))

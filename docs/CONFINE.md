@@ -86,8 +86,9 @@ only what maid itself asks and answers 403 to the rest:
 - on a server elsewhere, only the models this run was started with;
 - for a hosted API key, at most `--max-usd` for the run (default $25, `$MAID_MAX_USD`), counted from the
   provider's usage figures at list prices. A call starts only if the most it could cost still fits.
-  Claude calls let the provider answer with another of its models when one declines, so they count at the
-  dearest Claude model's price until the answer says which one it was.
+  Until the answer says what it did cost, a call counts as a token for each byte sent, all the output it
+  may write, and the dearest Claude model's price, since the provider may answer with another model when one
+  declines (near the limit maid asks without that). So up to about a dollar of the limit can stay unspent.
   At the limit the rest of the run is done by the rules alone, and maid says so. A ChatGPT plan has its
   own limits and is not counted. A server you name with `--endpoint` has no price maid knows.
 

@@ -765,7 +765,7 @@ def _relays(args) -> tuple[list[dict], dict[str, str], dict[str, str], set[str]]
             raise ConfineError(f"{base} is not an http or https address")
         path = urlsplit(base).path.rstrip("/")
         relays.append({"base": f"{o[0]}://{urlsplit(base).netloc}", "headers": headers, "host": "127.0.0.1",
-                       "port": port, "local": is_local(base), "policy": relay.Policy(prov, {path}, models),
+                       "port": port, "local": is_local(base), "policy": relay.Policy(prov, {path}, models, plan),
                        "paid": not plan, "chatgpt": plan})
         hosted[prov] = f"http://127.0.0.1:{port}{path}"
     return relays, rewrites, hosted, approved
