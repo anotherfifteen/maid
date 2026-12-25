@@ -206,8 +206,13 @@ class _Dated(sx.Executor):
         return S(name, nbytes * 8)
 
 
-def flow_values(binary, f, blocks: list, starts=()) -> tuple[dict[int, dict[str, sx.X]], dict[int, str], dict[str, set[str]]]:
+def flow_values(binary, f, blocks: list, starts=(), ways=(), parts_of: dict[int, list[str]] | None = None
+                ) -> tuple[dict[int, dict[str, sx.X]], dict[int, str], dict[str, set[str]]]:
     """(registers on arrival, call lines, _Dated.reads) of the 64-bit function f, true on every path through its blocks.
+    ways: more addresses of f that control may arrive at from outside (facts.py knows of some that no jump
+    shows; f's own start among them when it is not where a call arrives); parts_of, when given, is filled with
+    each call line's arguments as (which, value), so that nobody need read them back out of the line (a
+    string argument can spell the rest of one).
 
     values.render follows whole paths, and a long function has more than its caps allow: what the followed
     ones agree on (a total still 0, say) need not hold on the others. Here each block is stepped once from
@@ -226,6 +231,7 @@ def flow_values(binary, f, blocks: list, starts=()) -> tuple[dict[int, dict[str,
     foreign = {i.target for insns in binary.sweep().values() for i in insns
                if i.flow in ("jump", "cjump") and i.target is not None and f.lo < i.target < f.hi and not f.lo <= i.addr < f.hi}
     foreign |= {t for a, d in details.items() if not f.lo <= a < f.hi for t in d.targets if f.lo < t < f.hi}
+    foreign |= {t for t in ways if f.lo <= t < f.hi}
     ex = _Dated(binary)
     index = {bl.start: bl for bl in blocks}
 
@@ -303,6 +309,8 @@ def flow_values(binary, f, blocks: list, starts=()) -> tuple[dict[int, dict[str,
             if v.opaque or len(sx.show(v)) > MAX_VALUE or (takes is None and v is S(r + "0")):
                 continue
             parts.append(_received(binary, k, regs, v, ex.reads))
+            if parts_of is not None:
+                parts_of.setdefault(ins.addr, []).append((k, v))
         if parts:
             calls[ins.addr] = f"{ins.addr:#x}: call {name or 'through a pointer'}  ; {{{'; '.join(parts)}}}"
 

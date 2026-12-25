@@ -1858,9 +1858,11 @@ def main(argv: list[str] | None = None) -> int:
                              "execution (what each call receives and from where, the stack buffers written, the "
                              "return values), and each part of a long function one about that part, for the writer to read and cite. "
                              "Off by default with the rules or a hosted provider (docs/ACCURACY.md, iteration 12)")
-        sp.add_argument("--claims", choices=["full", "plain"],
+        sp.add_argument("--claims", choices=["full", "plain", "picked"],
                         help="plain (experimental): for functions and their parts the writer is asked for one "
                              "checked fact per claim, in at most 20 words, and no purposes or guess words. "
+                             "picked (experimental): plain, and for a condition, a call's arguments or a returned "
+                             "constant the writer picks a line of facts code computed and code writes the claim. "
                              "full (default): as before (docs/ACCURACY.md, the target)")
         sp.add_argument("--facts", choices=["std", "more"],
                         help="more (experimental): the disassembly also names C-library constants where they are used "

@@ -1191,6 +1191,10 @@ next measurement so that no later result can pick its own definition.
 - **What is counted.** Every claim the model writes that ends up in the report, whatever its mark ("sure",
   unmarked or "unsure"), drawn at random. Rule-made claims are left out, as in iterations 11 and 12. A claim is
   true only if all of it is true as written.
+  With `--claims picked` a claim the model picked and code wrote counts too (the owner's decision, 2026-12-25,
+  made before any such run): the report is what a reader gets. Every result then gives the share true of the
+  claims the model wrote itself beside it, because picking more computed facts raises the first number
+  without the model reading code any better.
 - **On what.** Real open-source tools, stripped, that no earlier measurement or change has used ("unread"),
   with the default 9B and default settings. A tool's claims can be used once. No time limit, or claims only from
   tasks that every arm finished.
@@ -1222,6 +1226,12 @@ Where it stands on this measure: 148/220 (67%) with borderline claims counted fa
 before iteration 12 and 157/220 (71%) after it, on fifteen tools in two runs (75/100, then 82/120). The marks do better on their own parts: "sure" claims 87/96 on real tools (iteration 11), stated
 claims 111/132 (84%) over both runs. So the distance is a little over 20 points, and it is in the claims
 maid already marks as doubtful or leaves unmarked.
+
+What the 63 false claims of the last 220 are (sorted by hand, 2026-12-25): 31 are of kinds code can decide, namely
+14 conditions, 13 call arguments, 2 return values, a loop and a call target. Getting every one of those right
+would give about 83%. `--claims picked` (off) is built for them: the writer picks lines code computed and code
+writes those claims. It has not been run on a model. Dropping the claims that name a purpose would have given
+121/163 (74%) at the cost of 36 of the 157 true claims.
 
 The README charts this number for each version of the defaults. After a graded run, add a row to
 [accuracy-history.csv](paper/data/accuracy-history.csv) and run `python scripts/accuracy_chart.py`; its docstring says what may go in.

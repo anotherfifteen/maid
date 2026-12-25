@@ -675,6 +675,7 @@ def markdown(data: dict) -> str:
         for c in t["claims"]:
             chk = c.get("check") or {}
             proved = ((", verified by running the program" if chk.get("by") == "trace" else
+                       ", written by code from a computed fact the model picked" if chk.get("by") == "facts" else
                        ", verified by symbolic execution") if chk.get("result") == "proved" else "")
             ok = ", confirmed by the analyst" if c.get("analyst") == "right" else ""
             nj = (f", **unsure**, unjudged: the entailment check gave no verdict ({_md(c.get('judge_reason') or '')})"

@@ -136,9 +136,11 @@ class Tools:
         except Exception:  # noqa: BLE001
             self.values = False
         try:  # `maid run --claims plain`: the writer is asked for single facts, no purposes (agent.PLAIN_NOTE)
-            self.plain = get_meta(store.con, "claims") == "plain"
+            claims = get_meta(store.con, "claims")
         except Exception:  # noqa: BLE001
-            self.plain = False
+            claims = None
+        self.picked = claims == "picked"  # the plain prompt, and the writer may pick computed facts (facts.py)
+        self.plain = claims == "plain" or self.picked
         try:  # `maid run --facts more`: C-library constants, call facts, loops, globals (morefacts.py)
             self.more = get_meta(store.con, "facts") == "more"
         except Exception:  # noqa: BLE001
@@ -156,6 +158,7 @@ class Tools:
             self.limits = Limits()
         self._symex = None
         self._part_of = None  # (function start, its cfg lines, its parts' starts, registers there, call lines, reads): part_view
+        self._facts_of = None  # (function start, its facts): facts_view
 
     # ------------------------------------------------------------------ dispatch
     def call(self, name: str, args: dict) -> list[str]:
@@ -632,6 +635,27 @@ class Tools:
             return None
         return self.store.put("values.view", VERSION, {"addr": f"{f.lo:#x}", "part": f"{lo:#x}"}, "\n".join(lines),
                               {"part": [lo, hi]}, lo, hi)
+
+    def facts_view(self, func: int, lo: int | None = None, hi: int | None = None) -> str | None:
+        """facts.view for the function at func, or for its part [lo, hi): what code computed about each call
+        and returned constant, for the writer to pick from (facts.py). None when nothing was computed."""
+        from . import facts
+        f = function_at(self.b, func)
+        if f is None or f.kind != "func":
+            return None
+        lo, hi = (f.lo if lo is None else lo), (f.hi if hi is None else hi)
+        try:
+            if self._facts_of is None or self._facts_of[0] != f.lo:  # a function's parts come one after another
+                self._facts_of = (f.lo, facts.build(self.b, f, self.name))
+            shown = facts.within(self._facts_of[1], f, lo, hi)
+            lines = facts.render(f, shown, lo, hi)
+        except Exception:  # noqa: BLE001 - optional evidence: a bug here costs this record, not the task
+            return None
+        if not lines:
+            return None
+        held = facts.rows(shown)
+        args = {"addr": f"{f.lo:#x}"} | ({} if (lo, hi) == (f.lo, f.hi) else {"part": f"{lo:#x}"}) | {"claims": facts.digest(held)}
+        return self.store.put("facts.view", facts.VERSION, args, "\n".join(lines), {"facts": held}, lo, hi)
 
     def trace_view(self, addr: int) -> str | None:
         """What the runs of the user's trusted program showed for the function at addr: calls with their

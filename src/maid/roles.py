@@ -112,7 +112,7 @@ def _func_gather(tools: Tools, t: dict) -> list[str]:
         return _decompiled(tools, t) + notes + [tools.xrefs_to(t["lo"])] + _sigs(tools, t) + _kb(tools, t) + _cfg(tools, t)
     ev = tools.disasm_range(t["lo"], t["hi"])
     # the pseudo-C, when imported, comes first: the prompt shows records in this order (agent.PIN_TOOLS)
-    return (_decompiled(tools, t) + ev + _values(tools, t) + _traced(tools, t) + [tools.xrefs_to(t["lo"])] + _sigs(tools, t)
+    return (_decompiled(tools, t) + ev + _values(tools, t) + _facts(tools, t) + _traced(tools, t) + [tools.xrefs_to(t["lo"])] + _sigs(tools, t)
             + _kb(tools, t) + _keys(tools, t) + _cfg(tools, t) + _emulate(tools, t, ev)
             + _hash_check(tools, t, ev))
 
@@ -122,6 +122,16 @@ def _values(tools: Tools, t: dict) -> list[str]:
     if not getattr(tools, "values", False):
         return []
     ev = tools.values_view(t["lo"])
+    return [ev] if ev else []
+
+
+def _facts(tools: Tools, t: dict) -> list[str]:
+    """What code computed about the task's calls and returned constants, for the writer to pick from
+    (`--claims picked`, facts.py): of the function, or of the one part of a long function."""
+    if getattr(tools, "picked", False) is not True:
+        return []
+    func = (t.get("payload") or {}).get("func")
+    ev = tools.facts_view(int(func, 16), t["lo"], t["hi"]) if t["kind"] == "chunk" and func else tools.facts_view(t["lo"])
     return [ev] if ev else []
 
 
@@ -138,7 +148,7 @@ def _chunk_gather(tools: Tools, t: dict) -> list[str]:
     p = t["payload"]
     ev = tools.disasm_range(t["lo"], t["hi"], label=f"function sub_{int(p['func'], 16):x} part {p['part']}/{p['parts']}")
     first = [tools.xrefs_to(int(p["func"], 16))] if p.get("part") == 1 else []
-    return (_part_decompiled(tools, t) + ev + _part_values(tools, t) + first + _sigs(tools, t) + _keys(tools, t) + _emulate(tools, t, ev)
+    return (_part_decompiled(tools, t) + ev + _part_values(tools, t) + _facts(tools, t) + first + _sigs(tools, t) + _keys(tools, t) + _emulate(tools, t, ev)
             + _hash_check(tools, t, ev))
 
 
