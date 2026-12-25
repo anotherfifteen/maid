@@ -20,9 +20,13 @@ measured rate, not a proof: see iteration 11. A claim with neither mark passed, 
 
 from __future__ import annotations
 
+import re
+
 MAX_WORDS = 25
 # Fixed before the check that measured it (iteration 11): moving it needs that measurement again.
 SURE = 0.85
+# The model file both cuts were measured on. Another model's 0.85 is another rate, so its claims are not marked.
+MEASURED = re.compile(r"(?i)(?:[a-z]+[_-])?qwen3\.5-9b[-_.]q4_k_m\.gguf")
 
 
 def reason(c: dict) -> str | None:
@@ -41,7 +45,13 @@ def reason(c: dict) -> str | None:
     return None
 
 
+def measured(by: str | None) -> bool:
+    return bool(MEASURED.fullmatch(by or ""))
+
+
 def is_sure(c: dict) -> bool:
-    """Did the whole-code judge score this kept claim high enough to mark it sure?"""
+    """Did the whole-code judge score this kept claim high enough to mark it sure? Not when text in the
+    program moved that score, nor by a model the cut was not measured on."""
     return (c.get("by", "model") == "model" and c.get("judge") != "unjudged" and c.get("analyst") != "wrong"
-            and c.get("sure") is not None and c["sure"] >= SURE and reason(c) is None)
+            and c.get("sure") is not None and c["sure"] >= SURE and measured(c.get("sure_by"))
+            and not c.get("swayed") and reason(c) is None)

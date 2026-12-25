@@ -214,19 +214,40 @@ def _effect(ev: dict) -> tuple[str, str] | None:
     return None
 
 
+def _event(line: str) -> dict | None:
+    """One line of the trace as an event with the fields its kind needs, or None: the program that was run
+    could reach the file, and a line cut short by a kill is not JSON."""
+    def ints(v: object) -> bool:
+        return isinstance(v, list) and all(isinstance(x, int) for x in v)
+    try:
+        ev = json.loads(line)
+        e = ev.get("e")
+        ok = (ints(ev.get("stack") or []) and isinstance(ev.get("from"), (int, type(None)))
+              and isinstance(ev.get("a") or [], list) and isinstance(ev.get("s") or {}, dict)
+              and isinstance(ev.get("path") or "", str) and isinstance(ev.get("sockaddr") or {}, dict)
+              and (e not in ("enter", "ret") and "f" not in ev or isinstance(ev["f"], int))
+              and (e != "enter" or all(isinstance(x, (int, type(None))) for x in ev["a"])) and (e != "ret" or isinstance(ev["v"], (int, str, type(None))))
+              and (e not in ("import", "sys") or isinstance(ev["n"], str)))
+        if ok and e in ("import", "sys"):
+            _effect(ev)
+    except (ValueError, KeyError, AttributeError, TypeError, IndexError, RecursionError):
+        return None
+    return ev if ok else None
+
+
 def read_events(path: str, binary: Binary, trace: Trace, run: dict) -> None:
     open_calls: dict[int, list] = {}  # function lo -> stack of its open call records (for return values)
     try:
-        f = open(path)
+        f = open(path, errors="replace")
     except OSError:
         run.update(complete=False, why="no trace written")
         return
-    seen_exit = False
+    seen_exit, bad = False, 0
     with f:
         for line in f:
-            try:
-                ev = json.loads(line)
-            except ValueError:
+            ev = _event(line)
+            if ev is None:
+                bad += bool(line.strip())
                 continue
             e = ev.get("e")
             if e == "enter":
@@ -269,6 +290,8 @@ def read_events(path: str, binary: Binary, trace: Trace, run: dict) -> None:
                 run["exit"], run["signal"] = ev.get("code"), ev.get("signal")
             elif e in ("error", "cut"):
                 run["why"] = ev.get("what") or ev.get("why")
+    if bad:
+        run["skipped_lines"] = bad
     run["complete"] = seen_exit and not run.get("why")
     if not seen_exit and not run.get("why"):
         run["why"] = "the run did not finish"

@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
-# A/B arms for the changes that need a model to measure (docs/DECISIONS.md, "Accuracy work after the
-# third review"): the abstaining judge, reason-first, both together, a second model as an abstaining
-# judge, and computed values for the writer (the ledger-off arm went with the ledger, docs/ABLATION.md). One run per arm
-# and program, each recorded (--record-dir) so the gate can be replayed on it later without a model.
-# Resumable: a finished step leaves a marker. Nothing here needs a person or a Claude session; the
-# grading afterwards does (docs/ACCURACY.md, bench/heldout/README.md).
+# A/B arms for the changes that need a model to measure (docs/DECISIONS.md, "Accuracy work after the third
+# review"): reason-first and computed values for the writer (the ledger-off arm went with the ledger,
+# docs/ABLATION.md, and the abstaining-judge arms with that judge, docs/DECISIONS.md). One run per arm and
+# program, each recorded (--record-dir) so the gate can be replayed on it later without a model.
+# Resumable: a finished step leaves a marker. Nothing here needs a person or a Claude session; the grading
+# afterwards does (docs/ACCURACY.md, bench/heldout/README.md).
 #
 #   MAID_ENDPOINT=http://127.0.0.1:8080/v1 MAID_MODEL=qwen3.5-9b bench/ab/ab.sh
-#   ARMS="base abstain" SETS="heldout" bench/ab/ab.sh           # fewer arms or sets
-#   JUDGE_ENDPOINT=http://127.0.0.1:8081/v1 JUDGE_MODEL=qwen3.5-4b bench/ab/ab.sh   # adds judge4b-abstain
+#   ARMS="base reason" SETS="heldout" bench/ab/ab.sh           # fewer arms or sets
 #   SEEDS="1 2" bench/ab/ab.sh                                    # a second seed per arm (writer variance)
 #   ARMS="base large" MAID_MODEL=NAME MAID_ENDPOINT=http://HOST:8000/v1 bench/ab/ab.sh   # a large-context model
 #
@@ -22,12 +21,11 @@ OUT="${OUT:-$HOME/Downloads/CLAUDEHOME/maid-eval/ab}"
 ENDPOINT="${MAID_ENDPOINT:-http://127.0.0.1:8080/v1}"
 MODEL="${MAID_MODEL:-qwen3.5-9b}"
 PY="${PYTHON:-python}"
-ARMS="${ARMS:-base abstain reason reason-abstain values}"
+ARMS="${ARMS:-base reason values}"
 SETS="${SETS:-combo heldout}"
 SEEDS="${SEEDS:-1}"
 OBF_DIR="${OBF_DIR:-$ROOT/bench/obfuscated/build}"
 OBF_VARIANTS="${OBF_VARIANTS:-plain all}"
-[ -n "${JUDGE_ENDPOINT:-}" ] && ARMS="$ARMS judge4b-abstain"
 mkdir -p "$OUT"
 SUMMARY="$OUT/summary.txt"
 note() { echo "$(date -Is) $*" | tee -a "$SUMMARY"; }
@@ -35,13 +33,10 @@ note() { echo "$(date -Is) $*" | tee -a "$SUMMARY"; }
 OLD="--no-reason-first --values off"  # both are maid's defaults since 2026-12-24; these arms were defined without them
 flags() {  # the one thing each arm changes
   case "$1" in
-    base) echo "--judge-abstain off $OLD" ;;
-    abstain) echo "--judge-abstain on $OLD" ;;
-    reason) echo "--judge-abstain off --reason-first --values off" ;;
-    reason-abstain) echo "--judge-abstain on --reason-first --values off" ;;
-    values) echo "--judge-abstain off --no-reason-first --values on" ;;
-    large) echo "--judge-abstain off $OLD --limits large" ;;  # not in the default arms: needs 64K tokens of context
-    judge4b-abstain) echo "--judge-abstain on $OLD --judge-endpoint $JUDGE_ENDPOINT --judge-model-name ${JUDGE_MODEL:-qwen3.5-4b}" ;;
+    base) echo "$OLD" ;;
+    reason) echo "--reason-first --values off" ;;
+    values) echo "--no-reason-first --values on" ;;
+    large) echo "$OLD --limits large" ;;  # not in the default arms: needs 64K tokens of context
     *) echo "unknown arm $1" >&2; return 1 ;;
   esac
 }

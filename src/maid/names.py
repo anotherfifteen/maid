@@ -76,7 +76,8 @@ def lookup(name: str | None, table: Mapping | set | frozenset | tuple, *, fold: 
 
 MAX_NAME = 200
 _LINE_BREAKS = {"\x85", " ", " "}  # str.splitlines() breaks on these too
-_DELIMS = {"<": "\\x3c", ">": "\\x3e", '"': "\\x22", "`": "\\x60", ";": "\\x3b"}
+_DELIMS = {"<": "\\x3c", ">": "\\x3e", '"': "\\x22", "`": "\\x60", ";": "\\x3b",
+           "{": "\\x7b", "}": "\\x7d"}  # braces hold maid's own notes, which the prompts call facts (review 4, S3)
 # Forms only maid itself produces: an import stub or slot, a placeholder name, a reloc note.
 # The suffix is matched with no boundary after it: `x.CreateRemoteThread@pltx` holds the bare form
 # `CreateRemoteThread@plt` as a substring, and a substring is what a quote or a name check matches.
@@ -90,7 +91,7 @@ def _esc(ch: str) -> str:
 
 def safe_name(name: str | bytes | None, *, symbol: bool = False) -> str:
     """A name from the file made safe to render as evidence: control characters, line separators
-    and the delimiters `< > " ` ;` escaped as \\xNN, the length capped. With symbol=True (a name the
+    and the delimiters `< > " ` ; { }` escaped as \\xNN, the length capped. With symbol=True (a name the
     file defines, not one maid derived from an import) a name that imitates maid's own annotations
     (`x@plt`, `sub_401000`) is prefixed `sym:` so that only maid can produce those forms."""
     if name is None:

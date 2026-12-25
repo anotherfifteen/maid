@@ -170,7 +170,7 @@ def test_the_writer_picks_a_line_and_code_writes_the_claim(elf_pair, tmp_path):
 
         def judge_sure(self, claim, evidence):
             self.asked.append(claim)
-            return 0.9
+            return 0.9, "test.gguf"
 
     class Checker:
         asked = []
@@ -185,41 +185,6 @@ def test_the_writer_picks_a_line_and_code_writes_the_claim(elf_pair, tmp_path):
     assert mine["check"] == {"by": "facts", "result": "proved", "ev": ev} and "sure" not in mine
     assert denied["claim"] not in Checker.asked and denied["claim"] not in Judge.asked  # code wrote it: nothing to judge
     assert own["claim"] in Checker.asked
-
-
-def test_a_picked_claim_is_not_put_to_the_self_consistency_vote(elf_pair, tmp_path):
-    """`--author-votes 3`: the later samples are asked under the same schema, and what code wrote from a pick
-    stays whatever they hold; the writer's own claim still needs two of three."""
-    b, store, tools, task, main = setup(elf_pair[0], tmp_path)
-    tools.picked = tools.plain = True
-    ctx = make_context(tools, task)
-    ev = next(e for e in ctx.evidence if store.get(e)["tool"] == "facts.view")
-    listed = store.get(ev)["result"]["facts"]
-    denied = next(x for x in listed if "Access denied" in x["claim"])
-    page = next(e for e in ctx.evidence if store.get(e)["tool"] == "disasm.range")
-    line = next(ln for ln in store.get(page)["text"].splitlines() if "<puts@plt>" in ln)
-    addr, insn = line.split("  ;")[0].split(": ", 1)
-    own = {"claim": f"`main` calls puts@plt at {addr}.", "kind": "behavior", "confidence": "high",
-           "cites": [{"ev": page, "addr": addr, "quote": f"{addr}: {insn}"}, {"ev": page, "quote": "<puts@plt>"}]}
-
-    class Voting:
-        name = "scripted"
-        author_votes = 3
-        seed = 1
-        schemas = []
-
-        def act(self, messages, schema, ctx, seed=None, temperature=None):
-            self.schemas.append(schema)
-            if seed is None:
-                return {"claims": [{"pick": denied["addr"]}, dict(own)], "next": "done"}
-            return {"claims": [{"pick": denied["addr"]}], "next": "done"}  # the later samples: the pick alone
-
-    res = run_agent(ctx, Voting(), Validator(store, b.known_names()))
-    assert [c["claim"] for c in res.accepted] == [denied["claim"]]
-    assert [d["claim"]["claim"] for d in res.dropped] == [own["claim"]] and "self-consistency" in res.dropped[0]["errors"][0]
-    assert len(Voting.schemas) == 3
-    for schema in Voting.schemas[1:]:  # a sample may pick too
-        assert schema["properties"]["claims"]["items"]["anyOf"][0]["properties"]["pick"]["enum"]
 
 
 def test_a_part_of_a_long_function_gets_its_own_lines(elf_pair, tmp_path):

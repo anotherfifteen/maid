@@ -35,6 +35,20 @@ report keeps, how many are true, judged by hand against the program's source.
        --log-model "qwen3.5-4b Q4_K_M" --log-binary "combo (42 functions)"
    ```
 
+To compare two versions, or to measure the target below, draw a **blind** sheet. The plain one shows the grader what
+the gate decided:
+
+```
+maid accuracy sheet --blind --runs RUNS/old/*/maid.db RUNS/new/*/maid.db --size 12 --out sheet.jsonl
+maid accuracy score sheet.jsonl --key sheet.key.json
+```
+
+The two folders above each database name its arm and its program; the arm named first is the one the others are compared with. The
+sheet holds shuffled claims with their program and function; the arm and the mark go to the key. Claims are drawn only
+from tasks that every arm finished. Set `"borderline": true` on a claim that could go either way: it counts as false, and the
+score shows what counting them all as true would give. Save the verdicts, and note their sha256 somewhere
+dated, before the key is opened; the score prints the same hash.
+
 Claims you marked with `maid feedback` (in Ghidra or on the command line) are grades too:
 `sheet` fills them in with `"graded_from": "analyst"`, and `maid feedback export --db run/maid.db
 --out graded.jsonl` writes every analyst-graded model claim of a run as a bank to score or replay.
@@ -341,6 +355,8 @@ What follows from this:
 
 ### Experiment: a word limit on model claims
 
+**Removed 2026-12-25** (DECISIONS.md, "Four experiments removed").
+
 `MAID_MAX_CLAIM_WORDS=N` sends a model claim of more than N words back once to be cut to one
 fact (the rules' claims are exempt; off by default). As a strike on the graded 4B run, N = 30
 would keep 34/38 instead of 39/45: no measurable change, as expected of a filter on 45 claims.
@@ -482,9 +498,12 @@ automatically).** Each arm adds to the role list; "pre" is main before this bran
 The role list is the only change that helped: all the true claims struck in its arm were struck by
 the judge or critic, none by rule 8. Voting made about 40% fewer claims at three times the cost and
 kept no larger share true; pseudo-C did worst on unstripped builds. The samples are small, but
-nothing argues for turning either on: `--author-votes` stays 1 and `--decompiled` stays opt-in.
+nothing argues for turning either on: `--author-votes` stays 1 and `--decompiled` stays opt-in. (`--author-votes`
+and the `--judge-votes` of iteration 2 were removed on 2026-12-25: DECISIONS.md, "Four experiments removed".)
 
 ## Iteration 7: an abstaining judge (experimental, off)
+
+**Removed 2026-12-25** (DECISIONS.md, "Four experiments removed").
 
 Over 370 hand-graded 4B claims the judge's keep or strike separated true from false only weakly
 (AUROC 0.65), and the claims it struck were 53% true: most strikes said the claim "goes beyond the
@@ -899,7 +918,7 @@ too gives +13 [-3, 30], which includes no gain at all. One grader, who also buil
 can hint at it. In its favour, an earlier run on another program with the 4B went the same way (83/118 to 76/87,
 [CALIBRATION.md](CALIBRATION.md)); it was dropped then because the judge of the time lost the gain. Iteration
 10's first gain shrank on fresh programs, and this one did too: see the repeat below. These claims are now read and can't test a
-later change.
+later change. The time limit also gave the arms different functions to be graded on: see the correction after the repeat.
 
 ### The repeat on ten more tools (2026-12-25): the gain holds, and is smaller
 
@@ -931,6 +950,31 @@ off if the difference is 0 or less; the facts go off if thinking first alone doe
   62/64 to 66/71. Quote these, not iteration 12's +13.
 
 The same grader as before, who built the change. These claims are now read and can't test a later change.
+
+### Correction: the same tasks in every arm, and borderline claims (2026-12-25)
+
+The fourth outside review found two faults in how both tests were drawn. No claim was graded again.
+
+- **The slower arm was graded on other code.** Claims came from each arm's own finished tasks, and the arm that
+  thinks first is 27% slower, so where it met the 90-minute limit it had fewer functions far from `main`.
+- **The borderline rule was not fixed beforehand.** Whether a close call counts as true was left to the grader.
+
+| both tests, 15 tools | old | default | difference, tools resampled | claims resampled too |
+|---|---|---|---|---|
+| as published | 134/220 (61%) | 157/220 (71%) | +10 [4, 17] | [-0.4, 21] |
+| tasks with a claim in every arm | 128/207 (62%) | 135/192 (70%) | **+8 [2, 15]** | [-3, 20] |
+| the same, borderline counts as false | 117/207 (57%) | 126/192 (66%) | **+9 [2, 16]** | [-3, 21] |
+| the same, borderline counts as true | 152/207 (73%) | 152/192 (79%) | +6 [-4, 14] | [-7, 17] |
+
+- On the same tasks the first test gives +11 [1, 22] and the repeat +6 [-1, 14]. **So the repeat alone no longer passes its own rule**
+  (interval above 0); the two together do. The default stays: every estimate is above 0, though none is firm once the
+  claims are resampled too.
+- "Tasks with a claim in every arm" stands in for "tasks finished in every arm": the files list claims, and a finished
+  task that gave none is not in them.
+- Counted strictly, **148 of the default's 220 claims are true (67%)**. That, not 71%, is what the target below is measured from.
+
+The claims with their arms, marks, verdicts and reasons, and the two plans, are in [paper/data](paper/data):
+`think-first-graded.jsonl` (the first test), `think-repeat-graded.jsonl`, `think-first-plan.md`, `think-repeat-plan.md`.
 
 ## Names for Windows calls, and four checks from how LLM-written malware goes wrong (2026-12-25)
 
@@ -1008,18 +1052,35 @@ next measurement so that no later result can pick its own definition.
   claims the model wrote itself beside it, because picking more computed facts raises the first number
   without the model reading code any better.
 - **On what.** Real open-source tools, stripped, that no earlier measurement or change has used ("unread"),
-  with the default 9B and default settings. A tool's claims can be used once.
-- **Graded how.** Against source and disassembly, with the arm and the marks hidden, verdicts saved before the
-  key is opened, the plan written before the run.
-- **Met when** one such run of at least ten tools and 120 claims gives 90% or more, and a second run on other
-  unread tools does too. The interval is given with both.
-- **Not met by saying less.** The estimated number of true claims in the reports is given beside the share. A
-  change that reaches 90% while the reports lose more than a fifth of their true claims is reported as that
-  trade, not as the target met.
+  with the default 9B and default settings. A tool's claims can be used once. No time limit, or claims only from
+  tasks that every arm finished.
+- **Graded how.** Against source and disassembly, with the arm and the marks hidden (`maid accuracy sheet --blind`),
+  verdicts saved before the key is opened, the plan committed before the run. **A borderline claim counts as false.** A second
+  grader from another model family grades the same sheet blind, a third pass settles what they disagree on, and
+  their agreement (kappa) is reported.
+- **Met when** all such runs since the defaults last changed, taken together, hold at least 300 claims on 25 tools,
+  90% or more of them are true, and the 95% interval with tools resampled starts at 85% or higher. The number of runs is
+  stated.
+- **Not met by saying less.** The estimated number of true claims in the reports, on the tasks that every arm finished, is
+  given beside the share. A change that reaches 90% while that number falls by more than a fifth is reported as that trade,
+  not as the target met.
 
-Where it stands on this measure: 134/220 (61%) before iteration 12 and 157/220 (71%) after it, on fifteen tools in
-two runs (75/100, then 82/120). The marks do better on their own parts: "sure" claims 87/96 on real tools (iteration 11), stated
-claims 111/132 (84%) over both runs. So the distance is about 20 points, and it is in the claims
+**Changed 2026-12-25**, after the fourth outside review and before any run that aims at it. The first rule asked for 90% in two runs of 120
+claims each. A model that is right 90% of the time passes that one time in three, and one at 88% passes it one time in
+nine and could simply try again. How often each rule is met, computed for independent claims:
+
+| true rate | two runs of 120, each 90% | pooled, at 300 claims | pooled, at 600 claims |
+|---|---|---|---|
+| 88% | 11% | 16% | 6% |
+| 90% | 33% | 55% | 53% |
+| 92% | 69% | 90% | 97% |
+| 94% | 95% | 100% | 100% |
+
+A person should also grade 60 claims, drawn from the borderline and the **sure** ones: so far a person has checked 30.
+
+Where it stands on this measure: 148/220 (67%) with borderline claims counted false. As graded at the time it was 134/220 (61%)
+before iteration 12 and 157/220 (71%) after it, on fifteen tools in two runs (75/100, then 82/120). The marks do better on their own parts: "sure" claims 87/96 on real tools (iteration 11), stated
+claims 111/132 (84%) over both runs. So the distance is a little over 20 points, and it is in the claims
 maid already marks as doubtful or leaves unmarked.
 
 What the 63 false claims of the last 220 are (sorted by hand, 2026-12-25): 31 are of kinds code can decide, namely

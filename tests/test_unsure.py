@@ -5,7 +5,12 @@ from maid import report, unsure
 LONG = "sub_1000 " + " ".join(["reads"] * unsure.MAX_WORDS)  # MAX_WORDS + 1 words
 
 
+MODEL = "Qwen3.5-9B-Q4_K_M.gguf"
+
+
 def _c(text="sub_1000 returns 1.", **kw):
+    if "sure" in kw:
+        kw.setdefault("sure_by", MODEL)
     return {"claim": text, "kind": "behavior", "confidence": "high", "cites": [], "by": "model", **kw}
 
 
@@ -50,6 +55,30 @@ def test_sure_needs_a_high_score_and_no_doubt():
     assert not unsure.is_sure(_c(sure=0.99, by="rules"))
     assert not unsure.is_sure(_c(sure=0.99, judge="unjudged"))
     assert not unsure.is_sure(_c(sure=0.99, analyst="wrong"))
+    assert not unsure.is_sure(_c(sure=0.99, swayed=True))
+
+
+def test_the_sure_cut_is_for_the_model_it_was_measured_on():
+    for by in (MODEL, "Qwen_Qwen3.5-9B-Q4_K_M.gguf", "qwen3.5-9b-q4_k_m.gguf"):
+        assert unsure.is_sure(_c(sure=0.9, sure_by=by)), by
+    for by in ("Qwen3.5-4B-Q4_K_M.gguf", "qwen3.5-9b-maid-Q4_K_M.gguf", "Qwen3.5-9B-Q8_0.gguf", "qwen3.5-9b", "", None):
+        assert not unsure.is_sure(_c(sure=0.9, sure_by=by)), by
+    lines = "\n".join(report._model_lines(_data([_c(sure=0.9, sure_by="Qwen3.5-4B-Q4_K_M.gguf"), _c(sure=0.7, sure_by="x")])))
+    assert "1 claim scored 0.85 or more by Qwen3.5-4B" in lines and "**sure of" not in lines
+    assert "program's own text may have moved" in "\n".join(report._model_lines(_data([_c(sure=0.9, swayed=True)])))
+
+
+def test_a_run_from_before_the_scores_named_their_model(tmp_path):
+    import json
+
+    from maid.db import connect, set_meta
+    con = connect(str(tmp_path / "a.db"))
+    assert report._scorer(con) == ""
+    author = {"server": {"model_path": "/home/u/models/" + MODEL}}
+    set_meta(con, "model_pin", json.dumps({"author": author}))
+    assert report._scorer(con) == MODEL
+    set_meta(con, "model_pin", json.dumps({"author": author, "judge": {"models": [author, author]}}))
+    assert report._scorer(con) == ""  # one of two, and the run does not say which
 
 
 def test_the_report_marks_and_counts_sure_claims():
