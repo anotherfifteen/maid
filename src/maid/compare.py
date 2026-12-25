@@ -449,7 +449,7 @@ class Comparison:
                     for o in out & w.syms(x):
                         out.discard(o)
                         todo += inside[o]
-                todo += sx._kids(x)
+                todo += _parts(x)
         return out
 
     def _inputs(self, w: World, xs, path) -> list[tuple[str, int, int]]:
@@ -1165,6 +1165,17 @@ class _Use:
                 last.update(((obj, k), len(self.stores)) for k in range(off, off + n))
                 for o in there:
                     known(o)
+
+
+def _parts(x: X) -> list[X]:
+    """What x is made of. Of the low bits of a choice, the low bits of each: `mov al, 0xff` leaves the rest of a pointer in rax."""
+    if x.op == "trunc":
+        k = x.a[0]
+        while k.op in ("zext", "sext", "trunc") and k.a[0].w >= x.w:
+            k = k.a[0]
+        if k.op == "ite":
+            return [k.a[0], *(sx.trunc(arm, x.w) for arm in k.a[1:])]
+    return sx._kids(x)
 
 
 def _same_order(p: _Use, q: _Use) -> bool:

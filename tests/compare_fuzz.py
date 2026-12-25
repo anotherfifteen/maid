@@ -151,8 +151,9 @@ def _native(folder: str, result: str, params: list[str], bodies: tuple[str, str]
                 if off + n > len(arrays[k]):
                     return "outside", name
                 arrays[k][off:off + n] = (v % (1 << 8 * n)).to_bytes(n, "little")
-            elif name.startswith("[0x"):
-                start = v
+            elif m := re.fullmatch(r"\[(0x[0-9a-f]+)\](\d)", name):  # glob, or a part of it
+                off, n = 8 * (int(m[1], 16) & 3), 8 * int(m[2])
+                start = start & ~(((1 << n) - 1) << off) | (v % (1 << n)) << off
             else:
                 return "odd input", name
         seen = []

@@ -164,6 +164,15 @@ def test_where_things_lie_and_what_a_call_can_give(programs, name, way):
     assert r.kind in may, r.lines()
 
 
+def test_the_rest_of_a_pointer_does_not_hold_on_to_its_block(tmp_path):
+    """Found by compare_fuzz_calls.py: gcc -Os puts 0xff into al, over a pointer that nobody needs any more, and leaves out what stores to its block."""
+    text = "long keeps(char *p) { char v = p[0]; char *r = malloc(16); if (!r) return -1; r[0] = v; r[1] = 0; return v; }"
+    (tmp_path / "p.c").write_text(f"{HEAD}{MORE}__attribute__((noinline)) {text} int main(void) {{ return 0; }}")
+    subprocess.run([CC, "-march=x86-64", "-Os", "-w", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
+    r = against(open_binary(str(tmp_path / "p")), "keeps", text)
+    assert r.kind == VERIFIED, r.lines()
+
+
 @pytest.mark.parametrize("says", ["__builtin_LINE() > 3", "__builtin_FILE()[0]", "__builtin_constant_p(x * 0)", "__builtin_object_size(&x, 0)"])
 def test_what_only_a_compiler_can_say_is_refused(programs, says):
     with pytest.raises(rebuilt.Rejected, match="another compiler"):
