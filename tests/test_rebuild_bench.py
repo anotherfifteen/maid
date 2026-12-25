@@ -197,6 +197,32 @@ def test_h2h_reads_cost_from_maid_and_baseline(tmp_path):
     assert h2h.usage(str(m))["prompt"] + h2h.usage(str(m))["completion"] == 50
 
 
+def test_arms_with_one_name_stay_two_arms():
+    assert rebuild.labels(["/x/v3/report", "/x/v2/report/"]) == ["v3/report", "v2/report"]
+    assert rebuild.labels(["out/none", "out/report"]) == ["none", "report"]
+
+
+def test_the_digest_tells_the_computed_description_when_there_is_one(tmp_path):
+    fn = lambda name, lo, text: {"kind": "func", "name": name, "lo": lo, "hi": lo + 64, "claims": [{"claim": text, "by": "model"}]}
+    rep = {"tasks": [fn("sub_1000", 0x1000, "It counts words."), fn("main", 0x2000, "It reads the options."),
+                     {"kind": "strings", "claims": [{"claim": 'The string "hi" is stored at 0x3000.'}]}]}
+    (tmp_path / "report.md").write_text("# r\n\n## Summary\n\nA word counter.\n\n## Next\n")
+    (tmp_path / "report.json").write_text(json.dumps(rep))
+    old = rebuild.digest(str(tmp_path), 6000)
+    assert "kept model claims" in old and old.index("sub_1000") < old.index("main")
+    rep["spec"] = {"counts": {}, "behaviour": {"ev": "ev:1", "groups": [["-n", ["0x2010: -n: writes data_4010 = 1"]], ["Output", []]]},
+                   "functions": [{"lo": lo, "name": n, "ev": "ev:2", "part_of": None, "lines":
+                                  [f"; contract of {n}", f"{lo:#x}: takes no arguments", *([f"{lo:#x}: call f({i})" for i in range(900)] if n == "main" else [])]}
+                                 for lo, n in ((0x500, "_init"), (0x1000, "sub_1000"), (0x2000, "main"))]}
+    rep["explained"] = {"parts": [{"title": "-n", "claims": [{"claim": "Option -n numbers lines.", "shown": True},
+                                                             {"claim": "Option -n sorts lines.", "shown": False}]}]}
+    (tmp_path / "report.json").write_text(json.dumps(rep))
+    new = rebuild.digest(str(tmp_path), 6000)
+    assert len(new) <= 6000 and "A word counter." in new and "numbers lines" in new and "sorts" not in new and "_init" not in new
+    assert new.index("-n: writes") < new.index("### main") < new.index("0x1000: takes no arguments") < new.index("counts words")
+    assert '"hi" is stored' in new and "### Output" not in new and "contract of" not in new
+
+
 def test_fit_cuts_material_to_leave_room_for_the_answer():
     built = []
 

@@ -34,6 +34,7 @@ import socket
 import sys
 import time
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 MODEL, CODE, USER = "model", "code", "user"
@@ -442,23 +443,56 @@ class NoTerminal(Terminal):
 def is_local(url: str, resolve=socket.getaddrinfo) -> bool:
     """A model endpoint on this machine: every address the host resolves to is loopback. A name is
     resolved, not trusted by its spelling (`x.localhost` can point anywhere) (S6)."""
-    import ipaddress
-    from urllib.parse import urlsplit
-    host = (urlsplit(url).hostname or "").lower()
-    if not host:
-        return False
+    return _loopback(url, resolve) is not None
+
+
+def local_url(url: str, resolve=socket.getaddrinfo) -> str | None:
+    """The URL of an endpoint on this machine with the address that was checked in place of its name, or
+    None when it is not on this machine. Whoever did not get the URL from the user connects to this one:
+    a name can resolve to another host the next time it is asked (review 4, S12). Of several addresses
+    (localhost is often 127.0.0.1 and ::1) it is the one where something listens, as a client would find it."""
+    here = _loopback(url, resolve)
+    if here is None:
+        return None
+    u, addrs = here
+    ips = sorted(dict.fromkeys(addrs), key=lambda a: ":" in a)
+    port = u.port or (443 if u.scheme == "https" else 80)
+    ip = next((a for a in ips if _listens(a, port)), ips[0]) if len(ips) > 1 else ips[0]
+    if ip == (u.hostname or "").lower():
+        return url
+    user, at, _ = u.netloc.rpartition("@")  # a sign-in written in the URL goes to the checked address too
+    return u._replace(netloc=user + at + (f"[{ip}]" if ":" in ip else ip) + (f":{u.port}" if u.port else "")).geturl()
+
+
+def _listens(ip: str, port: int) -> bool:
     try:
-        return ipaddress.ip_address(host).is_loopback
+        socket.create_connection((ip, port), timeout=1).close()
+        return True
+    except OSError:
+        return False
+
+
+def _loopback(url: str, resolve: Any) -> tuple[Any, list[str]] | None:
+    """(the URL's parts, the addresses of its host) when all of them are this machine, else None."""
+    import ipaddress
+    try:
+        u = urlsplit(url)
+        host, _ = (u.hostname or "").lower(), u.port  # a port that is no number raises here
+    except ValueError:
+        return None
+    if not host:
+        return None
+    try:
+        return (u, [host]) if ipaddress.ip_address(host).is_loopback else None
     except ValueError:
         pass
     try:
-        addrs = {ai[4][0] for ai in resolve(host, None)}
-    except (OSError, UnicodeError):
-        return False
-    try:
-        return bool(addrs) and all(ipaddress.ip_address(a.split("%")[0]).is_loopback for a in addrs)
-    except ValueError:
-        return False
+        addrs = [ai[4][0].split("%")[0] for ai in resolve(host, None)]
+        if not addrs or not all(ipaddress.ip_address(a).is_loopback for a in addrs):
+            return None
+    except (OSError, UnicodeError, ValueError):
+        return None
+    return u, addrs
 
 
 def main_grant(action: str, for_: str | None = None, uses: int = 1, minutes: int | None = None) -> int:

@@ -56,6 +56,9 @@ _DEBUG = (r"\b(?:ptrace|IsDebuggerPresent|CheckRemoteDebuggerPresent|NtQueryInfo
           r"NtQueryObject|CsrGetProcessId|GetThreadContext|pushf[dq]?|ProcessHeap|RtlGetCurrentPeb)\b|"
           r"\{returns the \d+-bit PEB\}|\b0x7ffe02d4\b|\bgs:\[0x60\]|\bfs:\[0x30\]|"
           r"debugger check|\{[^}]*debugger[^}]*\}")
+# "detects a debugger", "checks for debuggers", "tests whether an attached debugger"
+_SEEKS = (r"(?:detect(?:s|ing)?|(?:check|test|look|prob|scan|search)(?:s|es|e|ing)? (?:for|whether|if)) "
+          r"(?:(?:a|an|the|any|attached|running|known) )*")
 _VM = (r"\bcpuid\b|hypervisor|\bvirtuali[sz]\w*|\bVM\b|\{[^}]*virtual machine[^}]*\}|\bVBox\w*|VMware|QEMU|\bvmci\b|"
        r"\b(?:GetTickCount\w*|QueryPerformanceCounter|rdtsc|clock_gettime|gettimeofday|sleep|usleep|nanosleep|Sleep\w*)\b")
 _TIME = (r"\b(?:rdtsc|clock_gettime|clock|time|gettimeofday|GetTickCount\w*|QueryPerformanceCounter|GetSystemTime\w*|"
@@ -140,11 +143,11 @@ ROLES: tuple[Role, ...] = (
     # a copy without a bound overflows a buffer; only a call that runs a command can have one injected
     Role("command-injection", _rx(r"\b(?:command|shell|os command) injection\b(?!\s+or\b)"),
          _rx(_EXEC), "a cited call that runs a command (system, popen, exec)"),
-    Role("anti-debug", _rx(r"\b(?:anti-?debug\w*|debugger (?:check|detection)|detects? (?:a |the |an attached )?debugger|"
+    Role("anti-debug", _rx(r"\b(?:anti-?debug\w*|debugger (?:check|detection)|" + _SEEKS + r"debuggers?|"
                            r"(?:being|is being) debugged)\b"),
          _rx(_DEBUG), "a cited debugger check (ptrace, IsDebuggerPresent, PEB BeingDebugged, rdtsc)"),
-    Role("anti-vm", _rx(r"\b(?:anti-?vm|vm (?:check|detection)|virtual machine (?:check|detection)|detects? (?:a |the )?"
-                        r"(?:vm|virtual machine|hypervisor|sandbox|emulator)|sandbox (?:evasion|detection|check)|anti-?(?:sandbox|emulation))\b"),
+    Role("anti-vm", _rx(r"\b(?:anti-?vm|vm (?:check|detection)|virtual machine (?:check|detection)|" + _SEEKS +
+                        r"(?:vm|virtual machine|hypervisor|sandbox|emulator)s?|sandbox (?:evasion|detection|check)|anti-?(?:sandbox|emulation))\b"),
          _rx(_VM), "a cited cpuid, timing, sleep or VM-artifact line"),
     Role("anti-analysis", _rx(r"\b(?:anti-?analysis|evasion|evades?|hostile environment)\b"),
          _rx(_VM + "|" + _DEBUG), "a cited debugger, cpuid, timing or VM-artifact check"),
@@ -227,6 +230,16 @@ _LITERAL_RE = re.compile(r'"(?:[^"\\\n]|\\.)*"')
 _PEB_LOAD = re.compile(r"\b(?:gs:\[0x60\]|fs:\[0x30\])")
 _PEB_INTO = re.compile(r"0x[0-9a-f]+: mov ([re][a-ds][xi]|r\d+), (?:[qd]word ptr )?(?:gs:\[0x60\]|fs:\[0x30\])")
 _VOLATILE = {"rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "eax", "ecx", "edx"}
+
+
+# a name on a line of code, <like this>, with a space in it
+_SPACED_NAME = re.compile(r"<(?=\S)[^<>\n]*\s[^<>\n]*(?<=\S)>")
+
+
+def _names_as_words(text: str) -> str:
+    """text with every name made one word: the sample's author picks the names, so a function called
+    "debugger check" must not read as maid's own note that says so."""
+    return _SPACED_NAME.sub(lambda m: re.sub(r"\s+", "_", m[0]), text)
 
 
 def _no_prose(text: str) -> str:
@@ -407,6 +420,7 @@ def check(claim: dict, recs: list[dict]) -> list[str]:
         subj = _subject(t, t.find(words), code_recs)
         own = "\n".join(ln for r in subj for ln in r["text"].splitlines() if not CANARY_RE.search(ln))
         ground = re.sub(r"\b__(\w+?)_chk\b", r"\1", "\n".join((quoted, concl, own)))  # __memcpy_chk is memcpy
+        ground = _names_as_words(ground)
         if role.id in CALL_ROLES:
             ground = _no_prose(ground)
         if role.id in ("anti-debug", "anti-analysis") and (

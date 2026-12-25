@@ -59,36 +59,6 @@ JUDGE_SYSTEM = ("You check reverse-engineering claims against tool output. Answe
                 "braces on a line are correct: do not argue against them. Dispute a claim for what its own "
                 "words get wrong, not for detail it leaves out. Write the reason first, then the verdict. "
                 + UNTRUSTED_NOTE)
-# Experimental (docs/ACCURACY.md, "abstaining judge"): with MAID_JUDGE_ABSTAIN=1 the judge answers
-# supported, contradicted or not shown, and only "contradicted" strikes. A 4B judge struck true claims
-# about as often as false ones (struck claims were 53% true), mostly for "going beyond the evidence";
-# this keeps those, marked unjudged, and leaves striking to a shown contradiction. Off until measured.
-ABSTAIN_ENV = "MAID_JUDGE_ABSTAIN"
-ABSTAIN_VERDICTS = {"supported": True, "contradicted": False, "not shown": None}
-JUDGE_ABSTAIN_NOTE = (" Answer with one of three verdicts. supported: the lines show what the claim says. "
-                      "contradicted: a line shows that a detail of the claim is wrong (another address, register, "
-                      "number, order, branch or callee than the claim says). not shown: the lines neither show "
-                      "it nor contradict it. Use contradicted only when you can point to the line that "
-                      "disagrees; a claim that goes beyond the evidence without a line against it is not shown.")
-
-
-def _abstain_system() -> str:
-    """JUDGE_SYSTEM with its two-way opening (true only if shown, else false) swapped for the three
-    verdicts; every detail rule after it stays."""
-    head = JUDGE_SYSTEM.index("Check every concrete detail")
-    return "You check reverse-engineering claims against tool output." + JUDGE_ABSTAIN_NOTE + " " + JUDGE_SYSTEM[head:]
-
-
-def judge_abstains(model: Any = None) -> bool:
-    """Whether the judge answers with three verdicts. `--judge-abstain on|off` sets it on the judging
-    model (`judge_abstain`), so an A/B run is two commands that differ in one flag and the run records
-    which arm it was; a model with no setting follows $MAID_JUDGE_ABSTAIN, as before the flag."""
-    own = getattr(model, "judge_abstain", None)
-    if isinstance(own, bool):
-        return own
-    return os.environ.get(ABSTAIN_ENV, "").strip().lower() in ("1", "true", "yes", "on")
-
-
 RECORD_ENV = "MAID_RECORD_DIR"  # bench/finetune: every request and reply, as JSON lines, one file per process
 
 
@@ -133,7 +103,7 @@ MIN_JUDGE_CHARS = 2000
 
 def judge_cap(model) -> int:
     """The most evidence one judge call holds: the run's setting, placed on the model that judges
-    (cli._votes: `--judge-chars`, `--limits`), else the default."""
+    (cli._settings: `--judge-chars`, `--limits`), else the default."""
     n = getattr(model, "judge_evidence_chars", None)
     return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else JUDGE_EVIDENCE_CHARS
 
@@ -234,6 +204,7 @@ class OpenAICompatModel:
         self.reason_first = reason_first
         self.retry_delays = RETRY_DELAYS
         self.usage = Usage()
+        self._weights: str | None = None  # weights()
         self.session = requests.Session()
         from .authority import is_local
         if is_local(self.base_url):  # a local server: no proxy from the environment may sit in between
@@ -268,17 +239,16 @@ class OpenAICompatModel:
         return n if isinstance(n, int) and not isinstance(n, bool) and 0 < n <= 64 else None
 
     def _chat(self, messages: list[dict], schema: dict, max_tokens: int | None = None, retry: bool = True,
-              kind: str = "act", meta: dict | None = None, purpose: str = "author", seed: int | None = None,
-              temperature: float | None = None) -> dict:
+              kind: str = "act", meta: dict | None = None, purpose: str = "author") -> dict:
         body = {
             "model": self.model,
             "messages": messages,
-            "temperature": self.temperature if temperature is None else temperature,
+            "temperature": self.temperature,
             "max_tokens": max_tokens or self.max_tokens,
             "response_format": {"type": "json_schema", "json_schema": {"name": "step", "strict": True,
                                                                         "schema": schema}},
             "chat_template_kwargs": {"enable_thinking": False},
-            "seed": self.seed if seed is None else seed,
+            "seed": self.seed,
             "cache_prompt": True,  # llama-server reuses the KV cache for the prompt's unchanged prefix (M2.3)
         }
         for k in getattr(self, "_refused", ()):  # fields this server turned down once (see _post_tolerant)
@@ -293,7 +263,7 @@ class OpenAICompatModel:
                 budget = body["max_tokens"]
                 if retry:  # a cut-off reply is never valid JSON: ask once more with twice the room
                     return self._chat(messages, schema, max_tokens=2 * budget, retry=False, kind=kind, meta=meta,
-                                      purpose=purpose, seed=seed, temperature=temperature)
+                                      purpose=purpose)
                 raise ModelError(f"model reply cut off at {budget} tokens")
             out = json.loads(choice["message"]["content"])
         except (requests.RequestException, KeyError, IndexError, ValueError) as e:
@@ -303,9 +273,7 @@ class OpenAICompatModel:
         problem = schemacheck.check(out, schema)
         if problem:  # a server that ignores response_format (mlx_lm.server, Ollama's MLX engine) gets here
             raise ModelError(f"model reply breaks the schema: {problem[:200]}")
-        record(kind, messages, schema, out, {"model": self.model, "seed": self.seed if seed is None else seed,
-                                             **({"temperature": temperature} if temperature is not None else {}),
-                                             **(meta or {})})
+        record(kind, messages, schema, out, {"model": self.model, "seed": self.seed, **(meta or {})})
         return out
 
     def _count(self, purpose: str, reply: Any, seconds: float) -> None:
@@ -357,19 +325,14 @@ class OpenAICompatModel:
             if delay is None:
                 break
             time.sleep(delay)
+        self._weights = None
         raise ModelUnavailable(f"model server {self.base_url} unavailable: {last}")
 
-    def act(self, messages: list[dict], schema: dict, ctx: Any = None, seed: int | None = None,
-            temperature: float | None = None) -> dict:
-        """One writer step. seed and temperature override the model's own for this call only
-        (self-consistency samples, vote.py); the defaults keep a run repeatable."""
+    def act(self, messages: list[dict], schema: dict, ctx: Any = None) -> dict:
+        """One writer step."""
         task = getattr(ctx, "task", None)
         kind = task.get("kind") if isinstance(task, dict) else None
         # summaries over other tasks' notes are the decomposition's own cost: counted apart
-        if seed is not None:  # a self-consistency sample (vote.py): straight to JSON, its own seed and temperature
-            return self._chat(messages, schema, purpose="vote", seed=seed, temperature=temperature,
-                              meta={"task": task.get("id"), "attempt": task.get("attempts")}
-                              if isinstance(task, dict) else None)
         purpose = "summary" if kind in SUMMARY_KINDS else "author"
         meta = {"task": task.get("id"), "attempt": task.get("attempts")} if isinstance(task, dict) else None
         if self.reason_first and len(messages) == 2:  # a step, not a repair round (that carries its claim)
@@ -422,9 +385,17 @@ class OpenAICompatModel:
         record("judge-code", messages, {}, reply, {"model": self.model, "seed": self.seed})
         return reply
 
-    def judge_sure(self, claim: str, evidence: Any) -> float | None:
-        """How sure the model is that the claim is right, 0 to 1, or None for no answer. evidence(n): the
-        evidence text within 1/n of the room; a prompt the server refuses is asked again at half."""
+    def weights(self) -> str:
+        """The model file the server says it runs (/props), or "" when it does not say. Asked once, and
+        again after an outage: another model may have come back."""
+        if self._weights is None:
+            path = (self.props() or {}).get("model_path")
+            self._weights = os.path.basename(path.replace("\\", "/").rstrip("/")) if isinstance(path, str) else ""
+        return self._weights
+
+    def judge_sure(self, claim: str, evidence: Any) -> tuple[float | None, str]:
+        """(how sure the model is that the claim is right, 0 to 1, or None for no answer; which model it is).
+        evidence(n): the evidence text within 1/n of the room; a prompt the server refuses is asked again at half."""
         from . import codejudge
         err: ModelError | None = None
         for share in (1, 2):
@@ -437,7 +408,9 @@ class OpenAICompatModel:
             except ModelError as e:
                 err = e
                 continue
-            return None if right is None or wrong is None else (right + 1 - wrong) / 2
+            # the name asked for says nothing of the file behind it, so it must not read like one (unsure.measured)
+            by = self.weights() or f"{self.model} (the name asked for; the server does not say which file it runs)"
+            return None if right is None or wrong is None else (right + 1 - wrong) / 2, by
         raise codejudge.NoProbabilities(str(err), always=False)  # the first judge has its own budget and retry
 
     def judge_explained(self, claims: list[dict], evidence: list[str]) -> list[tuple[bool | None, str, str]]:
@@ -446,13 +419,10 @@ class OpenAICompatModel:
         n = len(claims)
         # reason and line come before the verdict: a constrained decoder writes the properties in schema
         # order, so the model reads the evidence back before it commits to true or false
-        abstain = judge_abstains(self)
-        verdict = ({"verdict": {"type": "string", "enum": list(ABSTAIN_VERDICTS)}} if abstain
-                   else {"supported": {"type": "boolean"}})
         item = {"type": "object", "properties": {
             "reason": {"type": "string", "maxLength": 200},
-            "line": {"type": "string", "maxLength": 160}, **verdict},
-            "required": ["reason", "line", *verdict], "additionalProperties": False}
+            "line": {"type": "string", "maxLength": 160}, "supported": {"type": "boolean"}},
+            "required": ["reason", "line", "supported"], "additionalProperties": False}
         schema = {"type": "object", "properties": {"verdicts": {"type": "array", "items": item,
                                                                 "minItems": n, "maxItems": n}},
                   "required": ["verdicts"], "additionalProperties": False}
@@ -467,7 +437,7 @@ class OpenAICompatModel:
         # a prompt past the server's context (HTTP 400) or a reply cut off; then say there is none.
         for share in (budget, budget // 2):
             msgs = [
-                {"role": "system", "content": (_abstain_system() if abstain else JUDGE_SYSTEM)
+                {"role": "system", "content": JUDGE_SYSTEM
                  + " Give one verdict per claim, in order, with a short reason and the evidence line it rests on."},
                 {"role": "user", "content": "EVIDENCE:\n" + fence("evidence", fit_evidence(evidence, share))
                  + f"\n\nCLAIMS:\n{fence('claims', listed)}\n\nFor each claim: read the records it cites, then "
@@ -490,14 +460,8 @@ class OpenAICompatModel:
             if not isinstance(v, dict):
                 res.append((None, "", ""))
                 continue
-            reason, line = str(v.get("reason", ""))[:160], str(v.get("line", ""))[:160]
-            if abstain:
-                ok = ABSTAIN_VERDICTS.get(v.get("verdict"))
-                if v.get("verdict") == "not shown":  # abstained: kept, marked unjudged with this reason
-                    reason = ("abstained: " + reason)[:160]
-            else:
-                ok = v.get("supported")
-            res.append((ok if isinstance(ok, bool) else None, reason, line))
+            ok = v.get("supported")
+            res.append((ok if isinstance(ok, bool) else None, str(v.get("reason", ""))[:160], str(v.get("line", ""))[:160]))
         return res
 
     def context_tokens(self) -> int | None:
@@ -584,8 +548,8 @@ class FallbackModel:
             return out
         raise err or ModelUnavailable("no model answered")
 
-    def act(self, messages: list[dict], schema: dict, ctx: Any = None, **sampling) -> dict:
-        return self._call("act", messages, schema, ctx, **sampling)
+    def act(self, messages: list[dict], schema: dict, ctx: Any = None) -> dict:
+        return self._call("act", messages, schema, ctx)
 
     def judge(self, claim: dict, evidence: list[str]) -> bool | None:
         return self._call("judge", claim, evidence)
@@ -593,7 +557,10 @@ class FallbackModel:
     def judge_all(self, claims: list[dict], evidence: list[str]) -> list[bool | None]:
         return self._call("judge_all", claims, evidence)
 
-    def judge_sure(self, claim: str, evidence: Any) -> float | None:
+    def weights(self) -> str:
+        return self.models[0].weights() if hasattr(self.models[0], "weights") else ""
+
+    def judge_sure(self, claim: str, evidence: Any) -> tuple[float | None, str]:
         from .codejudge import NoProbabilities, usable
         if not all(usable(m) for m in self.models):
             raise NoProbabilities("a model of the pair cannot be asked this way")

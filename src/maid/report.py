@@ -7,7 +7,7 @@ import os
 import re
 import sqlite3
 
-from . import callgraph, explain, feedback, spec, unsure
+from . import callgraph, explain, feedback, recheck, spec, unsure
 from . import status as grades
 from .board import TIME_LIMIT_NOTE
 from .bottomup import MECHANICAL
@@ -29,6 +29,7 @@ def collect(con: sqlite3.Connection) -> dict:
                                                  t["lo"] or 0, t["id"]))
     out = []
     verdicts, sha = feedback.applied(con), get_meta(con, "sha256") or ""
+    scorer = _scorer(con)
     for t in tasks:
         th = board.thread(t["id"])
         claims = [dict(m["body"]["claim"], by=m["body"].get("by", "model")) for m in th
@@ -62,7 +63,7 @@ def collect(con: sqlite3.Connection) -> dict:
                     else:
                         # code's fields come from the restored claim; the judge's label it had stays
                         c = m["body"]["claim"]
-                        keep = {k: v for k, v in mk.get(c["claim"], {}).items() if k in ("judge", "judge_reason", "sure")}
+                        keep = {k: v for k, v in mk.get(c["claim"], {}).items() if k in recheck.JUDGE_MARKS}
                         mk[c["claim"]] = {**keep, **{k: c[k] for k in ("check", "kind", "confidence") if k in c}}
             claims = [dict(c, **mk[c["claim"]]) if c["claim"] in mk else c for c in claims]
             gone = {d["claim"] for d in disputed}
@@ -77,6 +78,7 @@ def collect(con: sqlite3.Connection) -> dict:
                       if c["claim"] in mk else c for c in claims]
             claims, disputed = feedback.annotate(con, {**t, "name": t["payload"].get("name")}, claims, disputed,
                                                   verdicts, sha)
+            claims = [dict(c, sure_by=scorer) if c.get("sure") is not None and "sure_by" not in c else c for c in claims]
             claims = [dict(c, unsure=why) if (why := unsure.reason(c)) else dict(c, is_sure=True) if unsure.is_sure(c)
                       else c for c in claims]
         out.append({"id": t["id"], "kind": t["kind"], "key": t["key"], "state": t["state"],
@@ -117,6 +119,17 @@ def collect(con: sqlite3.Connection) -> dict:
             "judge_self": get_meta(con, "judge_self") == "yes",
             "limits": _limits(con), "dynamic": _dynamic(con),
             "memory_safe": _memory_safe(con), "spec": spec.load(con), "explained": explain.load(con)}
+
+
+def _scorer(con) -> str:
+    """The model file that judged a run from before the scores said so, from the run's pins; "" when
+    more than one model could have."""
+    try:
+        pins = json.loads(get_meta(con, "model_pin") or "null") or {}
+        path = ((pins.get("judge") or pins.get("author") or {}).get("server") or {}).get("model_path")
+    except (ValueError, AttributeError):
+        return ""
+    return os.path.basename(path.replace("\\", "/").rstrip("/")) if isinstance(path, str) else ""
 
 
 def _memory_safe(con) -> str:
@@ -227,6 +240,11 @@ def _summary(data: dict) -> list[str]:
     return out
 
 
+def refuted(c: dict) -> bool:
+    """Is a disputed claim struck out? Code or the critic refuted it; one that only the judge doubts stays, as unsure."""
+    return (c.get("check") or {}).get("result") == "refuted" or c.get("struck_by") not in (None, "judge")
+
+
 def model_only(data: dict) -> str:
     """The model's claims alone, by task: the view that the rules' many facts otherwise bury (U2)."""
     lines = [f"# maid report, model claims only: {os.path.basename(data['binary']['path'] or '?')}", ""]
@@ -244,7 +262,7 @@ def model_only(data: dict) -> str:
             lines.append(f"- **{_md(c['claim'])}** _({c['kind']}, {c.get('confidence', 'medium')}{mark})_")
             lines += [f"  - {_cite(ci)}" for ci in c["cites"]]
         for c in gone:
-            if (c.get("check") or {}).get("result") == "refuted" or c.get("struck_by") not in (None, "judge"):
+            if refuted(c):
                 lines.append(f"- ~~{_md(c['claim'])}~~ _({_md(c.get('judge_reason') or 'struck')})_")
             else:
                 lines.append(f"- {_md(c['claim'])} _(**unsure**, judge disputes: {_md(c.get('judge_reason') or 'no reason given')}; "
@@ -296,7 +314,7 @@ def _model_lines(data: dict) -> list[str]:
     if line:
         out.append(line)
     mine = [c for t in data["tasks"] for c in t["claims"] + t.get("disputed", []) if c.get("by", "model") == "model"
-            and (c.get("check") or {}).get("result") != "refuted" and c.get("struck_by") in (None, "judge")
+            and not refuted(c)
             and c.get("analyst") != "wrong"]
     odd = sum(1 for t in data["tasks"] for c in t.get("disputed", []) if any(c is x for x in mine))
     n = odd + sum(1 for c in mine if c.get("unsure"))
@@ -307,6 +325,16 @@ def _model_lines(data: dict) -> list[str]:
     if n:
         out.append(f"- **sure of {n} of the model's {len(mine)} claims**: they are marked **sure**. That is a high score "
                    "from the model's second look at the whole code, not a proof")
+    other = [c for c in mine if (c.get("sure") or 0) >= unsure.SURE and not unsure.measured(c.get("sure_by"))
+             and not c.get("unsure") and c.get("struck_by") is None]
+    if other:
+        by = ", ".join(sorted({c.get("sure_by") or "an unnamed model" for c in other}))
+        out.append(f"- **{len(other)} claim{'s' if len(other) != 1 else ''} scored {unsure.SURE:.2f} or more by {_md(by)}** "
+                   "and not marked **sure**: how often such a score is right was measured on Qwen3.5-9B Q4_K_M only")
+    swayed = sum(1 for c in mine if c.get("swayed"))
+    if swayed:
+        out.append(f"- **{swayed} claim{'s' if swayed != 1 else ''} whose score the program's own text may have moved**: a string or "
+                   "name in the code speaks to whoever checks it. The lower score counts, and none is marked **sure**")
     n = unjudged(data)
     if n:
         out.append(f"- **{n} claim{'s' if n != 1 else ''} unjudged**: the entailment check gave no verdict; "
@@ -393,10 +421,12 @@ def _explained(data: dict) -> list[str]:
     x = data.get("explained")
     if not x:
         return []
+    by = sorted({c["sure_by"] for p in x["parts"] for c in p["claims"] if c.get("sure_by")})
     out = ["## Explained by the model (experimental)", "",
            "The model wrote these sentences from the computed records they cite. Each passed the validator, and "
            + (f"the judge scored it {x['counts']['keep']:.2f} or more" if any("sure" in c for p in x["parts"] for c in p["claims"])
-              else "the judge agreed with it") + "; the others are counted, not shown.", ""]
+              else "the judge agreed with it") + "; the others are counted, not shown."
+           + (f" That cut was measured on another model than this run's judge ({_md(', '.join(by))})." if by and not all(map(unsure.measured, by)) else ""), ""]
     for part, title in (("program", "The program"), ("option", "Its options")):
         rows = [p for p in x["parts"] if p["part"] == part]
         if rows:

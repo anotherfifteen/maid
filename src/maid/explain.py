@@ -263,17 +263,27 @@ class Maker:
 
 
 # ---------------------------------------------------------------- asking
-def _judge(store: EvidenceStore, model: Any, claims: list[dict], evs: list[str]) -> list[tuple[bool | None, float | None]]:
-    """(passes, score) per claim. The records the writer read are the evidence, the one the job is about first."""
+def _judge(store: EvidenceStore, model: Any, claims: list[dict], evs: list[str]) -> list[tuple[bool | None, dict]]:
+    """(passes, the score and whose it is) per claim. The records the writer read are the evidence, the one the
+    job is about first. As in codejudge.judge, what the program's own text says for a claim does not count for it."""
     texts = [store.preview(e, 4000) for e in reversed(evs)]
     if codejudge.usable(model):
         room = min(codejudge.CODE_CHARS, int(model.judge_chars(64, 400))) if hasattr(model, "judge_chars") else codejudge.CODE_CHARS
+        views = [texts, [codejudge.hidden(x) for x in texts]] if codejudge.addressed(texts) else [texts]
         try:
-            got = [model.judge_sure(c["claim"], lambda share: fit_evidence(texts, room // share)) for c in claims]
-            return [(None if s is None else s >= KEEP, None if s is None else round(s, 4)) for s in got]
+            out: list[tuple[bool | None, dict]] = []
+            for c in claims:
+                got = [model.judge_sure(c["claim"], lambda share, v=v: fit_evidence(v, room // share)) for v in views]
+                if any(s is None for s, _ in got):
+                    out.append((None, {}))
+                    continue
+                s, by = min(got)
+                swayed = max(got)[0] - s > codejudge.SWAY or len({m for _, m in got}) > 1
+                out.append((s >= KEEP and not swayed, {"sure": round(s, 4), "sure_by": by, **({"swayed": True} if swayed else {})}))
+            return out
         except codejudge.NoProbabilities:
             pass
-    return [(v, None) for v in model.judge_all(claims, texts)]
+    return [(v, {}) for v in model.judge_all(claims, texts)]
 
 
 def ask(store: EvidenceStore, known: set[str], model: Any, judge: Any, job: Job, budget: int) -> dict:
@@ -285,7 +295,7 @@ def ask(store: EvidenceStore, known: set[str], model: Any, judge: Any, job: Job,
     res = run_agent(ctx, model, OptionCheck(v, ev, job.names) if job.part == "option" else v, max_steps=2)  # type: ignore[arg-type]
     claims = res.accepted[:job.most]
     got = _judge(store, judge, claims, job.evidence) if claims else []
-    return {"claims": [dict(c, shown=ok is True, **({"sure": s} if s is not None else {})) for c, (ok, s) in zip(claims, got)],
+    return {"claims": [dict(c, shown=ok is True, **score) for c, (ok, score) in zip(claims, got)],
             "rejected": [{"claim": str((r.get("claim") or {}).get("claim", ""))[:400], "errors": r["errors"][:2]} for r in res.rejected + res.dropped
                          if isinstance(r.get("claim"), dict)][:12],
             "errors": res.tool_errors[:2]}

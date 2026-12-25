@@ -15,6 +15,7 @@ maid evidence  print one evidence record (reopen a citation)
 maid payload   write the payloads a run decoded to files (for a separate maid run)
 maid report    regenerate report.md and report.json
 maid spec      compute what each function takes, returns, changes and calls, and what each option does
+maid explain   have a model explain each option and the whole program from that (experimental)
 maid serve     start a local model server (llama-server, or MLX on a Mac) if it fits in memory, under a cap
 maid mcp       serve maid's tools over MCP (stdio)
 maid xcheck    compare maid's reading with Capstone, LIEF, rizin and angr (memory safety off only)
@@ -121,8 +122,7 @@ These apply to `run`, `eval` and `worker`.
 | `--fallback-endpoint URL`, `--fallback-model-name NAME` | a server used while the main one is unavailable (for example a 4B on the CPU) |
 | `--record-dir DIR` | append every model request and reply to `DIR/<pid>.jsonl`; fine-tuning data ([FINETUNE.md](FINETUNE.md)). The files hold the sample's text |
 | `--replay-dir DIR` | answer every model request from the recording in `DIR` (made with `--record-dir`) instead of a server: a recorded run goes through today's validator, checks, review and report with no model. A request is matched by its messages, else by the same step of the same task; one the recording lacks counts as a bad reply (`replaymodel.py`) |
-| `--judge-style code\|cited` | `code` (default): the judge reads the whole function, answers yes or no, and maid uses how sure it is. Needs a local server that returns token probabilities, as llama-server does; with any other the judge falls back to `cited`: the cited lines, a written reason, a verdict. `--judge-abstain on` and `--judge-votes` above 1 are settings of `cited` and select it. `$MAID_JUDGE_STYLE` sets the default ([ACCURACY.md](ACCURACY.md), iteration 10) |
-| `--judge-abstain on\|off` | `on`: the judge answers supported, contradicted or not shown, and only a contradiction it can point to strikes a claim; "not shown" keeps it, marked unjudged. `off` (default): supported or not. The setting is recorded in the model pin. Default follows `$MAID_JUDGE_ABSTAIN` ([ACCURACY.md](ACCURACY.md), iteration 7) |
+| `--judge-style code\|cited` | `code` (default): the judge reads the whole function, answers yes or no, and maid uses how sure it is. Needs a local server that returns token probabilities, as llama-server does; with any other the judge falls back to `cited`: the cited lines, a written reason, a verdict. `$MAID_JUDGE_STYLE` sets the default ([ACCURACY.md](ACCURACY.md), iteration 10) |
 | `--values on\|off` | `on`: each function task also gets a `values.view` record computed by symbolic execution: what each call receives and where the value comes from, which stack buffers are written, what the function returns (`values.py`). Each part of a long function gets one too: which branches lead into the part, what registers hold at its first instruction on every path, its branches as conditions, what its calls receive. Default `on` with a local model, `off` with the rules or a hosted provider; a replay follows its recording. Measured together with `--reason-first` ([ACCURACY.md](ACCURACY.md), iteration 12) |
 | `--limits small\|large` | The sizes that fit the model (`limits.py`). `small` (default) is what a 9B with 16K tokens of context holds: 16,000 characters of evidence a prompt, 4 model claims a task, long functions read in parts of 128 instructions, 16,000 characters of evidence a judge call. `large` is for a model served with 64K tokens of context or more: 96,000 characters, 8 claims, parts of 768 instructions, 96,000 characters. `large` is sized by arithmetic, not yet by a graded run. Stored on the board, so every worker uses the same values and `--resume` keeps them. `$MAID_LIMITS` sets the default |
 | `--prompt-chars N`, `--max-claims N`, `--part-insns N`, `--judge-chars N` | One limit each, over `--limits`. A part must fit the prompt whole: `--part-insns N` needs `--prompt-chars` of about 125 × N, and maid says so instead of showing part of a part. `--part-insns` cannot change on `--resume` (the parts are planned once). With limits other than the defaults, a run stops at the start when the model server states a context too small for them |
@@ -227,6 +227,8 @@ gave no verdict, or, with `--judge-style cited`, it says many things at once. Th
 ([ACCURACY.md](ACCURACY.md), iteration 9). One marked **sure** scored 0.85 or more when the judge read the whole
 function; on 8 unread real tools 87 of 96 such claims were true, and 68 of 70 on generated test programs
 (iteration 11). It is a rate, not a proof. A claim with neither mark is in between: 44 of 64 true on the same tools.
+The rate is known for Qwen3.5-9B Q4_K_M, the default, so only a server that says it runs that file gets the mark; a report
+by another model counts its high scores in one line instead.
 
 ## maid recheck
 
@@ -249,6 +251,25 @@ maid recheck --db out/maid.db --dry-run    # say what would change, write nothin
 maid recheck --db out/maid.db --force      # check every claim again, ignoring stored verdicts
 maid recheck --db out/maid.db --symbolic off --binary path/to/file
 ```
+
+## maid explain
+
+Experimental, and off in `maid run` until it is measured on programs nobody here has seen. A model reads the computed
+description and writes what each command-line option does for the user, followed from where the program reads it to
+what it changes, and a report on the whole program: what it is for, what it reads and writes, what can go wrong,
+how main works and what its biggest functions do.
+
+```bash
+maid explain path/to/file --db out/maid.db --model openai --endpoint http://127.0.0.1:8080/v1   # a finished run
+maid run path/to/file --option-paths on --program-report on --model openai ...                  # at the end of a new one
+```
+
+Each sentence cites the computed records and goes through the same validator as every claim. A sentence about an
+option must name it and cite its path, and may not say that an option causes what happens without it. Then the judge
+scores the sentence against the records, and the report shows it from 0.85 up. The rest are counted there, and kept
+in report.json. No claim of the run changes. `--option-paths off` or `--program-report off` leaves one part out,
+`--seconds` sets the time limit (default 3600). It takes one model call for each option and part, and two for each
+sentence to judge.
 
 ## maid spec
 
@@ -396,6 +417,8 @@ the first `--show` survivors of each. `maid judgebench` is the same question for
 
 ```
 maid accuracy sheet --db run/maid.db --out claims.jsonl [--size 100] [--seed 1] [--known BANK.jsonl ...]
+maid accuracy sheet --blind --runs ARM/PROGRAM/maid.db ... --out sheet.jsonl [--size 12]   # marks and arms go to sheet.key.json
+maid accuracy score sheet.jsonl --key sheet.key.json       # each arm's rate, and the target
 maid accuracy score claims.jsonl [--label TEXT] [--json] [--log docs/ACCURACY.md --log-model M --log-binary B]
 maid accuracy replay BANK.jsonl --db RUN.db [--binary FILE] [--out FILE] [model options]
 maid accuracy compare REPLAYED.jsonl [--field kept] [--other-field replay_kept]   # two gates, same claims
@@ -414,7 +437,7 @@ fills in verdicts a `--known` bank already has. `score` prints the truth rate of
 claims, of the kept ones, and how many false and true claims the judge disputed;
 `--log` appends a row to the results log. `replay` runs today's validator, and with a model
 today's judge, on a graded bank against its run's evidence, so a change to the gate is measured
-without a new run; it takes the model options, `--judge-votes` included. With `--binary`, the symbolic
+without a new run; it takes the model options. With `--binary`, the symbolic
 checks run too (`--symbolic off` to leave them out), so
 their effect is measured the same way; every row the gate scores gets `signals`, and with
 `--calibration` (a file from `calibrate`, a measurement tool: runs no longer use it) a `score`
@@ -435,17 +458,6 @@ another name). `signals` gives the AUROC of each per-claim score and the kept tr
 share of claims kept. `split` writes calibration and test halves that share no function and no
 claim text. `graders` measures two gradings of the same claims against each other. `plan` says how
 many graded claims a target needs.
-
-`--author-votes N` (any command with model options, or `$MAID_AUTHOR_VOTES`; 1 to 9) is
-self-consistency for the writer: each claim batch is asked for N - 1 more times at temperature
-0.7 with other seeds, and a behaviour, identity or hypothesis claim is kept only when at least
-half the batches make it (data and relation claims are not voted on). It costs about N times the
-writer's time on claim steps. Default 1 until a graded run shows the gain (see
-[ACCURACY.md](ACCURACY.md), iteration 5).
-
-`--judge-votes N` (any command with model options, or `$MAID_JUDGE_VOTES`) asks the judge N times,
-each with the claims in another order and another seed, and strikes a claim only when every answer disputes it.
-Default 1.
 
 ## maid selfplay
 

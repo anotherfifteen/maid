@@ -24,8 +24,7 @@ What differs, and why:
   the user's confirmation (the `remote-endpoint` grant, authority.py) before the first request and
   prints EGRESS_WARNING. OpenAI requests are sent with store=false.
 - No temperature or seed: current Claude models reject sampling parameters, and OpenAI's reasoning
-  models ignore or reject them. Runs are not bit-for-bit repeatable; self-consistency samples
-  (--author-votes) differ by the model's own sampling.
+  models ignore or reject them. Runs are not bit-for-bit repeatable.
 - Thinking is on (it cannot be turned off on Claude Opus 5.5); `--effort` sets how much. The
   plain-text reason-first step (--reason-first) is skipped: the model already reasons first.
 - The schemas are adapted (adapt_schema): providers do not enforce some keywords maid uses
@@ -312,8 +311,7 @@ class HostedModel(OpenAICompatModel):
         return None
 
     def _chat(self, messages: list[dict], schema: dict, max_tokens: int | None = None, retry: bool = True,
-              kind: str = "act", meta: dict | None = None, purpose: str = "author", seed: int | None = None,
-              temperature: float | None = None) -> dict:
+              kind: str = "act", meta: dict | None = None, purpose: str = "author") -> dict:
         sent, wrapped = adapt_schema(schema, self.provider)
         budget = (max_tokens or self.max_tokens) + THINK_ROOM
         t0 = time.monotonic()

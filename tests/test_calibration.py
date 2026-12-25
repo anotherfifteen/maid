@@ -75,15 +75,6 @@ def test_keep_gate_without_a_threshold_keeps_and_says_so():
         calibrate.KeepGate(cal, 90, 0.9)
 
 
-def test_agreement_comes_from_the_vote_note():
-    assert calibrate.agreement_of({"validator_notes": ["self-consistency: made in 2 of 3 samples"]}) == 2 / 3
-    assert calibrate.agreement_of({"agreement": 1}) == 1.0 and calibrate.agreement_of({}) is None
-    rows = _rows(60)
-    for r in rows:
-        r["signals"]["agreement"] = 1.0 if r["true"] else 0.34
-    assert "agreement" in calibrate.fit(rows)["names"]  # a signal every row has joins the score
-
-
 def test_replay_writes_signals_and_calibrate_builds_a_file(tmp_path):
     from maid.cli import main
     rows = accuracy.load(os.path.join(BANK, "combo-4b-20261208.jsonl"))

@@ -69,8 +69,7 @@ Each model claim that reaches the judge step gets a score from what the gate lea
 - whether it gives code a role, its kind and confidence, whether it cites a verified record
   (a note, proven facts, a signature, a symbolic check) or raw code, how many numbers it states,
   its length, and whether it hedges ("likely", "may").
-- Later: the self-consistency vote share (`agreement`), when the voting work lands, and a truth
-  probe (research idea 2). The score takes any of them that every training row has.
+- Not a vote share of the writer's samples: that voting was removed (DECISIONS.md, 2026-12-25).
 
 The score is a logistic model with an L2 penalty, fitted in pure Python. The threshold comes from
 graded claims the fit never saw, in one of two modes:

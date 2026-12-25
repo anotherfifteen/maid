@@ -422,7 +422,8 @@ def digest(run_dir: str, chars: int) -> str:
     facts about every function (1.3 MB for the Rust program), so this keeps, in order of value, the
     summary, every kept model claim per function (functions with most model claims first), the
     imports, the strings, and up to six rule facts per function. Shares of the budget: summary
-    10%, functions 55%, imports 10%, strings 15%, whole-program findings 10%."""
+    10%, functions 55%, imports 10%, strings 15%, whole-program findings 10%. A report that holds the
+    computed description (`maid spec`) is condensed by described() instead."""
     with open(os.path.join(run_dir, "report.json")) as f:
         rep = json.load(f)
     md = Path(run_dir, "report.md").read_text()
@@ -445,11 +446,41 @@ def digest(run_dir: str, chars: int) -> str:
         funcs.append((len(model), -lo, [f"### {t.get('name')} [{lo:#x}, {hi:#x})"] + [f"- {x}" for x in model]
                       + [f"- (rule fact) {x}" for x in rules[:6]]))
     funcs.sort(reverse=True)
+    if (rep.get("spec") or {}).get("functions"):  # none for Go
+        return described(rep, summ, {-lo: (n, block) for n, lo, block in funcs}, claims, chars)
     flines = [x for _, _, block in funcs for x in block]
     parts = [("## Summary", [summ], 0.10), ("## Functions (kept model claims, then rule facts)", flines, 0.55),
              ("## Imports", claims("imports"), 0.10), ("## Strings", claims("strings"), 0.15),
              ("## Whole-program findings", claims("rollup"), 0.10)]
     return "\n\n".join(f"{h}\n\n{_cut(ls, int(chars * share))}" for h, ls, share in parts)
+
+
+def described(rep: dict, summ: str, funcs: dict[int, tuple[int, list[str]]], claims, chars: int) -> str:
+    """The digest of a report with a computed description: what the program does for its user, what a model
+    wrote about that where it was asked to (`maid explain`), and each function's contract followed by the
+    kept claims about it (main first, then the functions with most claims). What a part does not use of its
+    share goes to the functions; one function gets a fifth of theirs at most."""
+    spec, told = rep["spec"], rep.get("explained") or {}
+    outside = [x for title, ls in (spec.get("behaviour") or {}).get("groups", []) if ls for x in (f"### {title}", *ls)]
+    words = []
+    for part in told.get("parts", []):
+        if said := [f"- {c['claim']}" for c in part["claims"] if c.get("shown")]:
+            words += [f"### {part['title']}", *said]
+    parts = [("## Summary", summ.splitlines(), 0.06), ("## What the program does for its user (computed from its code)", outside, 0.24),
+             ("## The same in words (written by a model, checked against the code)", words, 0.12 if words else 0),
+             ("## Functions", [], 0.0), ("## Strings", claims("strings"), 0.06), ("## Whole-program findings", claims("rollup"), 0.06)]
+    got = {h: _cut(ls, int(chars * share)) for h, ls, share in parts if ls}
+    room = chars - sum(len(x) + len(h) + 4 for h, x in got.items())
+    rows = []
+    for f in spec["functions"]:
+        if f["lo"] not in funcs or f.get("part_of") is not None:
+            continue  # the start-up code every program has, and parts moved out of a function named elsewhere
+        n, block = funcs[f["lo"]]
+        lines = [x for x in f["lines"] if not x.startswith(("; contract of ", '; "only when" lists'))]
+        rows.append((f["name"] == "main", n, -f["lo"], [block[0], _cut([*lines, *(x for x in block[1:] if not x.startswith("- (rule fact)"))], room // 5)]))
+    legend = "argN: its Nth argument; dword[a]: the 4 bytes at a; f(x): what that call returned; <u: unsigned"
+    got["## Functions"] = _cut([legend, *(x for *_, block in sorted(rows, reverse=True) for x in block)], room - 20)
+    return "\n\n".join(f"{h}\n\n{got[h]}" for h, _, _ in parts if got.get(h))
 
 
 def material(arm: str, p: str, *, run_dir: str | None, code: str | None, baseline: str | None,
@@ -839,13 +870,21 @@ def _boot(vals: list[float], n: int = 4000, seed: int = 7) -> tuple[float, float
     return ms[int(0.025 * n)], ms[int(0.975 * n) - 1]
 
 
+def labels(dirs: list[str]) -> list[str]:
+    """Each folder's name, with as many folders above it as it takes to tell them apart (v2/report, v3/report)."""
+    parts = [os.path.normpath(os.path.abspath(d)).split(os.sep) for d in dirs]
+    k = 1
+    while len({tuple(p[-k:]) for p in parts}) < len({tuple(p) for p in parts}):
+        k += 1
+    return ["/".join(p[-k:]) for p in parts]
+
+
 def do_score(a) -> None:
     arms = {}
-    for d in a.dirs:
+    for d, label in zip(a.dirs, labels(a.dirs)):
         with open(os.path.join(d, "scores.json")) as f:
             s = json.load(f)["programs"]
-        arms[os.path.basename(os.path.normpath(d))] = {p: s[p].get("rate") if p in s and "harness_error" not in s[p]
-                                                       else None for p in ALL}
+        arms[label] = {p: s[p].get("rate") if p in s and "harness_error" not in s[p] else None for p in ALL}
     for suite, progs in (("own programs (progs/)", list(PROGRAMS)), ("real tools", list(REAL))):
         if not any(arms[n][p] is not None for n in arms for p in progs):
             print(f"\n== {suite}: no rewrites scored")
