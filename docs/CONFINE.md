@@ -17,7 +17,7 @@ be set up and nothing ran.
 
 | | Confined analysis | Supervisor (outside) |
 |---|---|---|
-| Files | system and Python folders (read-only), the input files named on the command line (read-only), the output folder (read-write), the knowledge base folder (read-write); an empty HOME and /tmp | everything you can reach |
+| Files | system and Python folders (read-only), the input files named on the command line (read-only), the output folder (read-write), the knowledge base file (read-only; `maid kb` and `maid feedback` may write its folder); an empty HOME and /tmp | everything you can reach |
 | Network | none: its own loopback only | the model server and hosted APIs |
 | Model server | a relay on the endpoint's own port, carried over a Unix socket to the supervisor | checks each request, sends its own copy of it to the real endpoint with `MAID_API_KEY` / the hosted API key ([below](#what-the-relay-lets-through)) |
 | Keys | none (`*KEY*`/`*TOKEN*` variables dropped, `~/.config/maid` not visible) | saved keys, ChatGPT sign-in |
@@ -29,13 +29,25 @@ dropped; `--die-with-parent`; no new user namespaces (`--disable-userns` and sec
 filter (x86-64) that returns EPERM for ptrace, process_vm_*, mount and the new mount API, bpf,
 io_uring, userfaultfd, keyctl/add_key, perf_event_open, kexec, module loading, unshare/setns,
 namespace flags on clone (clone3 gets ENOSYS so libc falls back to clone), personality, and other
-calls an analysis never makes, and kills any other syscall ABI (x32, i386); no core dumps; at most
+calls an analysis never makes, and kills any other syscall ABI (x32, i386). The filter lets a process
+open Unix, TCP and UDP sockets and the netlink socket that lists interfaces; every other family (vsock,
+packet, raw, AF_ALG, Bluetooth and the rest) is refused, since each is kernel code of its own. No core dumps; at most
 4,096 open files; maid's own `--max-memory` data limit in each process; and where `systemd-run
 --user` works, a cgroup scope with a hard memory cap (`(procs+1) x --max-memory + 1 GiB`), no swap
 and at most 512 tasks, so a memory bomb cannot freeze the desktop. systemd-run gets the session bus
 variables it needs (`XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`); bubblewrap removes them before
 the confined process starts. If the scope fails, maid says systemd-run failed and runs nothing;
-`MAID_CONFINE_CGROUP=0` skips the scope.
+`MAID_CONFINE_CGROUP=0` skips the scope. Where there is no scope, maid says so: `--max-memory` then holds
+for each process and not for all of them together.
+
+Folders in memory have a size, since what is written there is not counted by a process's own limit:
+1 GiB for `/tmp`, 64 MiB each for the empty HOME and `/dev/shm`; `/`, `/dev` and `/run` are read-only.
+(`--no-risky` runs of a trusted program keep `/` and `/dev` writable, because the program's own namespaces
+are built there; an older bubblewrap without `--size` sets no sizes.)
+
+What an analysis may write to its output folder has no limit, and neither has its time unless you
+give `--timeout`: a large program can take days and gigabytes, and a run cut short is worth less than a full
+one. If you analyse something hostile, give `--timeout` and an output folder on a disk that may fill up.
 
 macOS layers (sandbox-exec), **untested**: the profile has not run on a Mac yet (CI and the
 escape tests are Linux only). If it is wrong, analyses on macOS fail to start (sandbox-exec
@@ -53,7 +65,8 @@ file and looks, before the fence is built. With any other file the full filter s
 `--memory-safe off` and confinement work together: the supervisor asks for your code (or spends
 the `memory-safe-off` grant) before the fence is built, without parsing the sample, and passes the
 answer in the settings it gives the confined process; a `MAID_MEMORY_SAFE_STATE` in the
-environment is never forwarded. The flagged-sample rule (`risk.deny_reasons`), which does parse the
+environment is never forwarded. Outside confinement (`--no-confine`) that variable counts only with a signed
+record that this process, or the one that started it, made when you confirmed. The flagged-sample rule (`risk.deny_reasons`), which does parse the
 sample, runs inside the fence, with the malware hash lists and pool folders visible read-only. The
 C/C++ backends then run inside the fence too, and any helper program they start (the `rizin`
 program behind rzpipe) starts there as well: it must live under `/usr` or a Python folder to be
@@ -127,8 +140,9 @@ for files you trust, or inside a disposable VM.
 - Lying output. The confined process writes the database and reports; a compromised one can write
   anything there. Commands that read a run's database (`report`, `story`, `board`, ...) are confined
   for that reason.
-- Knowledge-base poisoning. The knowledge base folder is writable, so a compromised run could add
-  wrong entries that later runs trust.
+- Knowledge-base poisoning through `maid kb` and `maid feedback accept`. A run only reads the knowledge base,
+  but these two write it, and what they learn comes from a run's database, which a compromised run could have
+  filled with wrong names.
 - Exfiltration through the model. A compromised analysis can send what it can read (the sample, the
   output folder) to the model server as prompt text, and with a hosted provider that leaves the machine,
   and it can spend up to the run's limit. It cannot read your other files.

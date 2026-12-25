@@ -1998,7 +1998,8 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(args, "record_dir", None):  # read by llm.record; --procs workers inherit it
         from .llm import RECORD_ENV
         os.environ[RECORD_ENV] = os.path.abspath(args.record_dir)
-    from . import confine
+    from . import confine, unsafe
+    unsafe.settle(json.loads(os.environ[confine.ENV_INSIDE]).get("memory_safe", "on") if confine.inside() else None)
     if args.memory_safe not in ("on", "off", "off-flagged"):
         print(f"maid: --memory-safe {args.memory_safe}: use on, off or off-flagged", file=sys.stderr)
         return 2
@@ -2014,7 +2015,6 @@ def main(argv: list[str] | None = None) -> int:
                 return rc
     elif confine.wanted(args):
         if args.memory_safe != "on":  # ask before the fence is built, without parsing the sample out here
-            from . import unsafe
             from .authority import Refused
             try:
                 unsafe.turn_off(args.memory_safe, "let C/C++ backends (" + (", ".join(unsafe.available())
