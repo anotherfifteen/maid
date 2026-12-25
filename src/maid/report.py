@@ -7,7 +7,7 @@ import os
 import re
 import sqlite3
 
-from . import callgraph, feedback, recheck, unsure
+from . import callgraph, explain, feedback, recheck, spec, unsure
 from . import status as grades
 from .board import TIME_LIMIT_NOTE
 from .bottomup import MECHANICAL
@@ -118,7 +118,8 @@ def collect(con: sqlite3.Connection) -> dict:
             "judged": any(r["last_review"] and r["last_review"].get("judge", "off") != "off" for r in out),
             "judge_self": get_meta(con, "judge_self") == "yes",
             "limits": _limits(con), "dynamic": _dynamic(con), "kb": known_code(con),
-            "memory_safe": _memory_safe(con)}
+            "memory_safe": _memory_safe(con), "spec": spec.load(con)} | (
+                {"explained": x} if (x := explain.load(con)) else {})
 
 
 def _scorer(con) -> str:
@@ -272,7 +273,7 @@ def model_only(data: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-MOVED = ("imports", "strings", "region", "data")  # enumerations: their own files, linked from report.md (U2)
+MOVED = ("imports", "strings", "region", "data", "contracts")  # enumerations: their own files, linked from report.md (U2)
 
 
 def _limits(con) -> str | None:
@@ -369,6 +370,106 @@ def _knowledge(data: dict) -> list[str]:
         lines += [f"- {_code(t['name'] or t['key'])} [{t['lo']:#x}, {t['hi']:#x}): {t['shown_insns'][0]} of "
                   f"{t['shown_insns'][1]} instructions ({t['shown']:.0%})" for t in part]
     return lines + [""]
+
+
+def _share(n: int, of: int) -> str:
+    return f"{n} / {of}" + (f" ({n / of:.0%})" if of else "")
+
+
+def _described(data: dict) -> list[str]:
+    """How much of the program is described at all: what was computed (spec.py) beside what the model read.
+    What share of it is true is another matter (docs/ACCURACY.md), so neither number stands in for the other."""
+    s = data.get("spec")
+    if not s:
+        return []
+    c, k = s["counts"], (data.get("knowledge") or {}).get("functions") or {}
+    n = c["functions"]
+    out = [f"| functions with a computed contract: arguments, results, what they change and call | {_share(c['contracts'], n)} |",
+           f"| contracts with nothing left out | {_share(c['full'], n)} |",
+           f"| contracts that also fit single paths walked as a second check | {_share(c['replayed'], n)} |",
+           f"| functions a model reading describes | {_share(sum(k.get(g, 0) for g in grades.ORDER[:3]), n)} |"]
+    if c["options"]:
+        out += [f"| command-line options whose effect the code shows | {_share(c['options_explained'], c['options'])} |"]
+    if c["why_not"]:
+        out.append("| functions without one, and why | " + ", ".join(f"{n}: {_md(why)}" for why, n in sorted(c["why_not"].items())) + " |")
+    if c["withheld"]:
+        out.append(f"| contracts held back: they did not fit a path (a mistake in maid's rules) | {len(c['withheld'])} |")
+    if c["n_rejected"]:
+        out.append(f"| computed lines the validator rejected (a mistake in maid's rules; left out) | {c['n_rejected']} of {c['lines']} |")
+    return out
+
+
+def _block(rows: list[str]) -> list[str]:
+    """Rows as they are. Each starts with an address or ";" and stays one line, so none can close the block."""
+    return ["```text", *(" ".join(r.splitlines()) for r in rows), "```", ""]
+
+
+def _met(data: dict) -> list[str]:
+    """What each option does, the messages and how the program ends, computed by outside.py."""
+    b = (data.get("spec") or {}).get("behaviour")
+    if not b:
+        return []
+    out = ["## What its user meets", "",
+           "Computed from the branch conditions in the code; no model is involved. What runs only when an option was given is",
+           "listed under it, then what depends on a variable it sets. \"only when\" lists conditions that must hold; there may be",
+           f"others. Evidence: [`{b['ev']}`]({_ev_file(b['ev'])}).", ""]
+    for title, rows in b["groups"]:
+        out += ([f"**{_md(title)}**", ""] if title else []) + _block(rows)
+    return out
+
+
+def _explained(data: dict) -> list[str]:
+    """The model's explanation of each option and of the program (explain.py), where one was asked for."""
+    x = data.get("explained")
+    if not x:
+        return []
+    said = [c for p in x["parts"] for c in p["claims"] if c["shown"]]
+    by, agreed = sorted({c["sure_by"] for c in said if c.get("sure_by")}), any(c.get("agreed") for c in said)
+    out = ["## Explained by the model (experimental)", "",
+           "The model wrote these sentences from the computed records they cite. Each passed the validator, and "
+           + (f"the judge scored it {x['counts']['keep']:.2f} or more" if not agreed else
+              "a judge that gives no score said yes to it" if not by else
+              f"the judge scored it {x['counts']['keep']:.2f} or more or, where marked, said yes without a score")
+           + "; the others are counted, not shown."
+           + (f" That cut was measured on another model than this run's judge ({_md(', '.join(by))})." if by and not all(map(unsure.measured, by)) else ""), ""]
+    for part, title in (("program", "The program"), ("option", "Its options")):
+        rows = [p for p in x["parts"] if p["part"] == part]
+        if rows:
+            out += [f"### {title}", ""]
+        for p in rows:
+            good, held = [c for c in p["claims"] if c["shown"]], sum(not c["shown"] for c in p["claims"]) + len(p["rejected"])
+            out += [f"**{_md(p['title'])}**", ""]
+            for c in good:
+                evs = ", ".join(f"[`{e}`]({_ev_file(e)})" for e in dict.fromkeys(ci["ev"] for ci in c["cites"]))
+                sure = f"; sure {c['sure']:.2f}" if "sure" in c else "; yes, without a score"
+                out.append(f"- {_md(c['claim'])} ({evs}{sure})")
+            if held:
+                out.append(f"- {'the rest ' if good else ''}held back: {held} sentence{'s' if held != 1 else ''}")
+            elif not good:
+                out.append(f"- the model gave no answer: {_md(str(p['errors'][0])[:200])}" if p["errors"] else "- the model had nothing to say")
+            out.append("")
+    c = x["counts"]
+    if why := explain.left_out(c):
+        out += [why, ""]
+    if c["unread"]:
+        out += [f"Not reached: {c['unread']} of {sum(c[k]['jobs'] for k in ('option', 'program'))}" + f" ({_md(c['stopped'] or 'out of time')}).", ""]
+    return out
+
+
+def _contracts(data: dict) -> list[str]:
+    fs = (data.get("spec") or {}).get("functions")
+    if not fs:
+        return []
+    out = ["", "## contracts", "",
+           "What each function takes, returns, changes and calls, computed from its code on every way through it; no model is",
+           "involved. argN is the Nth argument, dword[a] the 4 bytes at address a, f(x) the result of that call and <u an unsigned",
+           "compare. v1, r1 and so on are explained in the function's own lines. \"only when\" lists conditions every way to that",
+           "line has passed; there may be others.", ""]
+    for f in fs:
+        checked = f"; fits the {f['paths']} single path{'s' if f['paths'] != 1 else ''} it was checked on" if f["paths"] else ""
+        out += [f"### {_md(f['name'])} [{f['lo']:#x}, {f['hi']:#x})", "", f"[`{f['ev']}`]({_ev_file(f['ev'])}){checked}", "",
+                *_block([ln for ln in f["lines"] if not ln.startswith(("; contract of ", '; "only when" lists'))])]
+    return out
 
 
 def known_code(con) -> dict | None:
@@ -525,6 +626,8 @@ def markdown(data: dict) -> str:
         *_model_lines(data),
         "",
         *_summary(data),
+        *_explained(data),
+        *_met(data),
         "## Coverage",
         "",
         "| measure | value |",
@@ -535,6 +638,7 @@ def markdown(data: dict) -> str:
         f"| catalogue tasks done | {', '.join(k for k, v in cov['catalog_done'].items() if v) or 'none'} |",
         f"| rollup done | {cov['rollup_done']} |",
         f"| blocked tasks | {len(cov['blocked'])} |",
+        *_described(data),
         "",
         *_blocked_lines(data),
         *_knowledge(data),
@@ -617,6 +721,7 @@ def markdown(data: dict) -> str:
             lines.append(f"| S{k} | {', '.join(f'{f} ({r})' for f, r in g['members'])} | "
                          f"{', '.join(g['reads']) or '-'} | {', '.join(g['writes']) or '-'} |")
     lines += _behaviour(data)
+    lines += _contracts(data)
     names = _cpp_names("\n".join(lines))
     if names:
         lines += ["", "## C++ names", "", "Mangled names as they appear above, with their demangled form.", "",
@@ -823,8 +928,9 @@ def write(con: sqlite3.Connection, out_dir: str) -> tuple[str, str]:
             side = f"report-{title}.md"
             with open(os.path.join(out_dir, side), "w") as f:
                 f.write(text + "\n")
-            n = sum(1 for ln in text.splitlines() if ln.startswith("- **"))
-            text = f"## {title}\n\n{n} claims, in [{side}]({side}) (citations link to the same evidence files)."
+            what, start = ("functions", "### ") if title == "contracts" else ("claims", "- **")
+            n = sum(1 for ln in text.splitlines() if ln.startswith(start))
+            text = f"## {title}\n\n{n} {what}, in [{side}]({side}) (citations link to the same evidence files)."
         parts.append(text)
     with open(mp, "w") as f:
         f.write("\n".join(parts) + "\n")
@@ -835,6 +941,10 @@ def write(con: sqlite3.Connection, out_dir: str) -> tuple[str, str]:
     store = EvidenceStore(con, sha or "")
     os.makedirs(os.path.join(out_dir, "evidence"), exist_ok=True)
     cited = {ci["ev"] for t in data["tasks"] for c in t["claims"] for ci in c["cites"]}
+    if data["spec"]:
+        cited |= {f["ev"] for f in data["spec"]["functions"]} | {b["ev"] for b in [data["spec"]["behaviour"]] if b}
+    if data.get("explained"):
+        cited |= {ci["ev"] for p in data["explained"]["parts"] for c in p["claims"] if c["shown"] for ci in c["cites"]}
     for ev in sorted(cited):
         rec = store.get(ev)
         if rec is None:

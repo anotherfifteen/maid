@@ -9,7 +9,7 @@ from __future__ import annotations
 
 PAGE = 50_000  # characters per page, under the MCP server's MAX_TEXT with room for the notes
 # sections that summarise: shown whole (or their first page) in the default view
-SUMMARY = ("summary", "at a glance", "coverage", "what maid knows", "what it does", "rollup",
+SUMMARY = ("summary", "explained by the model", "what its user meets", "at a glance", "coverage", "what maid knows", "what it does", "rollup",
            "input reaching sensitive calls", "anti-analysis", "open hypotheses", "most-called functions")
 
 

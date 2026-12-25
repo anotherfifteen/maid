@@ -525,7 +525,9 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | tools.py | evidence tools |
 | callees.py | what a call through a register or a variable calls: an import loaded first, or a pointer GetProcAddress or dlsym gave for a fixed name |
 | glosses.py | notes on disassembly lines: the stack canary, what an import does, arithmetic idioms |
-| morefacts.py | `--facts more`: computed notes beside the code: what a C-library constant means where it is used, how many argument registers a function reads, functions that never return, tail calls, loops, what a fixed address holds |
+| morefacts.py | `--facts more`: computed notes beside the code: what a C-library constant means where it is used, which argument registers a function reads, functions that never return, tail calls, loops, what a fixed address holds |
+| operands.py | what an instruction reads and writes, from the decoder: whether anything between two instructions changed what the first one's operands are made of (cfg.py and glosses.py say so in the line) |
+| argregs.py | which argument registers a function reads, by liveness over the call graph: what it may read (a call line lists no other register) and what it is seen to read; where they agree the set is known |
 | evidence.py | the evidence store |
 | db.py | SQLite schema, transactions, metadata |
 | decompiled.py | import of a decompiler's export as `func.decompile` evidence |
@@ -583,6 +585,14 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | recheck.py | incremental re-checking: code verdicts keyed on cited evidence content and checking code; `maid recheck` |
 | interface.py | the command-line interface by rules: getopt strings and tables, option-like strings, usage text, constant exit statuses (cli.interface evidence for the triage task) |
 | effects.py | what the program does to the outside by the imports its code calls (output, input, files, memory, process...), with callers and their call distance from main; effects.map evidence for the rollup |
+| dataflow.py | what holds on every way to each block of a function (registers, stack slots, branch conditions), solved over its blocks with symex.py's values, loops included |
+| words.py | those values and conditions as text; names what the lines mention (v1, r1) |
+| libsigs.py | arguments and results of common library functions |
+| contracts.py | `func.contract`: what each function takes, returns, writes and calls, and under which conditions |
+| outside.py | `cli.behaviour`: what each option does, messages, exit statuses, files, variables, input formats, from the contracts' conditions |
+| replay.py | checks each contract against single paths symex.py walks through the same function |
+| spec.py | computes and stores all of this after the run, and passes each line through the validator before the report shows it |
+| explain.py | off by default: a model explains each option along its path and the program as a whole from those records; validator, then the judge at 0.85 |
 | symex.py | symbolic execution of one function in Python: values as expressions over its inputs, path conditions |
 | claimcheck.py | reads claims for value, branch and pointer statements and checks them with symex.py |
 | risk.py | the risky-or-unknown switch (on by default), the user's trusted-file list, malware signals that override it |

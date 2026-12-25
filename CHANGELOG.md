@@ -54,6 +54,19 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- The report says what every function takes, returns, changes and calls, and what each command-line option does, which
+  messages the program prints and which exit status follows. All of it is computed from the code after the run
+  (`contracts.py`, `outside.py`); no model writes or sees it. Each contract is checked a second way against single paths
+  through the function, and one that does not fit is held back. On 15 real tools the contracts agree with the source
+  on 1,287 of 1,289 facts that debug information can settle; on ten programs kept aside for testing, on 74 of 74.
+  `--contracts off` leaves it out. x86-64 only, and not for Go.
+- `maid spec FILE` prints the same for any file without a run; `maid spec FILE --db maid.db` adds it to a finished run.
+- The report's coverage table counts the functions with a contract, those a model reading describes and the options whose
+  effect is shown. `bench/coverscore.py` puts them beside the graded truth of the claims and the rebuild score.
+- `maid explain FILE --db maid.db` (experimental, off in `maid run`): the model says in words what each option does along
+  its whole path (`--option-paths on`) and writes a cited report of the whole program (`--program-report on`), from the
+  computed contracts after the run. Every sentence passes the validator and the judge; none changes a claim of the run.
+  Not measured yet: `bench/explain/PLAN.md` has the blind test it must pass first.
 - The README charts how many of maid's claims are true on real programs, by version of its defaults:
   `scripts/accuracy_chart.py` counts the graded claims named in `docs/paper/data/accuracy-history.csv`, and a test fails
   when chart and claims disagree. The technical report has a new section on the fifteen real tools and the goal of 90%.
@@ -69,8 +82,7 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   which revision a run read and what it took from it.
 - `--facts more` (experimental, off): computed notes beside the code the writer reads: the meaning of C-library
   constants where they are used, argument counts, functions that never return, tail calls, whether a function
-  loops, and what a fixed address holds (`morefacts.py`). A call line's `{args: ...}` then names only the
-  registers the callee reads. Not measured on claims yet.
+  loops, and what a fixed address holds (`morefacts.py`). Not measured on claims yet.
 - `--max-usd` (default 25): the most a run may spend on a hosted model, counted by the supervisor.
 
 - `maid accuracy sheet --blind`: a grading sheet without the marks or the arm each claim came from, drawn from tasks every arm
@@ -101,10 +113,20 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 - Pointers that a linker packed (`-z pack-relative-relocs`, DT_RELR) were not read as pointers, so a table of
   functions in such a file was plain data. They are decoded like the unpacked kind.
-- The symbolic executor made only the first operand of an instruction it does not model unknown. Registers such
-  an instruction writes without naming them kept their old values (`rep stos` moves rdi and rcx, `mul dl` writes
-  ax), and so did memory a string instruction filled. All of these are unknown afterwards. No verdict of the
-  symbolic checker changed on 4,853 claims of the repeat test.
+- Computed facts shown to the model that were wrong. On 23 real tools, 301 of 1,178 functions had at least one; now none
+  that `bench/checks/viewcheck.py` can find. A branch condition could name a `cmp` that a later `add` or `and`
+  had overruled, or a register that had changed since. An argument note could hold on only one of the ways
+  into the call. "Returns ..." left out the paths that end in a jump to another function.
+- A call line lists an argument register only when the function called may read it (`argregs.py`), in the
+  disassembly and in `values.view`, for every run. `--facts more` states the registers themselves, no longer a count.
+- The symbolic executor kept what a local variable held across a call that was given its address (`sscanf(s, "%d", &x)`), so
+  the return line gave the old value and a true claim about the new one was refuted.
+- A C++ function that ends in a catch block was held never to return, and what followed a call of it was left out of its
+  caller's return line. The handlers in an ELF file's exception tables are now read.
+- `values.view` said "not from its arguments" of values in the function's own stack frame, which may be arguments.
+- The symbolic executor tied the cases of a switch to the wrong numbers when the first case is not 0 and the index is 64 bits wide.
+- The symbolic executor kept the old contents of a buffer after `rep stos` or `rep movs` filled it, and the old value of
+  registers such an instruction or a one-operand `mul` changes.
 - A run could end as "stalled" (exit code 1) with every function done. The coverage figures were read in
   several queries, each seeing the board as it was at that instant, so a task that finished in between was
   counted as closed but not as done. They are now read at one moment. Seen about once in 40 runs of a resume

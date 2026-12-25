@@ -10,7 +10,7 @@ import json
 import re
 import time
 
-from . import __version__, anti, apihash, callees, cfg, cipherref, configx, emulate, flow, glosses, golib, payload, stackstr, vm
+from . import __version__, anti, apihash, argregs, callees, cfg, cipherref, configx, emulate, flow, glosses, golib, payload, stackstr, vm
 from . import binary as _binary
 from .binary import Binary, entropy, escape
 from .evidence import EvidenceStore
@@ -551,14 +551,11 @@ class Tools:
         def args(k: int) -> str | None:  # 32-bit code passes arguments on the stack
             if self.b.bitness != 64 or insns[k].flow == "icall" and callees.at(self.b, insns[k].addr) is None:
                 return None
-            limit = None
-            if self.more:  # name only the registers the callee reads (morefacts.reads)
-                from . import morefacts
-                try:
-                    limit = morefacts.reads(self.b, insns[k], self.name)
-                except Exception:  # noqa: BLE001 - a note is extra: without it every set register is listed
-                    limit = None
-            return glosses.call_args(insns, k, self.b.format == "PE32+", limit)
+            try:
+                takes = argregs.at_call(self.b, insns[k])
+            except Exception:  # noqa: BLE001 - without it every register set is listed
+                takes = None
+            return glosses.call_args(self.b, insns, k, takes)
         for n, page in enumerate(pages):
             lines = [f"; {label} [{start:#x}, {end:#x}) page {n + 1}/{len(pages)}"]
             if loop_line:

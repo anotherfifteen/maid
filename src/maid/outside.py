@@ -1,0 +1,972 @@
+"""What a user of the program meets, computed from its code: what each option does, what it prints and where,
+which exit status follows which problem, the files, variables and input formats it knows.
+
+interface.py lists the options (the getopt string, option-like texts) and says nothing about what they do;
+a report written from that names `-v` and leaves its reader to guess (rebuild bench, 2026-12-24). Here the
+branch conditions of contracts.py say it: whatever runs only when the option read is 'v' belongs to -v, and
+whatever elsewhere runs only when the variable set there is not 0 is what -v changes.
+
+One record, `cli.behaviour`, one fact a line with its address and the function it is in. No model is
+involved, and nothing here goes into a model's prompt (spec.py runs it after the analysis).
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from dataclasses import dataclass, field
+
+from . import bottomup, interface, libsigs
+from . import symex as sx
+from .binary import escape
+from .contracts import Contract, Fact, Program
+from .dataflow import In, Site, Ways
+from .symex import X
+from .words import peel
+
+VERSION = "1"
+MAX_LINES = 400
+PER_OPTION = 8  # things one option does that are listed, and as many places its variables decide in
+COMPARE = frozenset("strcmp strcasecmp strcoll __strcmp_sse2".split())
+COMPARE_N = frozenset("strncmp strncasecmp".split())
+# where printing functions take the stream, the text and a format's first value
+BOTH = "stderr or stdout"
+PRINTS = {"printf": ("stdout", 0), "__printf_chk": ("stdout", 1), "puts": ("stdout", 0), "_IO_puts": ("stdout", 0), "vprintf": ("stdout", 0),
+          "__vprintf_chk": ("stdout", 1), "perror": ("stderr", 0), "warn": ("stderr", 0), "warnx": ("stderr", 0), "vwarn": ("stderr", 0),
+          "vwarnx": ("stderr", 0), "err": ("stderr", 1), "errx": ("stderr", 1), "verr": ("stderr", 1), "verrx": ("stderr", 1),
+          "error": ("stderr", 2), "fprintf": (0, 1), "__fprintf_chk": (0, 2), "vfprintf": (0, 1), "__vfprintf_chk": (0, 2),
+          "fputs": (1, 0), "fputs_unlocked": (1, 0), "fwrite": (3, 0), "fwrite_unlocked": (3, 0), "write": ("fd", 1), "syslog": ("the system log", 1),
+          "__syslog_chk": ("the system log", 2), "dprintf": ("fd", 1), "__dprintf_chk": ("fd", 2)}
+CHARS = {"putchar": ("stdout", 0), "putc": (1, 0), "fputc": (1, 0), "_IO_putc": (1, 0), "putchar_unlocked": ("stdout", 0), "putc_unlocked": (1, 0)}
+ADDS_ERRNO = frozenset(("perror", "warn", "err", "vwarn", "verr"))
+OPENS = {"fopen": (0, 1), "fopen64": (0, 1), "freopen": (0, 1), "freopen64": (0, 1), "open": (0, None), "open64": (0, None), "creat": (0, None),
+         "opendir": (0, None), "popen": (0, 1), "openat": (1, None), "openat64": (1, None), "unlink": (0, None), "rename": (0, None),
+         "remove": (0, None), "mkdir": (0, None), "chdir": (0, None), "stat": (0, None), "stat64": (0, None), "access": (0, None),
+         "execv": (0, None), "execvp": (0, None), "system": (0, None), "dlopen": (0, None), "setlocale": (1, None)}
+SCANS = {"sscanf": 1, "__isoc99_sscanf": 1, "__isoc23_sscanf": 1, "scanf": 0, "__isoc99_scanf": 0, "__isoc23_scanf": 0, "fscanf": 1,
+         "__isoc99_fscanf": 1, "__isoc23_fscanf": 1, "strptime": 1}
+SPLITS = {"strtok": 1, "strtok_r": 1, "strsep": 1}
+_HELP = re.compile(r"^(?:\s*|\w+:\s+)(-{1,2}[A-Za-z0-9?@#][^\s,|]*(?:(?:\s*[,|/]\s*|\s+or\s+|\s)-{1,2}[A-Za-z0-9?][^\s,|]*)*(?:[ =]\[?<?[A-Za-z][\w.:|-]*>?\]?)?)"
+                   r"(?:\s{2,}|\s*\t\s*|\s+[-:=]+\s+|\s*:\s+)(\S.*)$")
+# compute only, and change nothing: said where their result is used
+PURE = frozenset("""strlen strnlen strchr strrchr strstr strcasestr memchr memcmp bcmp index rindex strspn strcspn strpbrk atoi atol atoll abs labs
+strcmp strcasecmp strncmp strncasecmp strcoll isatty __ctype_b_loc __ctype_tolower_loc __ctype_toupper_loc __ctype_get_mb_cur_max tolower toupper
+ferror feof fileno __errno_location strerror gettext dcgettext ngettext free __stack_chk_fail""".split())
+ALLOCATES = frozenset("malloc calloc realloc reallocarray strdup strndup aligned_alloc".split())
+_NAMES = re.compile(r"(?<![\w-])--?[A-Za-z0-9?@#][\w-]*")
+
+
+@dataclass
+class Row:
+    at: int
+    func: str
+    text: str
+    when: str = ""
+    rank: int = 1  # the smaller, the more it tells
+    how: str = ""  # "with", "not with" or "depends on": what an option has to do with it
+
+    def line(self) -> str:
+        return f"{self.at:#x}: {self.text}{self.when} [in {self.func}]"
+
+
+@dataclass
+class Option:
+    names: list[str]
+    value: str = ""  # "", "a value" or "an optional value"
+    does: list[Row] = field(default_factory=list)
+    decides: list[Row] = field(default_factory=list)
+    help: list[Row] = field(default_factory=list)
+    sets: dict[tuple, tuple[str, int | None]] = field(default_factory=dict)  # a variable (see _places) -> its name, the value it is given
+
+
+@dataclass
+class Behaviour:
+    options: list[Option] = field(default_factory=list)
+    help: list[Row] = field(default_factory=list)
+    messages: list[Row] = field(default_factory=list)
+    prints: list[Row] = field(default_factory=list)
+    exits: dict[int, list[Row]] = field(default_factory=dict)  # by status; -1 for one that is computed
+    files: list[Row] = field(default_factory=list)
+    env: list[Row] = field(default_factory=list)
+    inputs: list[Row] = field(default_factory=list)
+    names: list[str] = field(default_factory=list)  # what v1, r1 in these lines are
+    groups: list[tuple[str, list[str]]] = field(default_factory=list)  # the lines: each option's, the messages, ...
+    lines: list[str] = field(default_factory=list)
+
+
+class Outside:
+    def __init__(self, b, p: Program, contracts: list[Contract], deadline: float | None = None):
+        self.b, self.p = b, p
+        self.deadline, self.cut = deadline, False
+        self.cs = [c for c in contracts if c.words is not None]
+        self.at = {c.lo: c for c in self.cs}
+        self.main = bottomup.main_of(b)
+        self.out = Behaviour()
+        self.argv: dict[int, set[str]] = {}  # function -> registers that hold argv (or a place in it) on entry
+        self.word: dict[int, set[str]] = {}  # function -> registers that hold one word of the command line
+        self._argv()
+        self.given: dict[int, dict[str, set]] = {}  # function -> argument register -> what it can point to
+        self.gives: dict[int, set] = {}  # function -> what its result can point to
+        self._pointers()
+        self.printers = self._printers()
+        self.statuses: dict[int, set[int | None]] = {}
+        self._statuses()
+        self.quits = self._quits()
+
+    def late(self) -> bool:
+        """Is the time up? What is found by then is kept, and the record says that more was not looked at."""
+        self.cut = self.cut or self.deadline is not None and time.monotonic() > self.deadline
+        return self.cut
+
+    # ---------------------------------------------------------------- the command line
+    def _argv(self) -> None:
+        if self.main in self.at:
+            self.argv[self.main] = {self.p.regs[1]}
+        todo = [self.main] if self.main in self.at else []
+        for _ in range(200):
+            if not todo:
+                return
+            lo = todo.pop()
+            c = self.at.get(lo)
+            if c is None:
+                continue
+            flow = c.words.flow
+            for s, _ in c.words.x.calls:
+                g = self.p.own(s.target)
+                if g is None or g.lo not in self.at:
+                    continue
+                for j, v in enumerate(s.args[:min(len(self.p.regs), self.p.nargs.get(g.lo) or 0)]):
+                    k = self._word(lo, v, flow)
+                    where = self.argv if k == "argv" else self.word if k == "word" else None
+                    if where is not None and self.p.regs[j] not in where.setdefault(g.lo, set()):
+                        where[g.lo].add(self.p.regs[j])
+                        todo.append(g.lo)
+
+    def _word(self, lo: int, v: X, flow, depth: int = 0) -> str | None:
+        """"argv" for a pointer into argv, "word" for one of its strings (or a place in it), "char" for one of their characters."""
+        if depth > 6:
+            return None
+        small = v.w <= 8
+        v = peel(v) if v.w <= 32 or v.op in ("zext", "sext") else v
+        if small or v.w <= 8 or v.op == "s" and v.a[0] in flow.ex.loads and flow.ex.loads[v.a[0]][1] == 1:
+            xs = [y for y, _ in flow.expand(v, 8) or []]
+            got = {self._of(lo, peel(y), flow, depth) for y in xs if y.op != "c"}
+            return "char" if got == {"char"} else None
+        rs = flow.roots(v)
+        if len(rs) != 1:
+            return None
+        k = next(iter(rs))
+        if k[0] == "arg":
+            return "argv" if k[1] in self.argv.get(lo, ()) else "word" if k[1] in self.word.get(lo, ()) else None
+        if k[0] == "load":
+            return self._loaded(lo, k[1], flow, depth)
+        return None
+
+    def _of(self, lo: int, y: X, flow, depth: int) -> str | None:
+        return self._loaded(lo, y.a[0], flow, depth) if y.op == "s" and y.a[0] in flow.ex.loads else None
+
+    def _loaded(self, lo: int, n: str, flow, depth: int) -> str | None:
+        a, size, _ = flow.ex.loads[n]
+        if a.op == "c":
+            return "word" if self.b.data_symbols.get(a.a[0], ("",))[0].split("@")[0] == "optarg" or \
+                self.b.got_names.get(a.a[0], "").split("@")[0] == "optarg" else None
+        inner = self._word(lo, a, flow, depth + 1)
+        return {"argv": "word" if size == 8 else None, "word": "char" if size == 1 else None}.get(inner)
+
+    def _getopt(self, c: Contract, t: X) -> Site | None:
+        """The getopt call t is the result of."""
+        rows = c.words.flow.expand(peel(t), 6)
+        sites = set()
+        for y, _ in rows or []:
+            y = peel(y)
+            if y.op == "c":
+                continue
+            s = c.words.sites.get(int(y.a[0][4:], 16)) if y.op == "s" and y.a[0].startswith("ret@") else None
+            if s is None or s.name is None or libsigs.bare(s.name) not in interface.GETOPT:
+                return None
+            sites.add(s.at)
+        at = [c.words.sites[a] for a in sorted(sites)]  # a loop that calls getopt before it and at its end has two
+        return at[0] if at and all(s.args[2:4] == at[0].args[2:4] for s in at) else None
+
+    def _long(self, s: Site) -> dict[int, tuple[list[str], str]]:
+        """What a getopt call returns -> (the option's names, what value it takes)."""
+        if s.at in self._longs:
+            return self._longs[s.at]
+        out: dict[int, tuple[list[str], str]] = {}
+        text = self.p.text_at(s.args[2].const) if len(s.args) > 2 else None
+        for o in interface.expand_optstring(text or ""):
+            out[ord(o[1])] = ([o[:2]], {"<": "a value", "[": "an optional value"}.get(o[3:4], ""))
+        table = s.args[3].const if len(s.args) > 3 and libsigs.bare(s.name) != "getopt" else None
+        for name, has, flag, val in interface.long_options(self.b, table) if table else []:
+            if flag:
+                self.flagged.append((name, has, flag, val, table))
+                continue
+            names, value = out.setdefault(val, ([], ("", "a value", "an optional value")[has]))
+            names.append(f"--{name}")
+        self._longs[s.at] = out
+        return out
+
+    # ---------------------------------------------------------------- one variable, whoever reads it
+    def _places(self, c: Contract, a: X, depth: int = 0) -> set[tuple]:
+        """What an address is, said the same in every function: (object, offset). An object is the program's
+        own data (("mem",), address), a call that allocates, a function's frame, or what a variable points to.
+        Empty when it is not known, or could be more than four things."""
+        k, terms = sx._lin_parts(a)
+        k = sx.signed(k, a.w)
+        if not terms:
+            return {(("mem",), k)}
+        if len(terms) != 1 or next(iter(terms.values())) != 1 or depth > 5:
+            return set()
+        t = next(iter(terms))
+        flow = c.words.flow
+        out: set[tuple] = set()
+        if t is sx.S("rsp0"):
+            out = {(("frame", c.lo), 0)}
+        elif t.op == "s":
+            n = t.a[0]
+            if n.endswith("0") and n[:-1] in self.p.regs:
+                out = self.given.get(c.lo, {}).get(n[:-1], set())
+            elif n.startswith("ret@"):
+                s = c.words.sites.get(int(n[4:], 16))
+                g = self.p.own(s.target) if s is not None else None
+                if g is not None:
+                    out = self.gives.get(g.lo, set())
+                elif s is not None and libsigs.bare(s.name or "") in ALLOCATES:
+                    out = {(("new", s.at), 0)}
+            elif n in flow.meet:
+                for y, _ in flow.expand(t, 6) or []:
+                    if y is not t and y.op != "c":
+                        out |= self._places(c, y, depth + 1)
+            elif n in flow.ex.loads and flow.ex.loads[n][0].op == "c":
+                out = {(("at", flow.ex.loads[n][0].a[0]), 0)}
+        return {(o, q + k) for o, q in out} if len(out) <= 4 else set()
+
+    def _pointers(self) -> None:
+        for _ in range(5):
+            ch = False
+            for c in self.cs:
+                got = self.gives.setdefault(c.lo, set())
+                for f in c.facts:
+                    if f.kind == "return" and f.value is not None and f.value.op != "c":
+                        new = self._places(c, f.value) - got
+                        got |= new
+                        ch |= bool(new)
+                for s, _ in c.words.x.calls:
+                    g = self.p.own(s.target)
+                    if g is None or g.lo not in self.at:
+                        continue
+                    for j, v in enumerate(s.args[:min(len(self.p.regs), self.p.nargs.get(g.lo) or 0)]):
+                        to = self.given.setdefault(g.lo, {}).setdefault(self.p.regs[j], set())
+                        new = {q for q in self._places(c, v) if q[0][0] != "mem" or self.b.section_for(q[1]) is not None} - to
+                        to |= new
+                        ch |= bool(new)
+            if not ch:
+                return
+
+    def _called(self, place: tuple) -> str:
+        o, k = place
+        if o[0] == "mem":
+            return self.cs[0].words.place(k)
+        what = {"new": lambda: f"what the call at {o[1]:#x} allocates", "at": lambda: f"what {self.cs[0].words.place(o[1])} points to",
+                "frame": lambda: f"a local variable of {self.at[o[1]].name}"}[o[0]]()
+        return what if o[0] == "frame" else f"the field +{k:#x} of {what}"
+
+    def _first(self, place: tuple, size: int) -> int | None:
+        """What a variable of the program holds before anything runs."""
+        if place[0][0] != "mem":
+            return None
+        sec = self.b.section_for(place[1])
+        if sec is None:
+            return None
+        return 0 if sec.nobits else int.from_bytes(self.b.read(place[1], size), "little")
+
+    def _left(self, c: Contract, place: tuple, f: Fact) -> int | None:
+        """What a variable holds once a write to it has run one time, None when that is not known."""
+        old = self._first(place, 8)
+        if f.value is not None:
+            w, v = f.value.w, f.value.const
+            if v is None and old is not None:  # x = x * 3
+                mine = self._reads(c, {place})
+                v = sx.subst(f.value, {k: sx.C(old, k.w) for k in sx._walk(f.value) if k.op == "s" and k.a[0] in mine}).const
+        elif f.step is not None and old is not None:
+            mn, by = f.step[0], f.step[1].const
+            w = f.step[1].w
+            v = None if by is None else {"add": old + by, "inc": old + 1, "sub": old - by, "dec": old - 1,
+                                         "or": old | by, "and": old & by, "xor": old ^ by}[mn]
+        else:
+            return None
+        if v is None:
+            return None
+        return v & sx.mask(w) | (old & ~sx.mask(w) if old is not None else 0)
+
+    # ---------------------------------------------------------------- which option a condition names
+    def _chosen(self, c: Contract, cond, before: list) -> list[tuple[tuple[str, ...], str]] | None:
+        """The options one branch condition says were given: [(names, value taken)]."""
+        w = c.words
+        if isinstance(cond, Ways):
+            out: list = []
+            for way in cond.ways:
+                got = [k for i, (q, _) in enumerate(way) if (k := self._chosen(c, q, before + way[:i]))]
+                if not got:
+                    return None
+                out += [k for k in got[-1] if k not in out]
+            return out
+        pin = w._pin(cond)
+        if pin is None:
+            return None
+        t, vs = pin
+        s = self._getopt(c, t)
+        rows = [w.solved(t, v) for v in vs]
+        if s is None and rows:
+            s = self._getopt(c, rows[0][0])
+        if s is not None:
+            opts = self._long(s)
+            out = []
+            for _, v in rows:
+                names, value = opts.get(v & 0xFFFFFFFF, ([], ""))
+                if names:
+                    out.append((tuple(names), value))
+                elif v & 0xFFFFFFFF in (ord("?"), ord(":")):
+                    out.append((("an unknown option or a missing value",), ""))
+            return out or None
+        y = peel(rows[0][0])
+        if (got := self._compared(c, y)) is not None and [v for _, v in rows] == [0]:
+            return self._worded(c, *got, before)
+        if self._word(c.lo, rows[0][0], w.flow) == "char" and (first := self._before(c, rows[0][0], before)):
+            return [((f"{first}{chr(v & 0xFF)}" + ("..." if first == "--" else ""),), "") for _, v in rows
+                    if chr(v & 0xFF).isascii() and (chr(v & 0xFF).isalnum() or v & 0xFF in b"?@#")] or None
+        if (c.lo, y) in self.letters:
+            return [((self.letters[(c.lo, y)][v],), "") for _, v in rows if v in self.letters[(c.lo, y)]] or None
+        return None
+
+    def _compared(self, c: Contract, y: X) -> tuple[X, str, int | None] | None:
+        """(the text compared, what with, how many characters of it at most) when y is the result of a strcmp or strncmp."""
+        s = c.words.sites.get(int(y.a[0][4:], 16)) if y.op == "s" and y.a[0].startswith("ret@") else None
+        n = libsigs.bare(s.name or "") if s is not None and self.p.own(s.target) is None else ""
+        if n not in COMPARE and n not in COMPARE_N or len(s.args) < 3:
+            return None
+        for a, other in (s.args[:2], s.args[1::-1]):
+            text = self.p.text_at(a.const)
+            if text:
+                return other, text, s.args[2].const if n in COMPARE_N else None
+        return None
+
+    def _worded(self, c: Contract, v: X, text: str, n: int | None, before: list) -> list[tuple[tuple[str, ...], str]] | None:
+        """The option (or the word: tool add ...) a comparison of one word of the command line looks for."""
+        flow, word = c.words.flow, self._word(c.lo, v, c.words.flow) == "word"
+        if not word and any(k[0] in ("stack", "const", "call") for k in flow.roots(v)):
+            return None  # a line of a file, say
+        first = self._before(c, v, before, text=True) if word else ""
+        if first is None:
+            return None  # the end of a word whose beginning is not known
+        full, part = first + text, n is not None and n <= len(text)  # n characters are compared: any word that starts so
+        full = full[:len(first) + n] if part else full
+        part &= not full.endswith("=") and not any(full in o.names for o in self.out.options)
+        if interface.OPTION_RE.match(full) or part and full.startswith("-") and full.strip("-"):
+            return [((full + "..." * part,), "a value" if full.endswith("=") else "")]
+        if word and not first and re.fullmatch(r"[A-Za-z][\w-]*", full):
+            return [((f'the word "{full}{"..." * part}"',), "")]
+        return None
+
+    @staticmethod
+    def _spot(flow, a: X) -> tuple[str, int]:
+        """An address as (what it counts from, how far): the same for a pointer that is read again."""
+        def same(x: X, depth: int = 0) -> X:  # what is read from memory, by where it is read
+            x = flow.tidy(x)
+            reads = [y for y in sx._walk(x) if y.op == "s" and y.a[0] in flow.ex.loads] if depth < 6 else []
+            return sx.subst(x, {y: X("s", (f"[{sx.show(same(flow.ex.loads[y.a[0]][0], depth + 1))}]",), y.w) for y in reads}) if reads else x
+
+        k, terms = sx._lin_parts(same(a))
+        return re.sub(r"@0x[0-9a-f]+", "", " ".join(sorted(f"{sx.show(t)}*{m}" for t, m in terms.items()))), sx.signed(k, a.w)
+
+    def _before(self, c: Contract, v: X, before: list, text: bool = False) -> str | None:
+        """What stands before a character of a word (or before a place in it, text), as the conditions on the way
+        found it: "-" for the letter of -v, "--" for that of --verbose. None when that is not known, or no option."""
+        flow, w = c.words.flow, c.words
+        known: dict[str, dict[int, str]] = {}
+
+        def learn(q) -> None:
+            if isinstance(q, Ways):
+                return
+            pin = w._pin(q)
+            if pin is None:
+                return
+            t = peel(pin[0])
+            if (got := self._compared(c, t)) is not None and pin[1] == [0]:
+                at, k = self._spot(flow, got[0])
+                known.setdefault(at, {}).update({k + i: ch for i, ch in enumerate(got[1][:got[2]])})
+            elif t.op == "s" and t.a[0] in flow.ex.loads and len(pin[1]) == 1 and self._word(c.lo, pin[0], flow) == "char":
+                at, k = self._spot(flow, flow.ex.loads[t.a[0]][0])
+                known.setdefault(at, {})[k] = chr(pin[1][0] & 0xFF)
+
+        def dash(q) -> bool:
+            if isinstance(q, Ways):
+                return all(any(dash(k) for k, _ in way) for way in q.ways)
+            pin = w._pin(q)
+            return bool(pin) and {k & 0xFF for k in pin[1]} == {ord("-")} and self._word(c.lo, pin[0], flow) == "char"
+
+        for q, _ in before:
+            learn(q)
+        t = v if text else peel(v)
+        a = v if text else flow.ex.loads[t.a[0]][0] if t.op == "s" and t.a[0] in flow.ex.loads else None
+        at, k = self._spot(flow, a) if a is not None else ("", 0)
+        if at in known and any(i < k for i in known[at]):
+            lo = min(known[at])
+            got = "".join(known[at].get(i, "\0") for i in range(lo, k))
+            return got if got.startswith("-") and "\0" not in got else None
+        if text:
+            return "" if k == 0 or not known and self._word(c.lo, a, flow) == "word" and k == 0 else None
+        # a pointer that moves along the word: one dash was seen, and not two
+        if a is not None and at in known or any(known[j].get(i) == known[j].get(i + 1) == "-" for j in known for i in known[j]):
+            return None
+        return "-" if any(dash(q) for q, _ in before) else None
+
+    def _letters(self) -> dict[tuple[int, X], dict[int, str]]:
+        """Values a function compares with the letters of options the help text lists, however it got them
+        (an option parser of its own): (function, value) -> letter -> option."""
+        known = {ord(n[1]): n for o in self.out.options for n in o.names if len(n) == 2}
+        out = {}
+        for c in self.cs:
+            got: dict[X, set[int]] = {}
+            for q, _ in c.words.flow.edge.values():
+                pin = c.words._pin(q)
+                for v in pin[1] if pin else []:
+                    t, k = c.words.solved(pin[0], v)
+                    got.setdefault(peel(t), set()).add(k)
+            for t, vs in got.items():
+                letters = {v for v in vs if v < 0x7F and chr(v).isalnum()}
+                if len(letters & known.keys()) >= 3 and len(letters & known.keys()) >= 0.8 * len(letters):
+                    out[(c.lo, t)] = {v: known[v] for v in letters if v in known}
+        return out
+
+    def options(self) -> None:
+        self._longs: dict[int, dict] = {}
+        self.flagged: list = []
+        self.letters = self._letters()
+        found: dict[tuple[str, ...], Option] = {}
+        for c in self.cs:  # every option getopt is told of, also those nothing below finds a use for
+            for s, _ in c.words.x.calls:
+                if s.name and libsigs.bare(s.name) in interface.GETOPT:
+                    for names, value in self._long(s).values():
+                        found.setdefault(tuple(names), Option(list(names), value))
+        for name, has, flag, val, table in self.flagged:
+            o = found.setdefault((f"--{name}",), Option([f"--{name}"], ("", "a value", "an optional value")[has]))
+            o.sets[(("mem",), flag)] = self.cs[0].words.place(flag), val
+            o.does.append(Row(table, "the option table", f"writes {self.cs[0].words.place(flag)} = {val}"))
+        for c in self.cs:
+            if self.late():
+                break
+            memo: dict[tuple, tuple[int, list, str] | None] = {}
+            for f in c.facts:
+                if self._noise(f):
+                    continue
+                k = tuple((id(q), at) for q, at in f.conds)  # a result has the conditions of its own way, not its block's
+                if k not in memo:
+                    all_ = [(i, got) for i in range(len(f.conds) - 1, -1, -1) if (got := self._chosen(c, f.conds[i][0], f.conds[:i]))]
+                    dashed = [r for r in all_ if not r[1][0][0][0].startswith("the word")]
+                    word = ""
+                    if dashed and dashed[0] is not all_[0]:  # -r none: a word that is an option's value
+                        word = "for " + " or ".join(n[0].removeprefix("the word ") for n, _ in all_[0][1]) + ": "
+                    memo[k] = (all_[0][0], (dashed or all_)[0][1], word) if all_ else None
+                if memo[k] is None:
+                    continue
+                i, keys, word = memo[k]
+                row = Row(f.at, c.name, *self._say(c, f, f.conds[i + 1:]), rank=self._rank(f))
+                row.text = word + row.text
+                places = self._places(c, f.addr) if f.kind == "write" and f.addr is not None else set()
+                for names, value in keys:
+                    o = found.setdefault(names, Option(list(names), value))
+                    o.does.append(row)
+                    for q in places if len(places) == 1 else ():
+                        v = self._left(c, q, f)
+                        o.sets[q] = self._called(q), v if q not in o.sets or o.sets[q][1] == v else None  # two writes: either may be last
+        self.out.options = self._joined([*found.values(), *self.out.options])
+        self._decided(self.out.options)
+
+    @staticmethod
+    def _joined(opts: list[Option]) -> list[Option]:
+        """-v of the code and "-v, --verbose" of the help text are one option."""
+        out: list[Option] = []
+        for o in opts:
+            same = [q for q in out if {n.rstrip("=") for n in q.names} & {n.rstrip("=") for n in o.names}]
+            if not same:
+                out.append(o)
+                continue
+            q = same[0]
+            for r in same[1:]:
+                out.remove(r)
+            for r in (*same[1:], o):
+                q.names += [n for n in r.names if n not in q.names and n.rstrip("=") not in q.names]
+                q.value = q.value or r.value
+                q.does += [d for d in r.does if d not in q.does]
+                q.help += [d for d in r.help if d not in q.help]
+                q.sets.update(r.sets)
+        return out
+
+    def _noise(self, f: Fact) -> bool:
+        return f.site is not None and f.site.name is not None and (
+            self.p.own(f.site.target) is None and libsigs.bare(f.site.name) in PURE or libsigs.bare(f.site.name) in interface.GETOPT)
+
+    def _rank(self, f: Fact) -> int:
+        n = libsigs.bare(f.site.name or "") if f.site is not None else ""
+        return 0 if f.kind == "write" or n in PRINTS or n in interface.EXITS or n in OPENS else 1
+
+    def _say(self, c: Contract, f: Fact, conds: list) -> tuple[str, str]:
+        w = c.words
+        t, when = f.text, w.when(conds)
+        self.out.names += [f"{ln} [in {c.name}]" for ln in w.name([t, when])]
+        return w.fill(t), w.fill(when)
+
+    def _holds(self, q, m: dict[str, int]) -> bool | None:
+        """Is a branch condition true, false or neither once the values read under these names are known?"""
+        if isinstance(q, Ways):
+            ways = [[self._holds(k, m) for k, _ in w] for w in q.ways]
+            return True if any(all(k is True for k in w) for w in ways) else False if all(False in w for w in ways) else None
+        x = q.value if isinstance(q, In) else q
+        sub = {k: sx.C(m[k.a[0]], k.w) for k in sx._walk(x) if k.op == "s" and k.a[0] in m}
+        v = sx.subst(x, sub).const
+        return None if v is None else q.holds(v) if isinstance(q, In) else bool(v)
+
+    def _open(self, q, m: dict[str, int]) -> set:
+        """What is still to be decided in q with the values of m put in: the same for two values, they do not matter to it.
+        A variable read again further on is still that variable."""
+        def key(k):
+            if isinstance(k, Ways):
+                return frozenset(frozenset(key(j) for j, _ in w) for w in k.ways)
+            return re.sub(r"@0x[0-9a-f]+", "", sx.show(k.value)) + f" {k.cases} {k.rest} {k.no}" if isinstance(k, In) else \
+                re.sub(r"@0x[0-9a-f]+", "", sx.show(k))
+
+        ways = q.ways if isinstance(q, Ways) else [[(q, 0)]]
+        kept = [[(key(k), self._holds(k, m)) for k, _ in w] for w in ways]
+        return {frozenset(k for k, v in w if v is None) for w in kept if all(v is not False for _, v in w)}
+
+    def _decided(self, opts: list[Option]) -> None:
+        """What runs, elsewhere, only because an option set a variable, and what does not run then."""
+        want: dict[tuple, list[Option]] = {}
+        for o in opts:
+            for q in o.sets:
+                want.setdefault(q, []).append(o)
+        if not want:
+            return
+        for c in self.cs:
+            loads = self._reads(c, want)
+            if not loads or self.late():
+                continue
+            for f in c.facts:
+                if self._noise(f):
+                    continue
+                here = {n for q, _ in f.conds for n in self._syms(q) if n in loads}
+                first = {n: v for n in here if (v := self._first(*loads[n])) is not None}
+                for o in {id(o): o for n in here for o in want[loads[n][0]]}.values():
+                    if any(d.at == f.at for d in o.does) or len(o.decides) > 200:
+                        continue
+                    mine = {n for n in here if loads[n][0] in o.sets}
+                    given = {n: o.sets[loads[n][0]][1] for n in mine if o.sets[loads[n][0]][1] is not None}
+                    how, left = "", []
+                    for q, at in f.conds:
+                        if not self._syms(q) & mine:
+                            left.append((q, at))
+                            continue
+                        old = {n: v for n, v in first.items() if n in mine}
+                        now, before = self._holds(q, given), self._holds(q, old)
+                        if now is False:
+                            how = "not with" if before is not False else "no"
+                            if how == "no":
+                                break
+                        elif before is False:  # it cannot run until the option is given, whatever else it needs
+                            how = "not with" if how == "not with" else "with"
+                            left += [] if now else [(q, at)]
+                        elif now is True and before is not True:
+                            how = how or "with"
+                        elif now is None:
+                            how = how or ("depends on" if self._open(q, given) != self._open(q, old) else "")
+                            left.append((q, at))
+                    if how in ("", "no"):
+                        continue
+                    text, when = self._say(c, f, left)
+                    through = ", ".join(dict.fromkeys(o.sets[loads[n][0]][0] for n in sorted(mine)))
+                    o.decides.append(Row(f.at, c.name, text, when, self._rank(f) + 2 * (how == "depends on"), f"{how} {{}}, through {through}"))
+        for o in opts:  # nothing hangs on it alone: say at least where it is looked at
+            if not o.sets or o.decides:
+                continue
+            for c in self.cs:
+                for at, q, _ in c.words.x.tests:
+                    hit = [ps for n in q.syms() if n in c.words.flow.ex.loads
+                           for ps in self._places(c, c.words.flow.ex.loads[n][0]) if ps in o.sets]
+                    if hit and (t := c.words.cond(c.words.tested(q, at))):
+                        self.out.names += [f"{ln} [in {c.name}]" for ln in c.words.name([t])]
+                        o.decides.append(Row(at, c.name, f"a branch tests whether {c.words.fill(t)}", "", 2, f"after {{}}, through {o.sets[hit[0]][0]}"))
+
+    def _reads(self, c: Contract, want) -> dict[str, tuple[tuple, int]]:
+        """The names of values read from the places in want -> (place, bytes); also where ways join that all read it."""
+        out: dict[str, tuple[tuple, int]] = {}
+        for n, (a, size, _) in c.words.flow.ex.loads.items():
+            ps = self._places(c, a)
+            if len(ps) == 1 and (q := next(iter(ps))) in want:
+                out[n] = q, size
+        more = bool(out)
+        while more:
+            more = False
+            for n, ways in c.words.flow.meet.items():
+                if n in out or not ways:
+                    continue
+                vs = [v.a[0] if v.op == "zext" else v for _, v in ways]
+                got = {out.get(v.a[0]) if v.op == "s" else None for v in vs}
+                if len(got) == 1 and None not in got:
+                    out[n], more = got.pop(), True
+        return out
+
+    def _syms(self, q) -> set[str]:
+        if isinstance(q, Ways):
+            return {n for w in q.ways for k, _ in w for n in self._syms(k)}
+        return q.value.syms() if isinstance(q, In) else q.syms()
+
+    # ---------------------------------------------------------------- what it prints
+    def _printers(self) -> dict[int, tuple[int, object, str | None, bool]]:
+        """Functions of the program that print the text they are given -> (which argument, stream, the
+        format it goes into or None, whether they always do)."""
+        out: dict[int, tuple[int, object, str | None, bool]] = {}
+        for _ in range(3):
+            n = len(out)
+            for c in self.cs:
+                if c.lo in out:
+                    continue
+                rows = []
+                for s, blk in c.words.x.calls:
+                    p = self._print_of(s, out, c)
+                    if p is None or p[1] is None or p[0] not in ("stdout", "stderr", BOTH, "the system log"):
+                        continue
+                    k, fmt = self._mine(p[1]), p[3]
+                    if k is None and not c.words.flow.needed(blk) and p[3] is None and self.p.own(s.target) is None:
+                        fmt = self.p.text_at(p[1].const)  # fprintf(stderr, "prog: %s\n", its argument)
+                        at = PRINTS[libsigs.bare(s.name)][1] + 1
+                        most = libsigs.conversions(fmt)[0] if fmt and "%s" in fmt else 0
+                        k = next((j for v in s.args[at:at + most] if (j := self._mine(v)) is not None), None)
+                    if k is not None:
+                        rows.append((k, p[0], fmt, p[4] and not c.words.flow.needed(blk)))
+                if rows:
+                    k, stream, fmt, sure = next((r for r in rows if r[3]), rows[0])
+                    if not sure:
+                        stream = " or ".join(sorted({w for r in rows if r[0] == k for w in r[1].split(" or ")}))
+                    out[c.lo] = k, stream, fmt, sure
+            if len(out) == n:
+                break
+        return out
+
+    def _mine(self, v: X) -> int | None:
+        """Which of its function's arguments a value is, as it was given."""
+        v = v.a[0] if v.op in ("trunc", "zext", "sext") else v
+        v = v.a[0] if v.op == "trunc" else v
+        return next((j for j, r in enumerate(self.p.regs) if v is sx.S(r + "0")), None)
+
+    def _print_of(self, s: Site, printers: dict, c: Contract) -> tuple[str | None, X | None, str, str | None, bool] | None:
+        """(stream, the text's address, the function, the format it goes into, whether it always prints it) when a call prints a text."""
+        g = self.p.own(s.target)
+        if g is not None:
+            if g.lo in printers and len(s.args) > printers[g.lo][0]:
+                k, stream, fmt, sure = printers[g.lo]
+                return stream, s.args[k], g.name, fmt, sure
+            return None
+        n = libsigs.bare(s.name or "")
+        if n not in PRINTS:
+            return None
+        where, k = PRINTS[n]
+        if len(s.args) <= k:
+            return None
+        if where == "fd":
+            where = {1: "stdout", 2: "stderr"}.get(s.args[0].const, "a file")
+        elif isinstance(where, int):
+            names = self._streams(c, s.args[where])
+            where = BOTH if names == {"stdout", "stderr"} else names.pop() if names in ({"stdout"}, {"stderr"}) else "a file"
+        return where, s.args[k], n, None, True
+
+    def _streams(self, c: Contract, v: X) -> set[str | None]:
+        """The names of the streams a value can be; also of one read through a choice of two addresses."""
+        flow, out = c.words.flow, set()
+
+        def ends(x: X) -> list[X]:
+            return [z for y, _ in flow.expand(x, 8) or [] for z in ([y.a[1], y.a[2]] if y.op == "ite" else [y])]
+
+        for y in ends(v):
+            t = c.words.val(y)
+            if t not in ("stdout", "stderr") and y.op == "s" and y.a[0] in flow.ex.loads:
+                out |= {(c.words.val(z) or "").removeprefix("&") for z in ends(flow.ex.loads[y.a[0]][0])}
+            else:
+                out.add(t)
+        return out
+
+    def _texts(self, c: Contract, v: X) -> list[str]:
+        """The constant texts a value can point to."""
+        out = []
+        for y, _ in c.words.flow.expand(v, 8) or []:
+            for z in ([y.a[1], y.a[2]] if y.op == "ite" else [y]):
+                t = self.p.text_at(z.const)
+                if t:
+                    out.append(t)
+        if not out:  # one of a table of texts, printed in a loop
+            y = peel(v)
+            a = c.words.flow.ex.loads[y.a[0]][0] if y.op == "s" and y.a[0] in c.words.flow.ex.loads else None
+            roots = c.words.flow.roots(a) if a is not None else set()
+            if len(roots) == 1 and next(iter(roots))[0] == "const" and a.op != "c":
+                at = min(roots)[1]
+                for k in range(200):
+                    t = self.p.text_at(self.b.pointer_at(at + 8 * k))
+                    if t is None:
+                        break
+                    out.append(t)
+        return list(dict.fromkeys(out))
+
+    def _statuses(self) -> None:
+        """Exit statuses of the program's functions that never come back (None: not a constant; ("arg", n):
+        the one it is given as argument n)."""
+        lo_of = {c.lo for c in self.cs if c.never_returns}
+        for _ in range(4):
+            for lo in lo_of:
+                got: set = set()
+                for s, _ in self.at[lo].words.x.calls:
+                    got |= self._exit_of(s, self.at[lo])
+                self.statuses[lo] = got
+
+    def _quits(self) -> set[int]:
+        """Functions that may end the program, themselves or in one they call."""
+        out: set[int] = set()
+        up: dict[int, set[int]] = {}
+        for c in self.cs:
+            for s, _ in c.words.x.calls:
+                g = self.p.own(s.target)
+                if g is not None:
+                    up.setdefault(g.lo, set()).add(c.lo)
+                    if g.lo not in self.at:
+                        out.add(g.lo)  # not read: it may
+                elif s.noreturn or libsigs.bare(s.name or "") in interface.EXITS:
+                    out.add(c.lo)
+        todo = list(out)
+        while todo:
+            for k in up.get(todo.pop(), ()):
+                if k not in out:
+                    out.add(k)
+                    todo.append(k)
+        return out
+
+    def _exit_of(self, s: Site, c: Contract) -> set:
+        """The exit statuses a call can end the program with; empty when it comes back."""
+        g = self.p.own(s.target)
+        if g is not None:
+            got = self.statuses.get(g.lo, set())
+            return {e for v in got for e in (self._status(s.args[v[1]], c) if isinstance(v, tuple) and v[1] < len(s.args) else {v})}
+        n = libsigs.bare(s.name or "")
+        if n not in interface.EXITS or not s.args or n == "error" and s.args[0].const == 0:
+            return set()
+        return self._status(s.args[0], c)
+
+    def _status(self, v: X, c: Contract) -> set:
+        k = self._mine(v)
+        if k is not None:
+            return {("arg", k)}
+        ys = c.words.flow.expand(v, 6) or [(v, [])]
+        return {None if y.const is None else y.const & 0xFF for y, _ in ys}
+
+    def _fate(self, c: Contract, blk: int, at: int) -> str:
+        """How the program ends after this point, when every way on ends it one way."""
+        x, seen, todo = c.words.x, set(), [(blk, at)]
+        came: dict[int, set[int]] = {}  # block -> those the way here came through
+        ends: list[tuple[str, X | None, set, int]] = []
+        by: dict[int, list[Site]] = {}
+        for s, k in x.calls:
+            by.setdefault(k, []).append(s)
+        while todo:
+            k, a = todo.pop()
+            if k in seen:
+                continue
+            seen.add(k)
+            if len(seen) > 60:
+                return ""
+            here = [s for s in sorted(by.get(k, []), key=lambda s: s.at) if s.at >= a]
+            s = next((s for s in here if self._exit_of(s, c)), None)
+            if any((g := self.p.own(q.target)) is not None and g.lo in self.quits and not self._exit_of(q, c) for q in here if s is None or q.at < s.at):
+                return ""  # that one may end it first
+            if s is not None:
+                own = self.p.own(s.target) is not None
+                ends.append(("exit", None if own else s.args[0], self._exit_of(s, c) if own else set(), k))
+                continue
+            ends += [("return", v, set(), k) for _, v, q in x.rets if q == k]
+            for t in x.body.blocks[k].succs:
+                came.setdefault(t, set()).add(k)
+                todo.append((t, 0))
+        out: set = set()
+        for kind, v, known, k in ends:
+            rows = c.words.flow.expand(v, 8) or [(v, [])] if v is not None else []
+            rows = [(y, path) for y, path in rows if all(t not in came or p in came[t] for p, t in path or [])]
+            out |= {(kind, e) for e in known}
+            out |= {(kind, c.words.settled(y, c.words.flow.along(path, k)).const) for y, path in rows}
+        if len(out) != 1:
+            return ""
+        kind, v = out.pop()
+        if not isinstance(v, int):
+            return ""
+        if kind == "exit":
+            return f"; then the program ends with exit status {v & 0xFF}"
+        return f"; then main returns, exit status {v & 0xFF}" if c.lo == self.main else f"; then {c.name} returns {sx.signed(v & 0xFFFFFFFF, 32)}"
+
+    def printed(self) -> None:
+        helps: dict[tuple[int, int], list[tuple[int, str]]] = {}  # what is printed in one go
+        for c in self.cs:
+            if self.late():
+                break
+            for f in c.facts:
+                if f.kind != "call" or f.site is None:
+                    continue
+                got = self._print_of(f.site, self.printers, c)
+                if got is None:
+                    continue
+                stream, v, how, fmt, sure = got
+                texts = self._texts(c, v)
+                given = texts[:4] if fmt else []  # what goes into the format
+                if fmt and texts:
+                    texts = [fmt]
+                elif len(texts) == 1 and "%s" in texts[0] and self.p.own(f.site.target) is None and libsigs.bare(f.site.name or "") in PRINTS:
+                    at = PRINTS[libsigs.bare(f.site.name)][1] + 1
+                    given = [t for a in f.site.args[at:at + libsigs.conversions(texts[0])[0]] for t in self._texts(c, a)][:4]
+                helps.setdefault((c.lo, f.block), []).extend((f.at, t) for t in texts)
+                if not texts:
+                    continue
+                text, when = self._say(c, f, f.conds)
+                where = {"a file": "a file it has open"}.get(stream, stream)
+                said = " or ".join(f'"{escape(t[:240 // min(len(texts), 4)])}"' for t in texts[:4])
+                if given:
+                    said += " with " + ", ".join(f'"{escape(t[:120 // len(given)])}"' for t in given)
+                extra = " and the system's error text" if how in ADDS_ERRNO and self.p.own(f.site.target) is None else ""
+                row = Row(f.at, c.name, f"message to {where}{'' if sure else f', if {how} passes it on'}: {said}{extra}", when)
+                if stream == "stderr" or extra:
+                    row.text += self._fate(c, f.block, f.at)
+                    self.out.messages.append(row)
+                else:
+                    row.text = row.text.replace("message", "text", 1)
+                    self.out.prints.append(row)
+        for (lo, _), rows in helps.items():
+            whole = "".join(t if t.endswith("\n") else t + "\n" for _, t in rows)
+            if not interface.USAGE_RE.search(whole) or sum(bool(_HELP.match(ln)) for ln in whole.splitlines()) < 1 and "usage" not in whole.lower():
+                continue
+            name = self.at[lo].name
+            here = [Row(at, name, ln.rstrip()) for at, t in rows for ln in t.splitlines() if ln.strip()]
+            if interface.USAGE_RE.search(whole) and (len(here) > 1 or "usage" in whole.lower()):
+                self.out.help += here
+                at = {r.at for r in here}
+                self.out.messages = [m for m in self.out.messages if m.at not in at]
+                self.out.prints = [m for m in self.out.prints if m.at not in at]
+        self._describe()
+
+    def _describe(self) -> None:
+        """Gives each option the lines of the help text about it."""
+        cur: tuple[Option, int] | None = None
+        for r in self.out.help:
+            m = _HELP.match(r.text)
+            lead = len(r.text.expandtabs()) - len(r.text.expandtabs().lstrip())
+            if m and (names := list(dict.fromkeys(_NAMES.findall(m[1])))):
+                value = "a value" if re.search(r"[ =\[]<?[A-Za-z]", _NAMES.sub("-", m[1]).strip("- ,|/")) or re.search(r"[= ]<?[A-Za-z]", m[1].split(names[-1])[-1]) else ""
+                cur = Option(names, value), lead
+                self.out.options.append(cur[0])
+            elif cur is None or lead <= cur[1] + 2 or r.text.lstrip().startswith("-"):
+                cur = None
+                continue
+            cur[0].help.append(r)
+
+    # ---------------------------------------------------------------- how it ends, what it opens
+    def ends(self) -> None:
+        for c in self.cs:
+            for f in c.facts:
+                if f.kind == "call" and f.site is not None:
+                    n = libsigs.bare(f.site.name or "")
+                    g, e = self.p.own(f.site.target), self._exit_of(f.site, c)
+                    if e and (g is None or any(isinstance(v, tuple) for v in self.statuses.get(g.lo, ()))):
+                        ways = c.words.flow.expand(f.site.args[0], 6) if g is None else None
+                        if ways and len(ways) > 1:  # one exit() that several ends of the program share
+                            rows = [(None if y.const is None else y.const & 0xFF, c.words.flow.along(path, f.block)) for y, path in ways]
+                        else:
+                            rows = [(v if isinstance(v, int) else None, f.conds) for v in sorted(e, key=str) if not isinstance(v, tuple)]
+                        for v, conds in rows:
+                            self.out.exits.setdefault(-1 if v is None else v, []).append(Row(f.at, c.name, *self._say(c, f, conds)))
+                    elif n in OPENS and self.p.own(f.site.target) is None:
+                        k, _ = OPENS[n]
+                        if len(f.site.args) > k and self._texts(c, f.site.args[k]):
+                            self.out.files.append(Row(f.at, c.name, *self._say(c, f, f.conds)))
+                    elif n in ("getenv", "secure_getenv") and f.site.args and self._texts(c, f.site.args[0]):
+                        self.out.env.append(Row(f.at, c.name, *self._say(c, f, f.conds)))
+                    elif n in SCANS and len(f.site.args) > SCANS[n] and self._texts(c, f.site.args[SCANS[n]]):
+                        self.out.inputs.append(Row(f.at, c.name, *self._say(c, f, f.conds)))
+                    elif n in SPLITS and self._texts(c, f.site.args[1]):
+                        self.out.inputs.append(Row(f.at, c.name, *self._say(c, f, f.conds)))
+                elif f.kind == "return" and c.lo == self.main:
+                    text, when = self._say(c, f, f.conds)
+                    v = f.value.const if f.value is not None else None
+                    self.out.exits.setdefault(-1 if v is None else v & 0xFF, []).append(
+                        Row(f.at, c.name, text.replace("return ", "main returns ", 1) if v is None else f"main returns {v & 0xFF}", when))
+
+    # ---------------------------------------------------------------- the record
+    def write(self) -> Behaviour:
+        self.printed()
+        self.options()
+        self.ends()
+        o = self.out
+        seen: set[str] = set()
+
+        def group(title: str, rows: list[str]) -> None:
+            rows = [x for x in dict.fromkeys(rows) if x not in seen]
+            seen.update(rows)
+            if rows:
+                o.groups.append((title, rows))
+
+        def some(title: str, rows: list[str], n: int) -> None:
+            group(title, rows[:n] + ([f"; {title.lower()}: {len(rows) - n} more"] if len(rows) > n else []))
+
+        def best(rows: list[Row], n: int) -> list[Row]:
+            keep = {id(r) for r in sorted(rows, key=lambda r: r.rank)[:n]}
+            return [r for r in rows if id(r) in keep]
+
+        for x in o.options:
+            who = ", ".join(x.names) + (f" (takes {x.value})" if x.value else "")
+            L = [f'{r.at:#x}: help for {who}: "{escape(r.text.strip()[:240])}" [in {r.func}]' for r in {r.text: r for r in reversed(x.help)}.values()]
+            L += [f"{r.at:#x}: {who}: {r.text}{r.when} [in {r.func}]" for r in best(x.does, PER_OPTION)]
+            if len(x.does) > PER_OPTION:
+                L.append(f"; {who}: and {len(x.does) - PER_OPTION} more things")
+            sure = [r for r in x.decides if r.rank < 2]
+            L += [f"{r.at:#x}: {r.how.format(x.names[0])}: {r.text}{r.when} [in {r.func}]"
+                  for r in best(sure, PER_OPTION) + [r for r in x.decides if r.rank >= 2][:max(0, 3 - len(sure))]]
+            if len(x.decides) > max(3, min(len(sure), PER_OPTION)):
+                L.append(f"; {who}: {len(x.decides) - max(3, min(len(sure), PER_OPTION))} more things depend on it")
+            group(who, L)
+        help_ats = {(r.at, r.text) for x in o.options for r in x.help}
+        group("Help text", [f'{r.at:#x}: help text: "{escape(r.text[:240])}" [in {r.func}]'
+                            for r in {r.text: r for r in reversed(o.help)}.values() if (r.at, r.text) not in help_ats][::-1])
+        some("Messages", [r.line() for r in o.messages], 80)
+        L = []
+        for st, rows in sorted(o.exits.items(), key=lambda r: (r[0] < 0, r[0])):
+            what = f"exit status {st if st >= 0 else 'computed'}"
+            L += [f"{r.at:#x}: {what}: {r.text}{r.when} [in {r.func}]" for r in rows[:12]]
+            if len(rows) > 12:
+                L.append(f"; {what}: at {len(rows) - 12} more places")
+        group("Exit statuses", L)
+        some("Files and programs", [f"{r.at:#x}: file or program: {r.text}{r.when} [in {r.func}]" for r in o.files], 30)
+        some("Environment variables", [f"{r.at:#x}: environment: {r.text}{r.when} [in {r.func}]" for r in o.env], 20)
+        some("Input formats", [f"{r.at:#x}: input format: {r.text}{r.when} [in {r.func}]" for r in o.inputs], 20)
+        some("Output", [r.line() for r in o.prints], 80)
+        left, kept = MAX_LINES, []
+        for title, rows in o.groups:
+            if left:
+                kept.append((title, rows[:left]))
+            left = max(0, left - len(rows))
+        n = sum(len(rows) for _, rows in o.groups) - sum(len(rows) for _, rows in kept)
+        o.groups = kept
+        used = set(re.findall(r"\b[rv]\d+\b", " ".join(x for _, rows in kept for x in rows)))
+        group("Names used above", [n for n in dict.fromkeys(o.names) if (m := re.search(r": (v\d+) is ", n)) and m[1] in used][:40])
+        if n:
+            o.groups.append(("", [f"; and {n} more lines"]))
+        if self.cut and o.groups:
+            o.groups.append(("", ["; the time ran out before every function was looked at for this"]))
+        o.lines = [x for _, rows in o.groups for x in rows]
+        return o
+
+
+def compute(b, p: Program, contracts: list[Contract], deadline: float | None = None) -> Behaviour:
+    """deadline: on time.monotonic()'s clock; what is found by then is kept."""
+    return Outside(b, p, contracts, deadline).write()

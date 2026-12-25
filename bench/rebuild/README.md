@@ -83,7 +83,7 @@ observable) or a gap; `stackvm` was 5 of 12 until its generator learned to write
 
 | arm | the rewriter is given |
 |---|---|
-| `report` | maid's report, condensed to fit (`digest`: summary, every kept model claim per function, imports, strings, up to six rule facts per function) |
+| `report` | maid's report, condensed to fit (`digest`: summary, every kept model claim per function, imports, strings, up to six rule facts per function; a report with the computed description of `maid spec` is condensed by `described` instead: what the program does for its user, each function's contract, then the claims) |
 | `report+code` | the report and Ghidra's decompiled C, half the budget each |
 | `code` | Ghidra's decompiled C only: what maid adds is `report+code` minus this |
 | `baseline` | the plain baseline's function descriptions (`baseline.py`) |
@@ -174,6 +174,9 @@ bench/rebuild/rebuild.py score rebuilt/none rebuilt/report rebuilt/source
 PC reads the same bytes as the cloud build, checked against `SHA256SUMS`, and needs no rustc or go).
 The real tools' cases are written there: the cloud build never ran them. Ghidra is
 optional: without it the `code`, `report+code` and `baseline` arms are skipped.
+
+git does not keep `build/`, so a fresh checkout or worktree has no binaries and no cases. The v4 jobs then stop
+before they start a model or pay for anything: set `BUILD` to a folder that has them.
 
 ## Limits
 

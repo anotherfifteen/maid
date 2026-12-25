@@ -464,7 +464,7 @@ def _only_writes(b, a: int, name: str, refs: list, looked: dict, wrappers: dict)
     return True
 
 
-def _slot(b, i) -> Callee | None:
+def slot(b, i) -> Callee | None:
     """An import called through its own slot: the instruction names it."""
     if i.flow not in ("icall", "ijump") or not re.search(r"\[0x[0-9a-f]+\]$", i.text):
         return None  # [table+eax*4] names the table's first slot and may call any of them
@@ -482,7 +482,7 @@ def callees(b, f) -> dict[int, Callee]:
         if f.lo in cache:
             return cache[f.lo]
         sites = [i for i in b.decode(f.lo, f.hi) if i.flow in ("icall", "ijump")]
-        out = {i.addr: c for i in sites if (c := _slot(b, i)) is not None}
+        out = {i.addr: c for i in sites if (c := slot(b, i)) is not None}
         if b.__dict__.get("_callees_busy"):  # cfg.build asks while the blocks are being built for the flow below
             return out
         if len(out) < len(sites):

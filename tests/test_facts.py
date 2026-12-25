@@ -91,7 +91,8 @@ def test_every_fact_holds_by_two_independent_checks(elf_pair, tmp_path):
                 n += 1
                 jb = index[block_of[int(m[2], 16)]]
                 last = jb.insns[-1]
-                setter = [i for i in jb.insns[:-1] if i.mnemonic in cfg.FLAG_SETTERS][-1]
+                setter = cfg.setter_of(b, jb.insns, len(jb.insns) - 1)  # cfg.py's own reading of the flags
+                assert setter is not None and setter.addr == int(m[2], 16), (f.name, x.line)
                 side = last.target if m[1] == cfg.condition(setter, last) else \
                     next(s for s in jb.succs if s != last.target)
                 if ": returns " in x.line:

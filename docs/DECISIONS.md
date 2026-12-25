@@ -2039,6 +2039,50 @@ two things out. Both were reproduced on main 9f22276 before anything was changed
   provider's own address, and the broker refused the confined side its own hosted endpoint. A run through a
   ChatGPT sign-in did not use the streamed form that flow needs.
 
+## Describe the whole program by computation, beside the claims (2026-12-25)
+
+The rebuild bench showed reports that were mostly true and still useless for rebuilding a program: they
+named an option and did not say what it does, and most functions had no statement of what they return.
+
+- **Code writes it, not the model.** What a function takes, returns, writes and calls can be computed for nearly
+  every function, so there is no reason to spend the model's attention, or its error rate, on it.
+- **After the run, in a table of its own.** Rule claims accepted during a run go into later prompts. These facts are
+  computed once the analysis is over, so prompts, claims and the accuracy numbers stay what they were. Showing them to
+  the writer is a separate experiment, off until it is measured.
+- **Conditions are necessary ones.** A line says what every way to it has passed. Leaving a condition out when it has no
+  words keeps the line true; guessing one would not.
+- **Checked a second way.** The contracts come from what all ways into a block agree on; replay.py walks single paths
+  instead. While it was written it found one real mistake: a result reached two ways had been given the conditions
+  of one. A test plants mistakes and requires that it finds them.
+- **Coverage next to accuracy, never in place of it.** The table counts what is described; how much of the model's part
+  is true is measured by grading.
+- **The words are tested, not only the values.** An independent review found lines whose computed value was right and
+  whose words were not: an unsigned comparison written as a signed one, a variable named without saying it had changed
+  since, a loop's result put down to its last time round. `tests/wordeval.py` reads the words back as numbers and
+  compares them with the running function.
+- **An option is named only when every character of it was compared.** `argv[i][2] == 'v'` is `--v...` after two
+  dashes; with nothing known of what stands before it, it names no option.
+- **Not modelled:** Go's registers, 32-bit code, results in two registers, what a call through an unknown pointer does.
+
+## A model explains the computed description, off by default (2026-12-25)
+
+The computed description is exact and long. `maid explain` asks the model for the short version: one job for each option,
+one for each part of a report on the whole program.
+
+- **It reads records, not code.** The writer gets the path of one option or one part of the behaviour and cites its lines,
+  so a wrong sentence is a wrong reading of a few lines, which the judge can see whole.
+- **Effects may not be turned round.** Records say `with -x`, `not with -x` or `depends on -x`. A sentence that rests on a
+  `not with -x` line, in whatever record it cites it, must say what happens without -x or what -x stops; code refuses
+  it otherwise, before the judge. This refuses some true sentences, such as "-x prints A instead of B".
+- **Its own gate, higher than the run's.** Shown from 0.85, the cut for **sure**, because these are read first. What the
+  program's text says for a sentence does not count for it, as in the run's review. A judge that should give a score
+  and fails passes nothing: an earlier version asked it for a yes or no then, which has no cut.
+- **The program's words stay in quotes.** Help texts are escaped, and an option whose name is a sentence gets no part:
+  the name would stand in the task, outside the fence around the sample's text.
+- **After the run, and beside it.** It changes no claim, no prompt and no accuracy number, and it can be added to a finished run.
+- **Off until measured.** The bar was set before the first run on unseen programs (bench/explain/PLAN.md): at least 90% of the shown
+  sentences true, and at least 70% of the options with a true sentence about what they do.
+
 ## Smaller openings in the fence closed (2026-12-25)
 
 The rest of the fourth review's safety findings (S3, S6, S8, S9, S11, S12), each checked on main first.
@@ -2142,3 +2186,31 @@ names a match gave were wrong (ACCURACY.md, "Knowledge-base matches").
 - **Library tasks still group by similarity.** That only decides which functions are library code, and no match crossed from
   one library into another in the measurement.
 - **Old files are read, not converted.** Their entries have no digest, so they are leads until the same `kb add` runs again.
+
+## A computed fact is checked before it is shown (2026-12-25)
+
+The fifth outside review checked maid's own notes against the decoder and found one false in about a quarter of the functions
+(numbers: ACCURACY.md, "Wrong facts in what the writer reads"). A small model repeats such a line, the gate finds it in
+the evidence, and the claim passes. So a note is held to a stricter rule than a claim:
+
+- **Say it only when it holds on every way in.** An argument note stops at the last place other code can
+  jump to. A condition names the last instruction that wrote the flags it needs, or none. This gives fewer notes (14,750 for 15,370).
+- **Say when.** A value whose source has changed since is given with the address where it held ("eax as it was at
+  0x1602"), and not dropped: most such notes are what the reader needs.
+- **Two bounds, not a guess, for a callee's registers** (`argregs.py`). `taken` may name one too many, `seen` one too few. A
+  call line uses `taken`, and leaves out a register only when no path maid can follow reads it. A jump or a call to somewhere unknown
+  counts as reading them all, and so does code that takes too long to settle. Only where both agree is the set stated as a fact.
+  The review came with its own version, and `--facts more` had a third; one engine is kept, so the call line and the note cannot
+  disagree. It names registers and not a count, because "takes 2 arguments" is false for a function that reads only rdi and rdx.
+- **On by default without a graded test.** The rule that nothing new is on by default before one is for new
+  notes. These replace or remove false statements.
+- **What a call may change is unknown after it.** The symbolic executor forgets all memory outside the function's own frame, and the frame too
+  once an address in it was given away. Keeping what lies below that address looked safe, and was not: a callee may write `p[-1]`, or reach the
+  struct around a member. It costs little (50 of 1,177 functions show a line that says less). A value read there later
+  is a value of its own, which no check may take for the old one, and `values.view` names the place: "[a] as it was when read". This
+  changes no verdict on the graded claims.
+- **The check shares no code with what writes the conditions and notes** (the decoder, the list of functions and the jump tables are common to both).
+  It reads the finished text, and `tests/test_viewcheck.py` plants seventeen kinds of mistake to see each one found. It is still only as good
+  as its list: a first version that asked fewer questions also counted none.
+  Run it on real tools after a change to cfg.py, glosses.py, argregs.py or values.py; the test runs it on small programs.
+- The review's other proposals (new judge layouts, conditions stated by code, a list of roles) stay out until measured.

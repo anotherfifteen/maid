@@ -14,6 +14,8 @@ maid compare-agents  one agent against the multi-agent default: accuracy and inf
 maid evidence  print one evidence record (reopen a citation)
 maid payload   write the payloads a run decoded to files (for a separate maid run)
 maid report    regenerate report.md and report.json
+maid spec      compute what each function takes, returns, changes and calls, and what each option does
+maid explain   have a model explain each option and the whole program from that (experimental)
 maid serve     start a local model server (llama-server, or MLX on a Mac) if it fits in memory, under a cap
 maid mcp       serve maid's tools over MCP (stdio)
 maid xcheck    compare maid's reading with Capstone, LIEF, rizin and angr (memory safety off only)
@@ -90,7 +92,7 @@ The exit status is 0 when the run is `complete`, 1 when it is `stalled` or
 | `--emulate` | also interpret each decode loop in maid's confined Python model of x86 (`decode.emulate`, see [TOOLS.md](TOOLS.md)) to see what it writes. A user-only action (`emulate-code`): maid asks for a code on this terminal, or uses a `maid grant emulate-code`. It holds for this invocation only; `--resume` without it runs without emulation |
 | `--claims plain` | experimental, off by default: for functions and their parts the writer is asked for one checked fact per claim, in at most 20 words, with no purposes and no guess words. Not measured yet (docs/ACCURACY.md, the target) |
 | `--claims picked` | experimental, off by default: `--claims plain`, and each function task and each part of a long function also gets a `facts.view` record, one line per call or returned constant with what code computed about it: the values the call receives, the branch outcome every path to it takes, the outcome that leads to the constant. For a condition, a call's arguments or a return value the writer names a line by its address and code writes the claim from that line; the report marks it "written by code from a computed fact the model picked", and it is not sent to the judge. 64-bit x86 only. Not measured yet (docs/ACCURACY.md, the target) |
-| `--facts more` | experimental, off by default: the code a task reads also carries computed notes: what a C-library constant means where it is used (errno, signals, descriptors, `open` flags, file types, character classes), how many arguments a function reads, that a function never returns or that a jump is a tail call, whether there is a loop, and what a fixed address holds; a call line's `{args: ...}` names only the registers the callee reads. Not measured yet (docs/ACCURACY.md) |
+| `--facts more` | experimental, off by default: the code a task reads also carries computed notes: what a C-library constant means where it is used (errno, signals, descriptors, `open` flags, file types, character classes), which argument registers a function reads, that a function never returns or that a jump is a tail call, whether there is a loop, and what a fixed address holds. Not measured yet (docs/ACCURACY.md) |
 | `--decompiled FILE` | a decompiler export used as extra evidence: function tasks read the function's pseudo-C first, next to its disassembly. A part of a long function reads the C lines that belong to it, and the decompiler's names are rewritten to maid's addresses (`FUN_00105c40` becomes `sub_5c40`). Make one with `python3 integrations/ghidra/maid_decompile.py BINARY --out FILE` (needs Ghidra: set `GHIDRA_INSTALL_DIR`; exit 2 when Ghidra or Java is missing, 3 when Ghidra fails, and no file is written then), or from the Ghidra GUI with `maid_export_decompiled.py` |
 | `--lease S` | seconds before a silent worker's task is taken back (default 120) |
 | `--quiet` | only the final status lines |
@@ -250,6 +252,55 @@ maid recheck --db out/maid.db --dry-run    # say what would change, write nothin
 maid recheck --db out/maid.db --force      # check every claim again, ignoring stored verdicts
 maid recheck --db out/maid.db --symbolic off --binary path/to/file
 ```
+
+## maid explain
+
+Experimental, and off in `maid run` until it is measured on programs nobody here has seen. A model reads the computed
+description and writes what each command-line option does for the user, followed from where the program reads it to
+what it changes, and a report on the whole program: what it is for, what it reads and writes, what can go wrong,
+how main works and what its biggest functions do.
+
+```bash
+maid explain path/to/file --db out/maid.db --model openai --endpoint http://127.0.0.1:8080/v1   # a finished run
+maid run path/to/file --option-paths on --program-report on --model openai ...                  # at the end of a new one
+```
+
+Each sentence cites the computed records and goes through the same validator as every claim. A sentence about an
+option must name it and cite its path, and may not say that an option causes what happens without it. Then the judge
+scores the sentence against the records, with every line it cites in view, and the report shows it from 0.85 up. A
+hosted model gives no score, only yes or no, and the report says so beside each sentence. A guess is never shown. What
+is held back is counted there, and kept with the reason in report.json, and so are options that have no part of their
+own. No claim of the run changes.
+
+`--option-paths off` or `--program-report off` leaves one part out. `--seconds` sets the time limit (default 3600, also
+in `maid run`): no model call starts after it. Ctrl-C stops the same way, and what is done is kept. It takes one model
+call for each option and part, and two for each sentence to judge.
+
+## maid spec
+
+Computes, without a model, what each function takes, returns, changes and calls (its contract) and what the
+program's user meets: what each command-line option does, the messages, the exit statuses, the files, environment
+variables and input formats it knows. `maid run` does this at its end (`--contracts off` leaves it out); this
+command does it for any file, or adds it to an older run.
+
+```bash
+maid spec path/to/file                     # print it all
+maid spec path/to/file --function sub_1200 # one function's contract (name or 0x address; repeatable)
+maid spec path/to/file --db out/maid.db    # add it to a finished run; then `maid report`
+```
+
+Reading a contract: `argN` is the Nth argument, `dword[a]` the 4 bytes at address a, `f(x)` the result of that
+call, `old x` what x held when it was read, before the function may have changed it. A byte or word is unsigned
+unless the line says "signed byte"; for 4 and 8 bytes the operator says it (`<u`, `/u`, `>>u` are unsigned).
+"only when" lists conditions every way to that line has passed. They are necessary, not always enough:
+others may be missing where maid could not put them in words. The last line says for which of inputs, outputs and
+effects nothing was left out. Limits: x86-64 only; not Go, which passes arguments its own way; a function that
+returns two registers at once shows the first; at most two minutes (`--seconds`), the biggest functions last.
+
+Three checks come before a line is shown: the contract must fit single paths walked through the function by
+another method (of mistakes planted in real tools' contracts, this finds about half), the record must be stored
+whole, and the line must pass the validator claims pass. What fails is left out and counted in the coverage table
+as a mistake in maid's rules.
 
 ## maid story
 
