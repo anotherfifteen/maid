@@ -83,7 +83,7 @@ observable) or a gap; `stackvm` was 5 of 12 until its generator learned to write
 
 | arm | the rewriter is given |
 |---|---|
-| `report` | maid's report, condensed to fit (`digest`: summary, every kept model claim per function, imports, strings, up to six rule facts per function) |
+| `report` | maid's report, condensed to fit (`digest`: summary, every kept model claim per function, imports, strings, up to six rule facts per function; a report with the computed description of `maid spec` is condensed by `described` instead: what the program does for its user, each function's contract, then the claims) |
 | `report+code` | the report and Ghidra's decompiled C, half the budget each |
 | `code` | Ghidra's decompiled C only: what maid adds is `report+code` minus this |
 | `baseline` | the plain baseline's function descriptions (`baseline.py`) |

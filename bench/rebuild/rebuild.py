@@ -422,7 +422,8 @@ def digest(run_dir: str, chars: int) -> str:
     facts about every function (1.3 MB for the Rust program), so this keeps, in order of value, the
     summary, every kept model claim per function (functions with most model claims first), the
     imports, the strings, and up to six rule facts per function. Shares of the budget: summary
-    10%, functions 55%, imports 10%, strings 15%, whole-program findings 10%."""
+    10%, functions 55%, imports 10%, strings 15%, whole-program findings 10%. A report that holds the
+    computed description (`maid spec`) is condensed by described() instead."""
     with open(os.path.join(run_dir, "report.json")) as f:
         rep = json.load(f)
     md = Path(run_dir, "report.md").read_text()
@@ -445,11 +446,41 @@ def digest(run_dir: str, chars: int) -> str:
         funcs.append((len(model), -lo, [f"### {t.get('name')} [{lo:#x}, {hi:#x})"] + [f"- {x}" for x in model]
                       + [f"- (rule fact) {x}" for x in rules[:6]]))
     funcs.sort(reverse=True)
+    if (rep.get("spec") or {}).get("functions"):  # none for Go
+        return described(rep, summ, {-lo: (n, block) for n, lo, block in funcs}, claims, chars)
     flines = [x for _, _, block in funcs for x in block]
     parts = [("## Summary", [summ], 0.10), ("## Functions (kept model claims, then rule facts)", flines, 0.55),
              ("## Imports", claims("imports"), 0.10), ("## Strings", claims("strings"), 0.15),
              ("## Whole-program findings", claims("rollup"), 0.10)]
     return "\n\n".join(f"{h}\n\n{_cut(ls, int(chars * share))}" for h, ls, share in parts)
+
+
+def described(rep: dict, summ: str, funcs: dict[int, tuple[int, list[str]]], claims, chars: int) -> str:
+    """The digest of a report with a computed description: what the program does for its user, what a model
+    wrote about that where it was asked to (`maid explain`), and each function's contract followed by the
+    kept claims about it (main first, then the functions with most claims). What a part does not use of its
+    share goes to the functions; one function gets a fifth of theirs at most."""
+    spec, told = rep["spec"], rep.get("explained") or {}
+    outside = [x for title, ls in (spec.get("behaviour") or {}).get("groups", []) if ls for x in (f"### {title}", *ls)]
+    words = []
+    for part in told.get("parts", []):
+        if said := [f"- {c['claim']}" for c in part["claims"] if c.get("shown")]:
+            words += [f"### {part['title']}", *said]
+    parts = [("## Summary", summ.splitlines(), 0.06), ("## What the program does for its user (computed from its code)", outside, 0.24),
+             ("## The same in words (written by a model, checked against the code)", words, 0.12 if words else 0),
+             ("## Functions", [], 0.0), ("## Strings", claims("strings"), 0.06), ("## Whole-program findings", claims("rollup"), 0.06)]
+    got = {h: _cut(ls, int(chars * share)) for h, ls, share in parts if ls}
+    room = chars - sum(len(x) + len(h) + 4 for h, x in got.items())
+    rows = []
+    for f in spec["functions"]:
+        if f["lo"] not in funcs or f.get("part_of") is not None:
+            continue  # the start-up code every program has, and parts moved out of a function named elsewhere
+        n, block = funcs[f["lo"]]
+        lines = [x for x in f["lines"] if not x.startswith(("; contract of ", '; "only when" lists'))]
+        rows.append((f["name"] == "main", n, -f["lo"], [block[0], _cut([*lines, *(x for x in block[1:] if not x.startswith("- (rule fact)"))], room // 5)]))
+    legend = "argN: its Nth argument; dword[a]: the 4 bytes at a; f(x): what that call returned; <u: unsigned"
+    got["## Functions"] = _cut([legend, *(x for *_, block in sorted(rows, reverse=True) for x in block)], room - 20)
+    return "\n\n".join(f"{h}\n\n{got[h]}" for h, _, _ in parts if got.get(h))
 
 
 def material(arm: str, p: str, *, run_dir: str | None, code: str | None, baseline: str | None,
@@ -609,6 +640,8 @@ class Spend:
         self.path, self.cap, self.price = path, cap, _price(model)
         if cap is not None and self.price is None:
             raise SystemExit(f"no price known for {model!r}: a cap cannot be kept (maid.hosted.PRICES)")
+        if cap is not None and not path:
+            raise SystemExit("--max-dollars needs --spend-file: without it nothing spent is remembered")
 
     def spent(self) -> float:
         if not self.path or not os.path.exists(self.path):
@@ -639,6 +672,14 @@ class Spend:
         with open(tmp, "w") as f:
             json.dump(d, f)
         os.replace(tmp, self.path)
+
+
+def dollars(text: str) -> float:
+    """A cap: nan and inf would never stop anything."""
+    x = float(text)
+    if not 0 < x < float("inf"):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a cap in dollars")
+    return x
 
 
 class BudgetReached(Exception):
@@ -713,8 +754,15 @@ def one_rebuild(a, p: str, d: str, ctx: int) -> None:
         spend = getattr(a, "spend", None)
         if spend:
             spend.check(sum(counter(a.endpoint, m["content"]) + 8 for m in msgs), mt)
-        reply, tin, tout = chat(a.endpoint, msgs, model=a.model_name, max_tokens=mt, timeout=a.timeout,
-                                key_env=a.key_env, seed=a.seed, api=api)
+        try:
+            reply, tin, tout = chat(a.endpoint, msgs, model=a.model_name, max_tokens=mt, timeout=a.timeout,
+                                    key_env=a.key_env, seed=a.seed, api=api)
+        except urllib.error.HTTPError:
+            raise  # refused: nothing was written, nothing is billed
+        except (Exception, KeyboardInterrupt):
+            if spend:  # sent, and the answer lost: it may be billed in full, so it counts as the worst case
+                spend.add(sum(counter(a.endpoint, m["content"]) + 8 for m in msgs), mt)
+            raise
         if spend:
             spend.add(tin, tout)
         log.append({"round": rnd, "reply": reply, "material_chars": len(msgs[1]["content"]), "max_tokens": mt,
@@ -779,11 +827,14 @@ def run_rebuilt(d: str, case: dict) -> dict:
 def compare_one(d: str, cs: list[dict]) -> dict:
     src = next((os.path.join(d, n) for n in ("main.c", "main.py") if os.path.exists(os.path.join(d, n))), None)
     res = {"code": bool(src), "compiled": False, "cases": len(cs), "pass": 0, "by_kind": {}, "fails": []}
-    if not os.path.exists(os.path.join(d, "done.json")) and os.path.exists(os.path.join(d, "error.json")):
-        # the harness or the server failed (a missing report, a refused request): not the model's
-        # score, so no rate; score lists the program as missing
-        with open(os.path.join(d, "error.json")) as f:
-            return {"harness_error": json.load(f).get("error", "?"), "cases": len(cs)}
+    if not os.path.exists(os.path.join(d, "done.json")):
+        # the harness or the server failed (a missing report, a refused request), or the cap stopped the run
+        # here: not the model's score, so no rate; score lists the program as missing
+        if os.path.exists(os.path.join(d, "error.json")):
+            with open(os.path.join(d, "error.json")) as f:
+                return {"harness_error": json.load(f).get("error", "?"), "cases": len(cs)}
+        if not src:
+            return {"harness_error": "not run", "cases": len(cs)}
     if not src:
         res["rate"] = 0.0
         return res
@@ -839,13 +890,21 @@ def _boot(vals: list[float], n: int = 4000, seed: int = 7) -> tuple[float, float
     return ms[int(0.025 * n)], ms[int(0.975 * n) - 1]
 
 
+def labels(dirs: list[str]) -> list[str]:
+    """Each folder's name, with as many folders above it as it takes to tell them apart (v2/report, v3/report)."""
+    parts = [os.path.normpath(os.path.abspath(d)).split(os.sep) for d in dirs]
+    k = 1
+    while len({tuple(p[-k:]) for p in parts}) < len({tuple(p) for p in parts}):
+        k += 1
+    return ["/".join(p[-k:]) for p in parts]
+
+
 def do_score(a) -> None:
     arms = {}
-    for d in a.dirs:
+    for d, label in zip(a.dirs, labels(a.dirs)):
         with open(os.path.join(d, "scores.json")) as f:
             s = json.load(f)["programs"]
-        arms[os.path.basename(os.path.normpath(d))] = {p: s[p].get("rate") if p in s and "harness_error" not in s[p]
-                                                       else None for p in ALL}
+        arms[label] = {p: s[p].get("rate") if p in s and "harness_error" not in s[p] else None for p in ALL}
     for suite, progs in (("own programs (progs/)", list(PROGRAMS)), ("real tools", list(REAL))):
         if not any(arms[n][p] is not None for n in arms for p in progs):
             print(f"\n== {suite}: no rewrites scored")
@@ -966,7 +1025,7 @@ def main(argv=None) -> None:
     rb.add_argument("--allow-remote", action="store_true")
     rb.add_argument("--api", choices=["openai", "anthropic"], default="openai",
                     help="openai: a local llama-server (default); anthropic: the Messages API (paid)")
-    rb.add_argument("--max-dollars", type=float, help="stop before a call could take the run's spend past this")
+    rb.add_argument("--max-dollars", type=dollars, help="stop before a call could take the run's spend past this")
     rb.add_argument("--spend-file", help="where the run's spend is kept, shared by every arm and program")
     cp = sub.add_parser("compare"); cp.add_argument("--rebuilt", required=True)
     cp.add_argument("--cases", default=os.path.join(HERE, "build", "cases"))

@@ -15,6 +15,7 @@ maid evidence  print one evidence record (reopen a citation)
 maid payload   write the payloads a run decoded to files (for a separate maid run)
 maid report    regenerate report.md and report.json
 maid spec      compute what each function takes, returns, changes and calls, and what each option does
+maid explain   have a model explain each option and the whole program from that (experimental)
 maid serve     start a local model server (llama-server, or MLX on a Mac) if it fits in memory, under a cap
 maid mcp       serve maid's tools over MCP (stdio)
 maid xcheck    compare maid's reading with Capstone, LIEF, rizin and angr (memory safety off only)
@@ -250,6 +251,29 @@ maid recheck --db out/maid.db --dry-run    # say what would change, write nothin
 maid recheck --db out/maid.db --force      # check every claim again, ignoring stored verdicts
 maid recheck --db out/maid.db --symbolic off --binary path/to/file
 ```
+
+## maid explain
+
+Experimental, and off in `maid run` until it is measured on programs nobody here has seen. A model reads the computed
+description and writes what each command-line option does for the user, followed from where the program reads it to
+what it changes, and a report on the whole program: what it is for, what it reads and writes, what can go wrong,
+how main works and what its biggest functions do.
+
+```bash
+maid explain path/to/file --db out/maid.db --model openai --endpoint http://127.0.0.1:8080/v1   # a finished run
+maid run path/to/file --option-paths on --program-report on --model openai ...                  # at the end of a new one
+```
+
+Each sentence cites the computed records and goes through the same validator as every claim. A sentence about an
+option must name it and cite its path, and may not say that an option causes what happens without it. Then the judge
+scores the sentence against the records, with every line it cites in view, and the report shows it from 0.85 up. A
+hosted model gives no score, only yes or no, and the report says so beside each sentence. A guess is never shown. What
+is held back is counted there, and kept with the reason in report.json, and so are options that have no part of their
+own. No claim of the run changes.
+
+`--option-paths off` or `--program-report off` leaves one part out. `--seconds` sets the time limit (default 3600, also
+in `maid run`): no model call starts after it. Ctrl-C stops the same way, and what is done is kept. It takes one model
+call for each option and part, and two for each sentence to judge.
 
 ## maid spec
 

@@ -588,6 +588,7 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | outside.py | `cli.behaviour`: what each option does, messages, exit statuses, files, variables, input formats, from the contracts' conditions |
 | replay.py | checks each contract against single paths symex.py walks through the same function |
 | spec.py | computes and stores all of this after the run, and passes each line through the validator before the report shows it |
+| explain.py | off by default: a model explains each option along its path and the program as a whole from those records; validator, then the judge at 0.85 |
 | symex.py | symbolic execution of one function in Python: values as expressions over its inputs, path conditions |
 | claimcheck.py | reads claims for value, branch and pointer statements and checks them with symex.py |
 | risk.py | the risky-or-unknown switch (on by default), the user's trusted-file list, malware signals that override it |
