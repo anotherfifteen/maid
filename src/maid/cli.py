@@ -104,7 +104,8 @@ def _settings(model, args):
         style = getattr(args, "judge_style", None)
         if style in ("code", "code-filled", "cited"):
             for m in (model, *getattr(model, "models", ())):
-                if style == "cited" or getattr(m, "judge_style", "code") != "cited":  # a hosted model stays "cited"
+                # a hosted model stays "cited", and a replay asks the judge as its recording did
+                if style == "cited" or getattr(m, "judge_style", "code") != "cited" and not hasattr(m, "record_dir"):
                     m.judge_style = style
         lim = _limits(args)
         if not lim.default:  # the size limits that live on the model: the judge's evidence, the reply's room

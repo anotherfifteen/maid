@@ -63,7 +63,7 @@ class ReplayModel(OpenAICompatModel):
                     if "values.view" in line:
                         self.recorded_values = True
                     if kind == "judge-code":
-                        self.judge_style = "code"
+                        self.judge_style = meta.get("judge_style", "code")
                     self.replies[_key(kind, row.get("messages") or [])] = row.get("reply")
                     if meta.get("task") is not None:
                         self.steps.setdefault((kind, meta["task"], meta.get("attempt")), []).append(row.get("reply"))

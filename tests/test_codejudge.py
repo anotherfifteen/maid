@@ -335,3 +335,20 @@ def test_the_filled_layout_is_asked_for_by_name(serve, board):
         judge_claims(st, s.model, [claim("sub_1000 x.", long)], task=task)
         texts.append(s.seen[0]["messages"][1]["content"])
     assert texts[0].count(": nop") < texts[1].count(": nop")
+
+
+def test_a_replay_asks_with_the_layout_of_its_recording(serve, board, tmp_path, monkeypatch):
+    from argparse import Namespace
+
+    from maid.cli import _settings
+    from maid.replaymodel import ReplayModel
+    st, task, ids = board
+    long = st.put("disasm.range", "1", {"long": 1}, "\n".join(f"{0x1000 + i:#x}: nop ; {'x' * 500}" for i in range(32)), {}, 0x1000, 0x1020)
+    monkeypatch.setenv("MAID_RECORD_DIR", str(tmp_path))
+    s = serve()
+    s.model.judge_style = "code-filled"
+    first = judge_claims(st, s.model, [claim("sub_1000 x.", long)], task=task)
+    monkeypatch.delenv("MAID_RECORD_DIR")
+    m = _settings(ReplayModel(str(tmp_path)), Namespace(judge_style="code"))  # "code" is what the command line says when not told
+    assert judge_claims(st, m, [claim("sub_1000 x.", long)], task=task)[0] == first[0] == [True]
+    assert m.judge_style == "code-filled" and (m.exact, m.misses) == (2, 0)

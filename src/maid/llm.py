@@ -382,7 +382,8 @@ class OpenAICompatModel:
         if not isinstance(reply, dict):
             raise ModelError("model reply is not a JSON object")
         self._count("judge", reply, time.monotonic() - t0)
-        record("judge-code", messages, {}, reply, {"model": self.model, "seed": self.seed})
+        record("judge-code", messages, {}, reply, {"model": self.model, "seed": self.seed,
+                                                    "judge_style": getattr(self, "judge_style", "code")})
         return reply
 
     def weights(self) -> str:
