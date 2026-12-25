@@ -296,6 +296,8 @@ def test_the_address_that_was_checked_is_the_one_used():
     assert at("http://localhost/v1", "::1", "127.0.0.1") == "http://127.0.0.1/v1"
     assert at("http://localhost:8080/v1", "::1") == "http://[::1]:8080/v1"
     assert at("http://127.0.0.1:8080/v1") == "http://127.0.0.1:8080/v1"
+    assert at("http://me:p%40ss@localhost:8080/v1", "127.0.0.1") == "http://me:p%40ss@127.0.0.1:8080/v1"
+    assert at("http://a@b@localhost/v1", "::1") == "http://a@b@[::1]/v1"
     for bad in ("http://rebind.test:x/v1", "http://[::1/v1", "", "/v1"):
         assert at(bad, "127.0.0.1") is None
     assert at("http://rebind.test/v1") is None and at("http://rebind.test/v1", "127.0.0.1", "203.0.113.5") is None

@@ -460,7 +460,8 @@ def local_url(url: str, resolve=socket.getaddrinfo) -> str | None:
     ip = next((a for a in ips if _listens(a, port)), ips[0]) if len(ips) > 1 else ips[0]
     if ip == (u.hostname or "").lower():
         return url
-    return u._replace(netloc=(f"[{ip}]" if ":" in ip else ip) + (f":{u.port}" if u.port else "")).geturl()
+    user, at, _ = u.netloc.rpartition("@")  # a sign-in written in the URL goes to the checked address too
+    return u._replace(netloc=user + at + (f"[{ip}]" if ":" in ip else ip) + (f":{u.port}" if u.port else "")).geturl()
 
 
 def _listens(ip: str, port: int) -> bool:
