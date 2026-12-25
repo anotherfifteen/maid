@@ -123,3 +123,36 @@ def test_code_that_is_not_known_has_no_digest(builds):
     b = Binary(builds["one"])
     f = next(f for f in inventory(b) if f.name == "ops")
     assert digest(b, f.lo + 1) is None  # not the start of a function
+
+
+TABLES = r"""
+#include <stdio.h>
+#include <string.h>
+struct kind { const char *name; const struct kind *next; unsigned char type[200]; };
+static const struct kind plain_b = {"utf-16", 0, {[58] = 1}}, plain_a = {"latin-1", &plain_b, {[58] = 1}};
+static const struct kind space_b = {"utf-16", 0, {[58] = 2}}, space_a = {"latin-1", &space_b, {[58] = 1}};
+static const unsigned short big_a[3000] = {1, 2, 3, [2990] = 7}, big_b[3000] = {1, 2, 3, [2990] = 8};
+__attribute__((noinline)) int find_plain(const char *n) {
+    int r = 0x1234; for (const struct kind *k = &plain_a; k; k = k->next) if (!strcmp(k->name, n)) r += k->type[n[1]]; return r; }
+__attribute__((noinline)) int find_space(const char *n) {
+    int r = 0x1234; for (const struct kind *k = &space_a; k; k = k->next) if (!strcmp(k->name, n)) r += k->type[n[1]]; return r; }
+__attribute__((noinline)) int sum_a(int n) { int r = 0x999; for (int i = 0; i < n; i++) r += big_a[i]; puts("sum"); return r; }
+__attribute__((noinline)) int sum_b(int n) { int r = 0x999; for (int i = 0; i < n; i++) r += big_b[i]; puts("sum"); return r; }
+int main(int c, char **v) { return find_plain(v[0]) + find_space(v[0]) + sum_a(c) + sum_b(c); }
+"""
+
+
+def test_all_of_a_table_and_what_it_points_to_counts(tmp_path):
+    """expat's findEncoding and findEncodingNS: one byte apart, two pointers and 58 bytes into a table."""
+    if shutil.which(CC) is None:
+        pytest.skip("no C compiler")
+    (tmp_path / "t.c").write_text(TABLES)
+    d = []
+    for flags in ([], ["-no-pie"]):
+        exe = str(tmp_path / "t")
+        subprocess.run([CC, "-O1", "-fPIE", "-w", "-o", exe, str(tmp_path / "t.c"), *flags], check=True)
+        b = Binary(exe)
+        got = {f.name: digest(b, f.lo) for f in inventory(b) if f.name in ("find_plain", "find_space", "sum_a", "sum_b")}
+        assert None not in got.values() and len(set(got.values())) == 4
+        d.append(got)
+    assert d[0]["sum_a"] == d[1]["sum_a"] and d[0]["find_plain"] == d[1]["find_plain"]

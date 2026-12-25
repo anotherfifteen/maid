@@ -13,15 +13,16 @@ The digest covers, in order, every instruction of the function with what it refe
     (where they could only be guessed, by the guess),
   - an import by name; a direct callee, tail call or function address by that function's own digest,
     so two functions are the same only if everything they call directly or further down is the same,
-  - a string by its text; other data by the bytes read there (pointers followed one step) and by which
-    of the function's globals it is (first, second, ...).
+  - a string by its text; other data by its bytes, by all the data its pointers lead to, and by which of
+    the function's globals it is (first, second, ...). A table ends where the next thing that the file
+    refers to begins.
 
 Only addresses are left out, because they are layout. What the digest cannot see it says nothing about:
 which global variable a function uses (two getters for two counters are the same code), and what a function
 pointer holds at run time. A function with bytes that are no instructions, or a branch to nowhere known, has
 no digest at all.
 Any change to a callee changes the digest, so another compiler or version usually gives another digest:
-that match stays "near" and backs a hypothesis, not an identity.
+that match stays "similar" and backs a hypothesis, not an identity.
 """
 
 from __future__ import annotations
@@ -40,7 +41,7 @@ _WIDE = re.compile(r"\b(?:xmm|ymm|zmm)\d+")
 _R64 = re.compile(r"\b(?:r[a-ds][xip]|r[sb]p|r\d+)\b")
 _PTR = {"byte": 1, "word": 2, "dword": 4, "qword": 8, "xmmword": 16, "ymmword": 32, "zmmword": 64}
 MAX_CASES = 4096
-MAX_TABLE = 4096  # how much of a table whose address is taken counts, at most
+MAX_DATA = 1 << 16  # bytes of data one reference may lead to
 
 
 def _hash(x) -> str:
@@ -51,7 +52,7 @@ def _width(ins) -> int:
     """Bytes the instruction reads at the address it refers to (at most: a scalar float is told by its name)."""
     m = ins.mnemonic
     if m == "lea" or ins.imms:
-        return MAX_TABLE if m in ("lea", "mov", "push") else 4
+        return MAX_DATA if m in ("lea", "mov", "push") else 4
     if m.endswith("ss"):
         return 4
     if m.endswith("sd"):
@@ -72,8 +73,9 @@ class SameCode:
         inventory(b)
         self._own: dict[int, tuple[list, tuple[int, ...]] | None] = {}  # start -> (tokens, functions referred to)
         self._done: dict[int, str | None] = {}
+        self._webs: dict[tuple[int, int], tuple[tuple, list[int]] | None] = {}
         fixed = min((s.addr for s in b.sections if s.addr), default=0) >= 0x10000
-        self._referred = sorted({*b.xref_index(), *b.relative_slots.values()})
+        self._referred = sorted({*b.xref_index(), *b.relative_slots.values(), *(self._stored() if fixed else ())})
         self._imm_is_addr = fixed  # in a file that loads anywhere, an immediate is a number, never an address
 
     def digest(self, lo: int) -> str | None:
@@ -81,6 +83,19 @@ class SameCode:
         if lo not in self._done:
             self._solve(lo)
         return self._done.get(lo)
+
+    def _stored(self) -> set[int]:
+        """The addresses stored in the data of a file that loads at one address, which lists no relocations."""
+        b, step = self.b, self.b.bitness // 8
+        lo = min(s.addr for s in b.sections if s.addr)
+        hi = max(s.end for s in b.sections)
+        out = set()
+        for s in b.sections:
+            if s.addr and not s.exec and not s.nobits:
+                raw = b.read(s.addr, s.size)
+                out.update(v for (v,) in struct.iter_unpack("<Q" if step == 8 else "<I", raw[:len(raw) // step * step])
+                           if lo <= v < hi)
+        return out
 
     # ------------------------------------------------------------------ one function
     def _place(self, a: int, callees: list[int]):
@@ -112,33 +127,62 @@ class SameCode:
             return ("zero", k)
         if a in b.got_names:
             return ("slot", b.got_names[a])
-        end = a + _width(ins)
-        if end - a == MAX_TABLE and a not in b.relative_slots:
+        width = _width(ins)
+        if width == MAX_DATA and self._pointer(a) is None:
             text = self._short(a)
             if text is not None:
                 return ("str", text)
             cases = self._cases(a, index)
             if cases:
                 return ("cases", cases)
-        end = min(end, self._next(a), sec.addr + sec.size)  # where the next thing referred to begins, this one ends
-        out, at, step = [], a, b.bitness // 8
-        while at < end:
-            p = b.pointer_at(at) if at % step == 0 and end - at >= step else None
-            to = b.section_for(p) if p is not None and (at in b.relative_slots or p >= 0x10000) else None
-            if to is None:
-                out.append(b.read(at, min(step, end - at)))
-            elif p in b.relative_slots:
-                out.append(("ptr", "pointers"))
-            elif to.exec:
-                out.append(self._place(p, callees) or ("ptr", None))
-            else:
-                t = b.string_at(p)
-                t = t if t and len(t) >= 4 else self._short(p)
-                out.append(("ptr", t if t is not None else None if to.nobits else b.read(p, min(16, self._next(p) - p))))
-            at += step
-        while len(out) > 1 and isinstance(out[-1], bytes) and not any(out[-1]):
-            out.pop()  # zeros at the end may be the padding before the next thing
-        return ("data", k, tuple(out))
+        end = min(a + width, sec.end)
+        if (a, end) not in self._webs:
+            self._webs[a, end] = self._web(a, end)
+        web = self._webs[a, end]
+        if web is None:
+            return None
+        callees.extend(web[1])
+        return ("data", k, web[0])
+
+    def _web(self, a: int, end: int) -> tuple[tuple, list[int]] | None:
+        """(the data from a to end and all data its pointers lead to, numbered as they are met; the functions
+        they point to). None when it is more than MAX_DATA bytes: then nobody compared all of it."""
+        b, step = self.b, self.b.bitness // 8
+        found, todo, callees, size, web = {a: 0}, [a], [], 0, []
+        for x in todo:
+            sec = b.section_for(x)
+            stop = min(end if x == a else x + MAX_DATA, self._next(x), sec.end)
+            size += stop - x
+            if size > MAX_DATA:
+                return None
+            out = []
+            for at in range(x, stop, step):
+                p = self._pointer(at) if at % step == 0 and stop - at >= step else None
+                to = b.section_for(p) if p is not None else None
+                text = None if to is None or to.exec or to.nobits else b.string_at(p)
+                if to is None:
+                    out.append(b.read(at, min(step, stop - at)))
+                elif to.exec:
+                    out.append(self._place(p, callees) or ("code", None))
+                elif to.nobits:
+                    out.append(("zero", None))
+                elif text and len(text) >= 4 or (text := self._short(p)) is not None:
+                    out.append(("str", text))
+                else:
+                    if p not in found:
+                        found[p] = len(found)
+                        todo.append(p)
+                    out.append(("data", found[p]))
+            while len(out) > 1 and isinstance(out[-1], bytes) and not any(out[-1]):
+                out.pop()  # zeros at the end may be the padding before the next thing
+            web.append(tuple(out))
+        return tuple(web), callees
+
+    def _pointer(self, a: int) -> int | None:
+        """The address stored at a, when it is one of this file."""
+        p = self.b.pointer_at(a)
+        ok = p is not None and (a in self.b.relative_slots or p >= 0x10000 and self.b.section_for(p) is not None)
+        return p if ok else None
 
     def _cases(self, a: int, index: dict[int, int]) -> tuple[int, ...]:
         """A table of offsets from its own start to instructions of this function: a switch whose size the
@@ -163,7 +207,7 @@ class SameCode:
 
     def _next(self, a: int) -> int:
         k = bisect.bisect_right(self._referred, a)
-        return self._referred[k] if k < len(self._referred) else a + MAX_TABLE
+        return self._referred[k] if k < len(self._referred) else a + MAX_DATA
 
     def _tokens(self, lo: int) -> tuple[list, tuple[int, ...]] | None:
         if lo in self._own:
