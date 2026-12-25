@@ -237,6 +237,34 @@ def test_the_relay_refuses_at_the_limit(served):
     assert r.status_code == 402 and "--max-usd" in r.json()["error"]["message"] and not _Api.seen
 
 
+def test_a_call_that_may_have_reached_the_provider_is_counted():
+    """A dropped connection says nothing about what the provider did; a refused one says it did nothing."""
+    import socket
+
+    import requests
+    drop = socket.create_server(("127.0.0.1", 0))
+
+    def hang_up():
+        for _ in range(2):
+            c, _ = drop.accept()
+            c.recv(65536)
+            c.close()
+    threading.Thread(target=hang_up, daemon=True).start()
+    free = socket.create_server(("127.0.0.1", 0))
+    closed = free.getsockname()[1]
+    free.close()
+    for port, counts in ((drop.getsockname()[1], True), (closed, False)):
+        budget = Budget(1.0)
+        up = Upstream(f"http://127.0.0.1:{port}", {}, Policy("anthropic", models={"claude-opus-5-5"}), budget=budget,
+                      local=True)
+        srv, at = confine._serve_tcp(relay.handler(up))
+        r = requests.post(f"http://127.0.0.1:{at}/v1/messages", json={**CLAUDE, "max_tokens": 10_000}, timeout=10)
+        srv.shutdown()
+        assert r.status_code == 502 and budget.pending == 0
+        assert (budget.spent > 0.2) is counts, (port, budget.spent)
+    drop.close()
+
+
 def test_near_the_limit_a_call_goes_without_the_fallback(served):
     import requests
     url, budget = served

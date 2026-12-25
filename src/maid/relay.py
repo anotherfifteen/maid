@@ -299,6 +299,20 @@ class Upstream:
         return any(hmac.compare_digest(v.encode(), self.token.encode()) for v in (bearer, header("x-api-key") or "") if v)
 
 
+def _never_sent(e: Exception) -> bool:
+    """Did this request fail before the provider could have read it: no sign-in, no connection, no trust in
+    its certificate?"""
+    import requests
+    import urllib3
+    if not isinstance(e, requests.ConnectionError):
+        return not isinstance(e, (requests.Timeout, requests.exceptions.ChunkedEncodingError))
+    why = e.args[0] if e.args else None
+    why = getattr(why, "reason", None) or why
+    return (isinstance(e, (requests.ConnectTimeout, requests.exceptions.ProxyError))
+            or isinstance(why, (urllib3.exceptions.NewConnectionError, urllib3.exceptions.ConnectTimeoutError,
+                                urllib3.exceptions.ProxyError)) or "CERTIFICATE_VERIFY_FAILED" in str(why))
+
+
 def handler(up: Upstream):
     """The relay's HTTP handler for one upstream (supervisor side)."""
     from http.server import BaseHTTPRequestHandler
@@ -362,6 +376,8 @@ def handler(up: Upstream):
                     r = s.request(self.command, up.origin + path, data=data, headers={**headers, **up.headers()},
                                   stream=True, timeout=(10, 1800), allow_redirects=False)
                 except (requests.RequestException, RuntimeError) as e:  # RuntimeError: the sign-in is gone
+                    if not _never_sent(e):  # a timeout, a dropped connection: the provider may have done the work
+                        reply = b""
                     return self._refuse(502, str(e)[:200])
                 try:
                     if held is not None and r.status_code == 200:

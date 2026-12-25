@@ -564,6 +564,16 @@ def test_only_a_trusted_file_loosens_the_filter(tmp_path, monkeypatch):
     risk.trust(argparse.Namespace(path=str(f), sha256=risk.file_sha256(str(f))), blocks=[])
     assert confine.tracing(_ns(binary=str(f), risky=False))
     assert confine.tracing(_ns(cmd="trace", binary=str(f), risky=False))
+    for cmd in ("eval", "compare-agents"):  # these name the file they run otherwise
+        assert confine.tracing(_ns(cmd=cmd, stripped=str(f), risky=False))
+        assert not confine.tracing(_ns(cmd=cmd, stripped=str(f)))
+    other, db = tmp_path / "other", tmp_path / "maid.db"
+    other.write_bytes(b"\x7fELF other")
+    db.write_bytes(b"SQLite format 3\0" + bytes(84))
+    assert confine.tracing(_ns(cmd="diff", old=str(f), new=str(db), risky=False))
+    assert not confine.tracing(_ns(cmd="diff", old=str(f), new=str(other), risky=False))
+    assert not confine.tracing(_ns(cmd="diff", old=str(db), new=str(db), risky=False))
+    assert not confine.tracing(_ns(cmd="bench", binary=None, risky=False))
     assert not confine.tracing(_ns(cmd="trace", binary=str(f), risky=True)) and not confine.tracing(_ns(binary=str(f)))
     lst = tmp_path / "bad.txt"
     lst.write_text(risk.file_sha256(str(f)))

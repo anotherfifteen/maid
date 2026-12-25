@@ -87,20 +87,24 @@ def tracing(args) -> bool:
     """May this run start the program (gdb, nested namespaces), so that the fence must leave those calls
     open? Only when the switch is off and the user trusts this exact file: `--no-risky` alone, on a file
     nobody vouched for, keeps the full filter. The file is hashed here, not parsed."""
-    if args.cmd == "trust":
-        path = getattr(args, "target", None)
-    elif args.cmd in TRACING or getattr(args, "risky", True) is False:
-        path = getattr(args, "binary", None) if getattr(args, "risky", True) is False else None
-    else:
+    if args.cmd != "trust" and getattr(args, "risky", True) is not False:
         return False
-    if not isinstance(path, str):
-        return False
+    # where each command names what it runs; `bench` takes a folder of samples, so it is not here
+    names = {"trust": ("target",), "eval": ("stripped",), "compare-agents": ("stripped",), "diff": ("old", "new")}
+    paths = [p for n in names.get(args.cmd, ("binary",)) if isinstance(p := getattr(args, n, None), str)]
     from . import risk
     try:
-        sha = risk.file_sha256(path)
+        if args.cmd == "diff":  # a finished run's database is compared, not run
+            paths = [p for p in paths if not _is_db(p)]
+        shas = [risk.file_sha256(p) for p in paths]
     except OSError:
         return False
-    return risk.trusted(sha) is not None and risk.known_malware(sha) is None
+    return bool(shas) and all(risk.trusted(s) is not None and risk.known_malware(s) is None for s in shas)
+
+
+def _is_db(path: str) -> bool:
+    with open(path, "rb") as f:
+        return f.read(16) == b"SQLite format 3\0"
 
 
 # ---------------------------------------------------------------------------------------------------
