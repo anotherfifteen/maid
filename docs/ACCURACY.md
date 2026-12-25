@@ -1059,6 +1059,22 @@ counts, is the same replay on the 240 claims above, scored after their verdicts 
 - **C does help the judge rank claims**: all three samples point the same way, and over the 240 the interval is
   above 0. That would pay only if claims below a cut were left out of the report, which maid does not do.
 
+**A facts section, by a rule fixed before the run.** The owner approved reports that keep facts and guesses apart.
+The rule was written down before any of these claims had a verdict ([facts-rule-plan.md](paper/data/facts-rule-plan.md)):
+a model claim is a fact when it has at most 25 words and the judge scores it 0.86 or more (0.82 when the judge
+reads pseudo-C); every other model claim is a guess, still shown and cited. It passes if at least 90% of the facts
+are true.
+
+| arm | facts true | 95%, tools resampled | share of the arm's true claims among the facts | guesses true |
+|---|---|---|---|---|
+| no pseudo-C, judge on disassembly (today's maid) | **45/47 (96%)** | 90 to 100% | 45 of 97 (46%) | 52/73 (71%) |
+| with pseudo-C, judge reading C | 47/49 (96%) | 88 to 100% | 47 of 87 (54%) | 40/71 (56%) |
+
+- **Both arms pass, on a minority of what maid says**: the facts hold about half of the true claims. The plan asks for
+  a second set of tools (the plain-claims sheet) before this is called settled, and the report does not have the
+  two sections yet.
+- This does not move the target, which counts every claim whatever its mark: 80.8% on this sheet.
+
 **How this grading compares with the earlier one.** The 240 claims were graded in another session than the 220 before
 them, by the same model family. As a check that session graded 40 of the earlier default-arm claims again, four a
 tool, without seeing the first verdicts ([grader-check-20261225.jsonl](paper/data/grader-check-20261225.jsonl)).
