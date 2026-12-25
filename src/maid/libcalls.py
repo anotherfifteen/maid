@@ -13,17 +13,38 @@ from .fills import FILLS, FIXED, vain
 from .lockstep import CHANGES, COUNTS, FILES, HIGHEST, LOWEST, POINTER_CALL, ZERO, Event, World
 from .symex import S, X
 
-# arguments that are an int: the upper half of their register is whatever it was
-_INTS = {**dict.fromkeys(["exit", "_exit", "_Exit", "close", "putchar", "putc", "fputc", "toupper", "tolower", "isalpha", "isdigit",
-                          "isalnum", "isspace", "isupper", "islower", "isxdigit", "isprint", "ispunct", "iscntrl", "isgraph", "isblank",
-                          "read", "write", "lseek", "pread", "pwrite", "fsync", "dup", "umask", "sleep", "usleep", "abs", "srand",
-                          "srandom", "strerror", "htonl", "htons", "ntohl", "ntohs", "raise", "isatty", "fdopen", "fchmod", "fchown",
-                          "ftruncate", "fstat", "connect", "bind", "getsockname", "getpeername", "sysconf", "alarm"], (0,)),
-         "open": (1, 2), "openat": (0, 2, 3), "creat": (1,), "mkdir": (1,), "chmod": (1,), "chown": (1, 2), "access": (1,),
-         "socket": (0, 1, 2), "dup2": (0, 1), "listen": (0, 1), "shutdown": (0, 1), "kill": (0, 1), "signal": (0,), "strchr": (1,),
-         "strrchr": (1,), "memchr": (1,), "send": (0, 3), "recv": (0, 3), "sendto": (0, 3, 5), "recvfrom": (0, 3), "accept": (0,),
-         "setsockopt": (0, 1, 2, 4), "getsockopt": (0, 1, 2), "fseek": (2,), "strtol": (2,), "strtoul": (2,), "fgets": (1,),
-         "setenv": (2,), "waitpid": (0, 2), "poll": (2,), "ungetc": (0,), "getopt": (0,), "openlog": (1, 2), "syslog": (0,)}
+# arguments that are an int, as the C library's headers have it: the upper half of their register is whatever it was
+_INTS = {name: tuple(map(int, which)) for which, names in {
+    "0": """_Exit _exit abs accept alarm btowc clock_gettime close confstr dprintf dup epoll_create epoll_create1 err errx exit fchdir fdatasync
+fdopen ffs fputc fputc_unlocked fputwc fstat fstat64 fstatfs fsync ftruncate ftruncate64 futimens gai_strerror getgrgid getopt getopt_long
+getopt_long_only getpeername getpwuid getrlimit getrlimit64 getrusage getsockname grantpt htonl inet_pton inotify_init1 ioctl isalnum isalpha isatty
+isblank iscntrl isdigit isgraph islower isprint ispunct isspace isupper iswalnum iswalpha iswcntrl iswdigit iswlower iswprint iswpunct iswspace
+iswupper isxdigit nice nl_langinfo ntohl posix_openpt prctl pread pread64 pselect pthread_sigmask ptsname putc putc_unlocked putchar
+putchar_unlocked pwrite pwrite64 quick_exit raise read regerror sched_getaffinity select semop setegid seteuid setgid setlocale setrlimit setuid
+sigaction signal sigprocmask sleep srand srandom strerror strerror_r strsignal sysconf syslog tcgetattr tcgetpgrp tolower toupper towlower towupper
+ttyname umask ungetc unlockpt usleep vdprintf verr verrx vsyslog wctob wcwidth write""",
+    "1": """__overflow __sigsetjmp _longjmp access chmod creat creat64 dlopen eaccess euidaccess fgets fgets_unlocked fts_open glob index
+initgroups longjmp memchr memrchr memset mkdir mkfifo mknod mkostemp pathconf pipe2 rawmemchr rindex sigaddset sigdelset sigismember siglongjmp
+strchr strchrnul strrchr wait3 wcrtomb wctomb""",
+    "01": """daemon dup2 error eventfd fallocate fchmod fcntl fcntl64 flock fpathconf getpriority inotify_rm_watch kill killpg listen setpgid shmctl
+shutdown tcflush tcsetattr tcsetpgrp""",
+    "2": """dcgettext fnmatch fseek fseeko fseeko64 fts_set getdelim getrandom memccpy mprotect msync poll regcomp setenv setvbuf strtoimax strtol
+strtoll strtoul strtoull strtoumax""",
+    "02": "bind connect inotify_add_watch lseek lseek64 readv recvmsg sendmsg shmat shmget unlinkat wait4 waitpid writev",
+    "012": "dup3 epoll_ctl fchown getsockopt semctl semget setpriority socket socketpair",
+    "03": "accept4 inet_ntop posix_fadvise posix_fadvise64 recv recvfrom send utimensat",
+    "12": "chown gethostbyaddr lchown open open64 openlog",
+    "023": "epoll_wait openat openat64 statx",
+    "4": "dcngettext regexec setxattr",
+    "234": "mmap mmap64",
+    "0124": "setsockopt",
+    "025": "splice",
+    "035": "sendto",
+}.items() for name in names.split()}
+# and one of which less counts (which, how many bits): a character is a char to these (to ungetc, -1 is none), and a mode has twelve bits
+_LESS = {**dict.fromkeys("putchar fputc putchar_unlocked fputc_unlocked putc_unlocked _exit _Exit".split(), (0, 8)),
+         **dict.fromkeys("strchr strrchr strchrnul memchr memrchr rawmemchr index rindex".split(), (1, 8)), "htons": (0, 16), "ntohs": (0, 16), "umask": (0, 9),
+         **dict.fromkeys("chmod fchmod mkdir creat".split(), (1, 12)), "open": (2, 12), "openat": (3, 12)}
 _POINTERS = frozenset("malloc calloc realloc strdup strndup fopen fdopen opendir popen getenv tmpfile".split())
 # their pointer arguments are text, read up to its end
 _TEXTS = frozenset("""puts fputs strlen strcmp strncmp strcasecmp strncasecmp strchr strrchr strstr strspn strcspn strpbrk atoi atol atof strtol strtoul strtod fopen open
@@ -73,7 +94,8 @@ def _conversion(e: Event, k: int, view) -> tuple[int, bool]:
 
 def width(e: Event, k: int, view) -> int:
     """How many bits of argument k count."""
-    return 32 if k in _INTS.get(e.name, ()) else _conversion(e, k, view)[0]
+    which, bits = _LESS.get(e.name, (None, 0))
+    return bits if k == which else 32 if k in _INTS.get(e.name, ()) else _conversion(e, k, view)[0]
 
 
 def _text(x: X, view) -> bytes | None:
@@ -226,7 +248,7 @@ def _reads(name: str, args: list[int], view) -> int | None:
     if base == 0:
         base = 16 if hexed else 8 if digits[:1] == b"0" else 10
     if hexed and base != 16:
-        digits = b"0"
+        digits = hexed + digits  # (where an x is a digit, or the end of the number)
     v = 0
     for c in digits.lower():
         d = c - 48 if c < 58 else c - 87

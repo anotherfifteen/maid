@@ -173,6 +173,8 @@ Measured on 2026-12-25 on programs written or generated here, compiled with gcc 
   The 696 were run on the processor with a library that writes down each call, and made the same calls as the original.
 - **24,000 more of both kinds**, later that day and after changes for gcc 15 and clang 21 (Ubuntu 26.04), half of them with those and half with gcc 13 and clang 18. The first 12,000 (seeds 70000
   to 75999) got no false mark, but two functions were said to differ from their own source. Both causes are fixed and kept as tests. The next 12,000 (seeds 80000 to 85999) had no wrong answer.
+- **562 functions of the C library**, each called by a small function of its own with the types its header gives, compiled three ways and put beside the same source: 657 of 1,686 got the mark, 1,029 no difference
+  found (maid does not know what most of these calls write), and none was said to differ.
 - **37 functions of kinds real programs have**, each compiled ten ways, with gcc and clang, for 2 seconds: beside their own source 22 got the
   mark at all ten settings, 6 at some and 9 at none (a loop as long as its input, a call through a pointer, a division by an unknown number). None was said to differ.
   Of 30 rewritten versions, 28 are wrong and were said to differ at all ten settings. One does the same as the original and got the mark. One reads past the end of an array, and may differ.

@@ -2,13 +2,16 @@
 local variables) and of what a call can and cannot give back. The wrong reconstructions were once called verified, by a
 reviewer who set out to get that, and the right ones were once called different."""
 
+import ctypes
+import random
 import shutil
 import subprocess
 import time
+from types import SimpleNamespace
 
 import pytest
 
-from maid import compare, fills, rebuilt
+from maid import compare, fills, libcalls, rebuilt
 from maid import symex as sx
 from maid.binary import open_binary
 from maid.compare import AGREES, DIFFERS, MAY, VERIFIED
@@ -201,6 +204,36 @@ def test_what_a_call_in_vain_gives_back(tmp_path, name):
 def test_calls_that_can_give_back_one_thing_only(name, args, gives):
     only = fills.vain(name, [*args], lambda at: None)
     assert only is None if gives is None else not (gives ^ only[0]) & only[1]
+
+
+@pytest.mark.parametrize("call,rebuilt_as,kind", [
+    ("putchar(k)", "putchar((unsigned char)k)", VERIFIED), ("putchar(k)", "putchar(k & 127)", DIFFERS), ("fputc(k, f)", "fputc((signed char)k, f)", VERIFIED),
+    ("ungetc(k, f)", "ungetc((unsigned char)k, f)", DIFFERS), ("umask(k)", "umask(k & 0777)", VERIFIED), ("umask(k)", "umask(k & 0377)", DIFFERS),
+    ("mkdir(p, k)", "mkdir(p, k & 07777)", VERIFIED), ("creat(p, k)", "creat(p, k & 0777)", DIFFERS), ("open(p, 0x41, k)", "open(p, 0x41, k & 07777)", VERIFIED),
+    ("setuid(k)", "setuid((unsigned)(unsigned long)k)", VERIFIED), ("lseek(3, 0, k)", "lseek(3, 0, (char)k)", DIFFERS),
+])
+def test_as_much_of_an_argument_counts_as_the_call_looks_at(tmp_path, call, rebuilt_as, kind):
+    """Codex found the first: putchar writes one byte, and maid said that a C differs which passes only that."""
+    more = "int putchar(int); int fputc(int, void *); int ungetc(int, void *); unsigned umask(unsigned); int mkdir(const char *, unsigned);"
+    more += " int creat(const char *, unsigned); int setuid(unsigned); long lseek(int, long, int);"
+    head = "long gives(int k, char *p, void *f)"
+    (tmp_path / "p.c").write_text(f"{HEAD}{MORE}{more} {head} {{ return (int){call}; }} int main(void) {{ return 0; }}")
+    subprocess.run([CC, "-march=x86-64", "-O2", "-w", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
+    r = against(open_binary(str(tmp_path / "p")), "gives", f"{more} {head} {{ return (int){rebuilt_as}; }}")
+    assert r.kind == kind, r.lines()
+
+
+def test_what_maid_says_of_a_number_is_what_the_library_reads():
+    """Codex found that an x is a digit to base 34 and up. Beside the C library itself, with texts and bases drawn at random."""
+    libc, rng, said = ctypes.CDLL(None), random.Random(7), 0
+    libc.strtol.restype, libc.strtol.argtypes = ctypes.c_long, [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_int]
+    for _ in range(20_000):
+        text = "".join(rng.choice([" ", "\t", "+", "-", "0", "0x", "0X", "x", "1", "7", "9", "a", "f", "g", "Z", "42", "."]) for _ in range(rng.randrange(7))).encode()
+        base = rng.choice([0, 2, 8, 10, 16, 33, 34, 35, 36])
+        says = libcalls._reads("strtol", [0, 0, base], SimpleNamespace(text=lambda at: text))
+        assert says is None or says == libc.strtol(text, None, base), (text, base)
+        said += says is not None
+    assert said > 15_000
 
 
 def test_a_local_buffer_too_large_to_look_at_is_not_the_same(tmp_path):
