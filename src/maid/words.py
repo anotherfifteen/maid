@@ -652,7 +652,12 @@ class Words:
             t = c.value
             while t.op == "zext":
                 t = t.a[0]
-            return (t, c.cases) if c.cases and not c.rest and not c.no else None
+            if not c.cases or c.rest or c.no:
+                return None
+            k, terms = sx._lin_parts(t)
+            if len(terms) == 1 and (y := next(iter(terms))) is not t and terms[y] == 1:  # a jump table counts from its first case
+                return y, [(v - k) & sx.mask(t.w) for v in c.cases]
+            return t, c.cases
         if isinstance(c, X) and c.op == "eq":
             k, terms = sx._lin_parts(c.a[0])
             if len(terms) == 1:

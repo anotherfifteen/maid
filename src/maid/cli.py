@@ -509,6 +509,8 @@ def cmd_run(args) -> int:
         if not args.quiet:
             print(f"decompiled functions imported: {n}")
     res = coord.run()
+    if args.contracts == "on" and res.status != "interrupted":
+        _describe(coord.con, coord.binary, args.quiet)
     md, js = write(coord.con, args.out)
     story = _story(coord.con, args.out)
     cov = res.coverage
@@ -1269,6 +1271,52 @@ def _story(con, out: str) -> str | None:
         return None
 
 
+def _describe(con, binary, quiet: bool = False) -> None:
+    """The computed description of the program (spec.py), after the analysis: no model sees it. The run is
+    done, so whatever goes wrong here is a warning."""
+    from . import spec
+
+    try:
+        s = spec.build(con, binary)
+    except Exception as e:  # noqa: BLE001 - see _story
+        print(f"maid: contracts not computed: {type(e).__name__}: {e}", file=sys.stderr)
+        return
+    if not quiet:
+        print(spec.line(s))
+
+
+def cmd_spec(args) -> int:
+    """The computed description of a program: a contract for every function, what each option does, the
+    messages and exit statuses. Printed, or with --db added to a finished run for its report."""
+    from . import spec
+    from .db import get_meta
+
+    con = existing_run(args.db) if args.db else connect(":memory:")
+    path = args.binary or get_meta(con, "path")
+    try:
+        binary = open_binary(path)
+    except (OSError, UnsupportedBinary, TypeError) as e:
+        print(f"maid: cannot open {path!r}: {e}" + ("" if args.binary else " (give the analysed file as BINARY)"), file=sys.stderr)
+        return 2
+    if args.db and binary.sha256 != get_meta(con, "sha256"):
+        print(f"maid: {path} is not the file this run analysed", file=sys.stderr)
+        return 2
+    s = spec.build(con, binary, args.seconds)
+    if args.db:
+        print(spec.line(s) + f"\n`maid report --db {args.db}` shows them")
+        return 0
+    data = spec.load(con)
+    b, want = data["behaviour"], set(args.function or ())
+    if b and not want:
+        for title, rows in b["groups"]:
+            print(f"## {title}\n" + "\n".join(rows) + "\n")
+    for f in data["functions"]:
+        if not want or f["name"] in want or f"{f['lo']:#x}" in want:
+            print("\n".join(f["lines"]) + "\n")
+    print(spec.line(s), file=sys.stderr)
+    return 0
+
+
 def cmd_recheck(args) -> int:
     """Re-check a finished run's claims with this maid's validator and computed checks, re-running
     only the claims whose cited evidence, binary, task or checking code changed (recheck.py)."""
@@ -1626,6 +1674,10 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--workers", help="per-role counts, e.g. function=4,verify=2")
     r.add_argument("--timeout", type=float)
     r.add_argument("--quiet", action="store_true")
+    r.add_argument("--contracts", choices=["on", "off"], default="on",
+                   help="after the analysis, compute a contract for every function (arguments, results, what it changes and "
+                        "calls) and what each option does, and add them to the report (default on; no model sees them; "
+                        "at most two minutes)")
     r.add_argument("--resume", action="store_true", help="continue an existing board instead of starting fresh")
     r.add_argument("--force", action="store_true", help="replace an earlier run in the same database")
     r.add_argument("--emulate", action="store_true",
@@ -1687,6 +1739,14 @@ def main(argv: list[str] | None = None) -> int:
     rk.add_argument("--force", action="store_true", help="check every claim again, ignoring stored verdicts")
     rk.add_argument("--dry-run", action="store_true", help="say what would change; write nothing")
     rk.set_defaults(fn=cmd_recheck)
+
+    sc = sub.add_parser("spec", help="compute what each function takes, returns, changes and calls, what each option does, "
+                        "the messages and exit statuses (no model)")
+    sc.add_argument("binary", nargs="?", help="the file (default with --db: the run's path)")
+    sc.add_argument("--db", help="a finished run's maid.db: store the result there for `maid report` instead of printing it")
+    sc.add_argument("--function", action="append", metavar="NAME", help="print only this function (name or 0x address; repeatable)")
+    sc.add_argument("--seconds", type=float, default=120, help="time limit (default 120); the biggest functions are left out first")
+    sc.set_defaults(fn=cmd_spec)
 
     b = sub.add_parser("board", help="show the kanban board and coverage")
     b.add_argument("--db", required=True)

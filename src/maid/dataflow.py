@@ -55,74 +55,9 @@ class Site:
     noreturn: bool = False
 
 
-class Exec(values._Dated):
-    """symex's executor, with names that do not change between rounds and memory that forgets."""
-
-    def __init__(self, binary):
-        super().__init__(binary)
-        self.loads: dict[str, tuple[X, int, int]] = {}  # name of a value read -> (address, bytes, instruction)
-        self.sites: dict[int, Site] = {}
-        self.escaped: dict[X, int] = {}  # stack base -> the lowest offset whose address was taken
-        self.past = False  # the address of the first argument on the stack was taken
-        self.at, self._k = 0, 0
-        self._dates: dict[X, frozenset[int]] = {}
-
-    def fresh(self, why: str, w: int = 64) -> X:
-        self._k += 1
-        return S(f"?{why}.{self._k}@{self.at:#x}", w)
-
-    def load(self, s, a, nbytes: int, at: int) -> X:
-        v = super().load(s, a, nbytes, at)
-        if v.op == "s" and v.a[0] in self.reads and v.a[0] not in self.loads:
-            self.loads[v.a[0]] = (a, nbytes, at)
-        return v
-
-    def _safe(self, sa: X) -> bool:
-        """A remembered slot no pointer in the program can reach."""
-        sb = stack_base(sa)
-        if sb is None or not sb[2]:
-            return False
-        if not self.escaped:
-            return True
-        return sb[0] in self.escaped and len(self.escaped) == 1 and sb[1] < self.escaped[sb[0]]
-
-    def store(self, s, a, nbytes: int, v: X, at: int) -> None:
-        super().store(s, a, nbytes, v, at)
-        sb, last = stack_base(a), s.mem[-1]
-        keep = []
-        for e in s.mem[:-1]:
-            if sx.sub(a, e[0]).op == "c":  # a fixed distance apart: load() sees whether they overlap
-                keep.append(e)
-            elif sb is None:
-                if self._safe(e[0]):
-                    keep.append(e)
-            else:  # an indexed store into the frame: an array that starts at its fixed offset
-                eb = stack_base(e[0])
-                if eb is not None and eb[2] and eb[0] is sb[0] and eb[1] < sb[1]:
-                    keep.append(e)
-        s.mem = keep + [last]
-
-    def _call(self, s, ins, target, at: int) -> X:
-        ret = super()._call(s, ins, target, at)
-        c = s.calls[-1]
-        sp, w = s.regs["rsp"], self.bits // 8
-        room = 4 if self.win else 0  # Windows leaves room for the four register arguments
-        slots = {a: v for a, n, v in s.mem if n == w}
-        stack = []
-        for k in range(room, room + 8):
-            v = slots.get(sx.trunc(sx.add(sp, C(w * k, 64)), self.bits))
-            if v is None:
-                break
-            stack.append(v)
-        through = None
-        if target is None and c.name is None:
-            through = self.get(s, ins, 0, self.bits) if ins.op_kind(0) == ix.OpKind.MEMORY else \
-                c.regs.get(sx._REGNAME.get(ix.RegisterInfo(ins.op_register(0)).full_register)) \
-                if ins.op_kind(0) == ix.OpKind.REGISTER else None
-        self.sites[at] = Site(at, target, c.name, c.args, through, stack, ins.flow_control in (
-            ix.FlowControl.UNCONDITIONAL_BRANCH, ix.FlowControl.CONDITIONAL_BRANCH), c.noreturn)
-        s.mem = [e for e in s.mem if self._safe(e[0])]
-        return ret
+class Steps:
+    """Instructions and branch conditions symex.Executor leaves unknown: stepping them there would change
+    what records made from it say, and with them what a model is shown."""
 
     def step(self, s, ins, lo: int, hi: int, case):
         mn = sx._MN.get(ins.mnemonic)
@@ -169,6 +104,76 @@ class Exec(values._Dated):
                 if cc in t:
                     return t[cc]
         return super().cond(s, cc)
+
+
+class Exec(Steps, values._Dated):
+    """symex's executor, with names that do not change between rounds and memory that forgets."""
+
+    def __init__(self, binary):
+        super().__init__(binary)
+        self.loads: dict[str, tuple[X, int, int]] = {}  # name of a value read -> (address, bytes, instruction)
+        self.sites: dict[int, Site] = {}
+        self.escaped: dict[X, int] = {}  # stack base -> the lowest offset whose address was taken
+        self.past = False  # the address of the first argument on the stack was taken
+        self.at, self._k = 0, 0
+        self._dates: dict[X, frozenset[int]] = {}
+
+    def fresh(self, why: str, w: int = 64) -> X:
+        self._k += 1
+        return S(f"?{why}.{self._k}@{self.at:#x}", w)
+
+    def load(self, s, a, nbytes: int, at: int) -> X:
+        v = super().load(s, a, nbytes, at)
+        if v.op == "s" and v.a[0] in self.reads and v.a[0] not in self.loads:
+            self.loads[v.a[0]] = (a, nbytes, at)
+        return v
+
+    def _safe(self, sa: X) -> bool:
+        """A remembered slot no pointer in the program can reach."""
+        sb = stack_base(sa)
+        if sb is None or not sb[2]:
+            return False
+        if not self.escaped:
+            return True
+        return sb[0] in self.escaped and len(self.escaped) == 1 and sb[1] < self.escaped[sb[0]]
+
+    def store(self, s, a, nbytes: int, v: X, at: int) -> None:
+        super().store(s, a, nbytes, v, at)
+        sb, last = stack_base(a), s.mem[-1]
+        keep = []
+        for e in s.mem[:-1]:
+            if sx.apart(a, e[0]) is not None:  # a fixed distance apart: load() sees whether they overlap
+                keep.append(e)
+            elif sb is None:
+                if self._safe(e[0]):
+                    keep.append(e)
+            else:  # an indexed store into the frame: an array that starts at its fixed offset
+                eb = stack_base(e[0])
+                if eb is not None and eb[2] and eb[0] is sb[0] and eb[1] < sb[1]:
+                    keep.append(e)
+        s.mem = keep + [last]
+
+    def _call(self, s, ins, target, at: int) -> X:
+        ret = super()._call(s, ins, target, at)
+        c = s.calls[-1]
+        sp, w = s.regs["rsp"], self.bits // 8
+        room = 4 if self.win else 0  # Windows leaves room for the four register arguments
+        slots = {a: v for a, n, v in s.mem if n == w}
+        stack = []
+        for k in range(room, room + 8):
+            v = slots.get(sx.trunc(sx.add(sp, C(w * k, 64)), self.bits))
+            if v is None:
+                break
+            stack.append(v)
+        through = None
+        if target is None and c.name is None:
+            through = self.get(s, ins, 0, self.bits) if ins.op_kind(0) == ix.OpKind.MEMORY else \
+                c.regs.get(sx._REGNAME.get(ix.RegisterInfo(ins.op_register(0)).full_register)) \
+                if ins.op_kind(0) == ix.OpKind.REGISTER else None
+        self.sites[at] = Site(at, target, c.name, c.args, through, stack, ins.flow_control in (
+            ix.FlowControl.UNCONDITIONAL_BRANCH, ix.FlowControl.CONDITIONAL_BRANCH), c.noreturn)
+        s.mem = [e for e in s.mem if self._safe(e[0])]
+        return ret
 
     def dates(self, v: X) -> frozenset[int]:
         """The instructions whose results v is made of."""
@@ -636,7 +641,7 @@ class Flow:
             sb = stack_base(a)
             if sb is None or not sb[2]:
                 continue
-            for k in [k for k in slots if (d := sx.sub(k[0], a)).op == "c" and -k[1] < sx.signed(d.a[0], d.w) < n]:
+            for k in [k for k in slots if (d := sx.apart(k[0], a)) is not None and -k[1] < d < n]:
                 del slots[k]
             slots[(a, n)] = v
         return s.regs, slots, s.flags
@@ -763,11 +768,11 @@ class Flow:
 
     # ---------------------------------------------------------------- one name for one value
     def tidy(self, v: X) -> X:
-        if not self.same or not any(n in self.meet for n in v.syms()):
+        if not self.same:
             return v
         got = self._tidied.get(v)
         if got is None:
-            got = self._tidied[v] = sx.subst(v, self.same)
+            got = self._tidied[v] = sx.subst(v, self.same) if any(n in self.meet for n in v.syms()) else v
         return got
 
     def _settle(self, syms: dict[str, X]) -> None:
@@ -937,8 +942,11 @@ class Flow:
         w = self.needed(p)
         return (w[len(base):] if w[:len(base)] == base else w) + ([self.edge[(p, s)]] if (p, s) in self.edge else [])
 
-    def along(self, path: list[tuple[int, int]], blk: int) -> list[tuple[object, int]]:
-        """The conditions passed on the way to blk when a value took this path (see expand)."""
+    def along(self, path: list[tuple[int, int]] | None, blk: int) -> list[tuple[object, int]]:
+        """The conditions passed on the way to blk when a value took this path (see expand); with no path,
+        only those every way to blk passes."""
+        if path is None:
+            return [c for c in self.needed(blk) if not isinstance(c[0], Ways)]
         out: list = []
         for a, b in reversed(path):
             out += self.needed(a) + ([self.edge[(a, b)]] if (a, b) in self.edge else [])
@@ -946,8 +954,16 @@ class Flow:
         return out + [c for c in self.needed(blk) if not (isinstance(c[0], Ways) and c[1] in joins)]
 
     # ---------------------------------------------------------------- where a value comes from
-    def expand(self, v: X, limit: int = 24) -> list[tuple[X, list[tuple[int, int]]]] | None:
-        """The values v may be where ways met, each with the joins (from, to) it came through; None past the limit."""
+    def expand(self, v: X, limit: int = 24) -> list[tuple[X, list[tuple[int, int]] | None]] | None:
+        """The values v may be where ways met, each with the joins (from, to) it came through, once for each
+        such path. When there are too many paths, each value once and no path; None when that is too many too."""
+        got = self._expand(v, limit, True)
+        if got is None:
+            got = self._expand(v, limit, False)
+            got = got and [(x, None) for x in {x: 1 for x, _ in got}]
+        return got
+
+    def _expand(self, v: X, limit: int, every: bool) -> list[tuple[X, list[tuple[int, int]]]] | None:
         out: list = []
         seen: set[str] = set()
 
@@ -967,6 +983,8 @@ class Flow:
                         y = sx.shift(op, y, w) if isinstance(w, X) else sx.trunc(y, w) if op == "trunc" else sx.ext(op, y, w) if y.w <= w else sx.trunc(y, w)
                     if not go(y, path + ([(p, t)] if p is not None else [])):
                         return False
+                if every:
+                    seen.remove(n)
                 return True
             out.append((x, path))
             return len(out) <= limit

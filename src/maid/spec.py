@@ -1,0 +1,167 @@
+"""The computed description of a program: a contract for every function (contracts.py) and what its user
+meets (outside.py), kept as evidence and shown in the report beside the claims.
+
+It runs after the analysis, so no model sees any of it and no task's claims change. Three gates come
+before a line is shown: the contract must fit single paths walked another way (replay.py), the record must
+be stored whole, and the line, put as a claim that cites it, must pass the validator every claim passes.
+What fails is left out and counted as a mistake in maid's rules.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import time
+from collections import Counter
+
+from . import contracts, outside, replay
+from .contracts import Contract
+from .db import from_db, get_meta, set_meta, to_db, tx
+from .evidence import EvidenceStore
+from .validator import Validator
+
+SECONDS = 120  # for all of it; a larger program's biggest functions are left out and counted
+TOOL, CLI = "func.contract", "cli.behaviour"
+
+# Made by the run that fills it, not by db.connect (as callgraph.py does): an older board is not written to.
+SCHEMA = """CREATE TABLE IF NOT EXISTS specs(
+    kind TEXT NOT NULL CHECK(kind IN ('func', 'cli')),
+    addr INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    ev TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    PRIMARY KEY(kind, addr)
+)"""
+_LINE = re.compile(r"^(0x[0-9a-f]+): (.*)$")
+
+
+def shorter(text: str, room: int) -> str:
+    """The line with fewer of its conditions: each is needed, so what is left still holds."""
+    head, sep, when = text.partition(", only when ")
+    if len(text) <= room or not sep:
+        return text
+    depth, cuts = 0, []
+    for m in re.finditer(r"[()]| and ", when):
+        depth += {"(": 1, ")": -1}.get(m[0], 0)
+        if m[0] == " and " and depth == 0:
+            cuts.append(m.start())
+    for k in reversed(cuts):
+        if len(head) + len(sep) + k + 9 <= room:
+            return f"{head}{sep}{when[:k]} and more"
+    return f"{head}, only in some cases"
+
+
+def claim(ev: str, line: str, who: str = "", at: bool = True) -> dict | None:
+    """One line of a record as a claim that cites it; None for a note without an address. at: whether the
+    citation says the address too, which finds the record's first line for it (the quote finds any)."""
+    m = _LINE.match(line)
+    if m is None:
+        return None
+    who = f"{who}: " if who else ""
+    return {"claim": who + shorter(m[2], 400 - len(who)), "kind": "behavior", "confidence": "high",
+            "cites": [{"ev": ev, "quote": line[:300]} | ({"addr": m[1]} if at else {})]}
+
+
+class _Shown:
+    """Passes on the lines the validator accepts, and keeps the others."""
+
+    def __init__(self, v: Validator):
+        self.v, self.n, self.bad = v, 0, []
+
+    def __call__(self, ev: str, record: list[str], lines: list[str], c: Contract | None = None) -> list[str]:
+        out, who = [], c.name if c else ""
+        first = {ln.split(":", 1)[0]: ln for ln in reversed(record)}
+        for line in lines:
+            at = line.split(":", 1)[0]
+            near = c is None or not line.startswith("0x") or c.lo <= int(at, 16) < c.hi  # else in a part moved away
+            said = claim(ev, line, who, near and first.get(at) == line)
+            if said is None:
+                out.append(line)
+                continue
+            self.n += 1
+            got = self.v.check(said)
+            if got.ok:
+                out.append(f"{at}: {said['claim'][len(who) + 2 if who else 0:]}")
+            else:
+                self.bad.append({"claim": said["claim"][:300], "errors": got.errors[:3]})
+        return out
+
+
+def build(con: sqlite3.Connection, b, seconds: float = SECONDS) -> dict:
+    """Computes and stores it all; returns the counts (load() gives them back)."""
+    t0 = time.monotonic()
+    lib = set(getattr(b, "go_library", None) or getattr(b, "library", None) or ()) | _covered(con)
+    p, cs = contracts.compute(b, t0 + 0.6 * seconds, lib)
+    checked = replay.check_all(p, cs, t0 + 0.8 * seconds)
+    wrong = {lo: r.wrong[0] for lo, r in checked.items() if r.wrong}
+    good = [c for c in cs if c.lo not in wrong]
+    out = outside.compute(b, p, good)
+    store = EvidenceStore(con, b.sha256)
+    shown = _Shown(Validator(store, b.known_names()))
+    rows, count = [], Counter()
+    for c in good:
+        if c.lo in lib:
+            continue
+        if not c.lines:
+            count["not read"] += 1
+            continue
+        count["part" if c.part_of is not None else "contract"] += 1
+        r = checked.get(c.lo) or replay.Checked()
+        ev = store.put(TOOL, contracts.VERSION, {"addr": c.lo}, "\n".join(c.lines), {**c.as_dict(), "paths": r.paths}, c.lo, c.hi)
+        lines = shown(ev, c.lines, c.lines, c)
+        count["full"] += c.full
+        count["replayed"] += r.paths > 0
+        rows.append(("func", c.lo, c.name, ev, {"hi": c.hi, "lines": lines, "known": c.known, "full": c.full, "paths": r.paths,
+                                                "part_of": c.part_of}))
+    if out.lines:
+        ev = store.put(CLI, outside.VERSION, {}, "\n".join(out.lines), {"options": [x.names for x in out.options]})
+        groups = [(t, shown(ev, out.lines, ls)) for t, ls in out.groups]
+        rows.append(("cli", 0, "", ev, {"groups": [g for g in groups if g[1]]}))
+    s = {"functions": sum(1 for c in cs if c.lo not in lib and c.part_of is None), "library": sum(1 for c in cs if c.lo in lib),
+         "contracts": count["contract"], "full": count["full"], "replayed": count["replayed"], "paths": sum(r.paths for r in checked.values()),
+         "not_read": count["not read"], "withheld": [f"{p.name(lo) or hex(lo)}: {w}"[:300] for lo, w in sorted(wrong.items()) if lo not in lib],
+         "options": len(out.options), "options_explained": sum(1 for x in out.options if x.does),
+         "options_with_help": sum(1 for x in out.options if x.help), "lines": shown.n, "rejected": shown.bad[:20], "n_rejected": len(shown.bad),
+         "seconds": round(time.monotonic() - t0, 1)}
+    with tx(con):
+        con.execute(SCHEMA)
+        con.execute("DELETE FROM specs")
+        con.executemany("INSERT INTO specs(kind, addr, name, ev, detail) VALUES(?,?,?,?,?)",
+                        [(k, to_db(a), n, ev, json.dumps(d)) for k, a, n, ev, d in rows])
+        set_meta(con, "spec", json.dumps(s))
+    return s
+
+
+def line(s: dict) -> str:
+    """The counts of build() in one line."""
+    out = (f"contracts: {s['contracts']}/{s['functions']} functions, {s['full']} with nothing left out, {s['replayed']} also "
+           "checked on single paths")
+    if s["options"]:
+        out += f" | options explained: {s['options_explained']}/{s['options']}"
+    if s["withheld"] or s["n_rejected"]:
+        out += f" | held back as rule mistakes: {len(s['withheld'])} contracts, {s['n_rejected']} lines"
+    return out + f" | {s['seconds']:.0f}s"
+
+
+def _covered(con: sqlite3.Connection) -> set[int]:
+    """Starts of the functions a library or generated-code task stands for."""
+    q = """SELECT i.lo lo FROM inventory i JOIN tasks j ON j.kind IN ('junk', 'library') AND i.lo >= j.lo AND i.hi <= j.hi
+           WHERE i.kind = 'func'"""
+    return {from_db(r["lo"]) for r in con.execute(q)}
+
+
+def load(con: sqlite3.Connection) -> dict | None:
+    """What build() stored: {"counts", "behaviour": {"ev", "groups"} or None, "functions": [...]}; None for a
+    run without it."""
+    raw = get_meta(con, "spec")
+    if raw is None or con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='specs'").fetchone() is None:
+        return None
+    out: dict = {"counts": json.loads(raw), "behaviour": None, "functions": []}
+    for r in con.execute("SELECT * FROM specs ORDER BY kind, addr"):
+        d = json.loads(r["detail"])
+        if r["kind"] == "cli":
+            out["behaviour"] = {"ev": r["ev"], **d}
+        else:
+            out["functions"].append({"lo": from_db(r["addr"]), "name": r["name"], "ev": r["ev"], **d})
+    return out

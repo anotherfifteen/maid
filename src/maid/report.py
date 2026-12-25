@@ -7,7 +7,7 @@ import os
 import re
 import sqlite3
 
-from . import callgraph, feedback, unsure
+from . import callgraph, feedback, spec, unsure
 from . import status as grades
 from .board import TIME_LIMIT_NOTE
 from .bottomup import MECHANICAL
@@ -116,7 +116,7 @@ def collect(con: sqlite3.Connection) -> dict:
             "judged": any(r["last_review"] and r["last_review"].get("judge", "off") != "off" for r in out),
             "judge_self": get_meta(con, "judge_self") == "yes",
             "limits": _limits(con), "dynamic": _dynamic(con),
-            "memory_safe": _memory_safe(con)}
+            "memory_safe": _memory_safe(con), "spec": spec.load(con)}
 
 
 def _memory_safe(con) -> str:
@@ -254,7 +254,7 @@ def model_only(data: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-MOVED = ("imports", "strings", "region", "data")  # enumerations: their own files, linked from report.md (U2)
+MOVED = ("imports", "strings", "region", "data", "contracts")  # enumerations: their own files, linked from report.md (U2)
 
 
 def _limits(con) -> str | None:
@@ -341,6 +341,65 @@ def _knowledge(data: dict) -> list[str]:
         lines += [f"- {_code(t['name'] or t['key'])} [{t['lo']:#x}, {t['hi']:#x}): {t['shown_insns'][0]} of "
                   f"{t['shown_insns'][1]} instructions ({t['shown']:.0%})" for t in part]
     return lines + [""]
+
+
+def _share(n: int, of: int) -> str:
+    return f"{n} / {of}" + (f" ({n / of:.0%})" if of else "")
+
+
+def _described(data: dict) -> list[str]:
+    """How much of the program is described at all: what was computed (spec.py) beside what the model read.
+    What share of it is true is another matter (docs/ACCURACY.md), so neither number stands in for the other."""
+    s = data.get("spec")
+    if not s:
+        return []
+    c, k = s["counts"], (data.get("knowledge") or {}).get("functions") or {}
+    n = c["functions"]
+    out = [f"| functions with a computed contract: arguments, results, what they change and call | {_share(c['contracts'], n)} |",
+           f"| contracts with nothing left out | {_share(c['full'], n)} |",
+           f"| contracts that also fit single paths walked as a second check | {_share(c['replayed'], n)} |",
+           f"| functions a model reading describes | {_share(sum(k.get(g, 0) for g in grades.ORDER[:3]), n)} |"]
+    if c["options"]:
+        out += [f"| command-line options whose effect the code shows | {_share(c['options_explained'], c['options'])} |"]
+    if c["withheld"]:
+        out.append(f"| contracts held back: they did not fit a path (a mistake in maid's rules) | {len(c['withheld'])} |")
+    if c["n_rejected"]:
+        out.append(f"| computed lines the validator rejected (a mistake in maid's rules; left out) | {c['n_rejected']} of {c['lines']} |")
+    return out
+
+
+def _block(rows: list[str]) -> list[str]:
+    return ["```text", *rows, "```", ""]  # each row starts with an address or ";", so none can close the block
+
+
+def _met(data: dict) -> list[str]:
+    """What each option does, the messages and how the program ends, computed by outside.py."""
+    b = (data.get("spec") or {}).get("behaviour")
+    if not b:
+        return []
+    out = ["## What its user meets", "",
+           "Computed from the branch conditions in the code; no model is involved. What runs only when an option was given is",
+           "listed under it, then what depends on a variable it sets. \"only when\" lists conditions that must hold; there may be",
+           f"others. Evidence: [`{b['ev']}`]({_ev_file(b['ev'])}).", ""]
+    for title, rows in b["groups"]:
+        out += ([f"**{_md(title)}**", ""] if title else []) + _block(rows)
+    return out
+
+
+def _contracts(data: dict) -> list[str]:
+    fs = (data.get("spec") or {}).get("functions")
+    if not fs:
+        return []
+    out = ["", "## contracts", "",
+           "What each function takes, returns, changes and calls, computed from its code on every way through it; no model is",
+           "involved. argN is the Nth argument, dword[a] the 4 bytes at address a, f(x) the result of that call and <u an unsigned",
+           "compare. v1, r1 and so on are explained in the function's own lines. \"only when\" lists conditions every way to that",
+           "line has passed; there may be others.", ""]
+    for f in fs:
+        checked = f"; fits the {f['paths']} single path{'s' if f['paths'] != 1 else ''} it was checked on" if f["paths"] else ""
+        out += [f"### {_md(f['name'])} [{f['lo']:#x}, {f['hi']:#x})", "", f"[`{f['ev']}`]({_ev_file(f['ev'])}){checked}", "",
+                *_block([ln for ln in f["lines"] if not ln.startswith(("; contract of ", '; "only when" lists'))])]
+    return out
 
 
 def _callgraph(data: dict) -> list[str]:
@@ -465,6 +524,7 @@ def markdown(data: dict) -> str:
         *_model_lines(data),
         "",
         *_summary(data),
+        *_met(data),
         "## Coverage",
         "",
         "| measure | value |",
@@ -475,6 +535,7 @@ def markdown(data: dict) -> str:
         f"| catalogue tasks done | {', '.join(k for k, v in cov['catalog_done'].items() if v) or 'none'} |",
         f"| rollup done | {cov['rollup_done']} |",
         f"| blocked tasks | {len(cov['blocked'])} |",
+        *_described(data),
         "",
         *_blocked_lines(data),
         *_knowledge(data),
@@ -555,6 +616,7 @@ def markdown(data: dict) -> str:
             lines.append(f"| S{k} | {', '.join(f'{f} ({r})' for f, r in g['members'])} | "
                          f"{', '.join(g['reads']) or '-'} | {', '.join(g['writes']) or '-'} |")
     lines += _behaviour(data)
+    lines += _contracts(data)
     names = _cpp_names("\n".join(lines))
     if names:
         lines += ["", "## C++ names", "", "Mangled names as they appear above, with their demangled form.", "",
@@ -761,8 +823,9 @@ def write(con: sqlite3.Connection, out_dir: str) -> tuple[str, str]:
             side = f"report-{title}.md"
             with open(os.path.join(out_dir, side), "w") as f:
                 f.write(text + "\n")
-            n = sum(1 for ln in text.splitlines() if ln.startswith("- **"))
-            text = f"## {title}\n\n{n} claims, in [{side}]({side}) (citations link to the same evidence files)."
+            what, start = ("functions", "### ") if title == "contracts" else ("claims", "- **")
+            n = sum(1 for ln in text.splitlines() if ln.startswith(start))
+            text = f"## {title}\n\n{n} {what}, in [{side}]({side}) (citations link to the same evidence files)."
         parts.append(text)
     with open(mp, "w") as f:
         f.write("\n".join(parts) + "\n")
@@ -773,6 +836,8 @@ def write(con: sqlite3.Connection, out_dir: str) -> tuple[str, str]:
     store = EvidenceStore(con, sha or "")
     os.makedirs(os.path.join(out_dir, "evidence"), exist_ok=True)
     cited = {ci["ev"] for t in data["tasks"] for c in t["claims"] for ci in c["cites"]}
+    if data["spec"]:
+        cited |= {f["ev"] for f in data["spec"]["functions"]} | {b["ev"] for b in [data["spec"]["behaviour"]] if b}
     for ev in sorted(cited):
         rec = store.get(ev)
         if rec is None:

@@ -56,7 +56,7 @@ def test_messages_are_the_ones_printed_with_the_exit_status_that_follows(built):
     for args, said in ((["--width"], "--width needs a value"), (["-z"], "unknown option %s"), (["what"], "unknown command %s")):
         st, _, err = run(exe, *args)
         assert re.fullmatch(said.replace("%s", r"\S+"), err.strip())
-        assert any(m.text.startswith(f'prints to stderr: "{said}') for m in o.messages), o.lines
+        assert any(m.text.startswith(f'message to stderr: "{said}') for m in o.messages), o.lines
 
 
 def test_what_an_option_does_is_what_it_changes(built):
@@ -79,6 +79,10 @@ def test_a_program_that_reads_its_command_line_itself(built):
     exe, o = built["ownargs"]
     assert {n for x in o.options for n in x.names} >= {"--quiet", "-q", "--width"}, o.lines
     assert run(exe, "add", "1", "2")[1] == "sum: 3\n" and run(exe, "-q", "add", "1", "2")[1] == "3\n"
+    # what the first word chooses is said of that word, and of no other
+    add, rule = ("\n".join(r.text for r in option(o, f'the word "{w}"').does) for w in ("add", "rule"))
+    assert "putc" in rule and "return 9" not in rule and "return 7" not in rule, o.lines
+    assert ("strtol" in add or "call sub_" in add) and "putc" not in add, o.lines
     q = option(o, "--quiet")
     assert any('"sum: "' in r.text and r.how.startswith("not with") for r in q.decides), o.lines
 

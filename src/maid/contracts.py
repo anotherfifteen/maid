@@ -28,9 +28,9 @@ from dataclasses import dataclass, field
 
 import iced_x86 as ix
 
-from . import cfg, effects, libsigs, values
+from . import bottomup, cfg, effects, libsigs, values
 from . import symex as sx
-from .dataflow import Body, Exec, Flow, Site, Ways, body, demand, lowest, stack_base
+from .dataflow import Body, Exec, Flow, Site, body, demand, lowest, stack_base
 from .inventory import function_at, function_starting, inventory
 from .symex import S, X
 from .words import SIZE, Words
@@ -38,6 +38,7 @@ from .words import SIZE, Words
 VERSION = "1"
 MAX_LINES = 160  # of one record
 MAX_CALLERS = 60
+MAX_FUNCS = 4000  # some 0.4 MB of memory each
 
 
 @dataclass
@@ -118,12 +119,14 @@ def _stub(b, f) -> bool:
 class Program:
     """Facts that need more than one function."""
 
-    def __init__(self, b, deadline: float | None = None):
+    def __init__(self, b, deadline: float | None = None, last: set[int] | frozenset = frozenset()):
         self.b = b
         self.deadline = deadline
         self.win = sx.win64(b)
         self.regs = values.WIN_ARGREGS if self.win else values.ARGREGS
         self.funcs = [f for f in inventory(b) if f.kind == "func" and not _stub(b, f)]
+        main = bottomup.main_of(b)
+        self.order = sorted(self.funcs, key=lambda f: (f.lo in last, f.lo != main, f.hi - f.lo))
         self.plt = dict(b.plt_names())
         self.pie = min((s.addr for s in b.sections if s.addr), default=0) < 0x10000
         self.facts: dict[int, Facts | None] = {}
@@ -234,8 +237,10 @@ class Program:
         try:
             if self.b.bitness != 64:
                 self.skipped[f.lo] = "32-bit code"
-            elif self.deadline is not None and time.time() > self.deadline:
+            elif self.deadline is not None and time.monotonic() > self.deadline:
                 self.skipped[f.lo] = "out of time"
+            elif len(self.facts) - len(self.skipped) >= MAX_FUNCS:
+                self.skipped[f.lo] = f"more than {MAX_FUNCS} functions"
             else:
                 parts = self.parts(f)
                 bd = body(self.b, f, self.name, self.noreturn, parts)
@@ -252,7 +257,7 @@ class Program:
     def run(self) -> None:
         """Facts of every function, then how many arguments each takes: a register a function passes on
         untouched counts when the function it calls reads it."""
-        for f in self.funcs:
+        for f in self.order:
             self.look(f)
         n = {}
         for f in self.funcs:
@@ -979,8 +984,16 @@ def contract(p: Program, f) -> Contract:
     return _Maker(p, f, x).make()
 
 
-def compute(b, deadline: float | None = None) -> tuple[Program, list[Contract]]:
-    """The program's facts and one contract for each function."""
-    p = Program(b, deadline)
+def compute(b, deadline: float | None = None, last: set[int] | frozenset = frozenset()) -> tuple[Program, list[Contract]]:
+    """The program's facts and one contract for each function. deadline is on time.monotonic()'s clock: main
+    comes first and then the smallest, so that short of time the most functions are read; those in last
+    (toolchain library code) come after all others."""
+    now = time.monotonic()
+    p = Program(b, deadline and now + 0.6 * (deadline - now), last)  # the rest is for wording
     p.run()
-    return p, [contract(p, f) for f in p.funcs]
+    out = {}
+    for f in p.order:
+        if deadline is not None and time.monotonic() > deadline and p.facts.get(f.lo) is not None:
+            p.facts[f.lo], p.skipped[f.lo] = None, "out of time"
+        out[f.lo] = contract(p, f)
+    return p, [out[f.lo] for f in p.funcs]

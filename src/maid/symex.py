@@ -69,7 +69,7 @@ class X:
     and, or, xor, mul, shl, lshr, ashr, udiv, sdiv, urem, srem, not, zext, sext, trunc,
     eq, ne, ult, ule, slt, sle (width 1), lnot, land, lor (width 1), ite (cond, a, b)."""
 
-    __slots__ = ("op", "a", "w", "_h", "_s", "_d", "depth", "__weakref__")
+    __slots__ = ("op", "a", "w", "_h", "_s", "_d", "_n", "depth", "__weakref__")
     # Hash-consed: one object per distinct expression, so equality is identity. Comparing two
     # separately built copies of a shared graph field by field takes time exponential in its depth
     # (mixed boolean-arithmetic obfuscation builds exactly such graphs).
@@ -98,6 +98,7 @@ class X:
         self._h = hash(key)
         self._s = None
         self._d = None
+        self._n = None
         dep = 0
         for k in a:
             if isinstance(k, X):
@@ -129,10 +130,10 @@ class X:
     def const(self) -> int | None:
         return self.a[0] if self.op == "c" else None
 
-    def syms(self) -> set[str]:
-        out: set[str] = set()
-        _syms(self, out)
-        return out
+    def syms(self) -> frozenset[str]:
+        if self._n is None:
+            self._n = frozenset(k.a[0] for k in _walk(self) if k.op == "s")
+        return self._n
 
     @property
     def opaque(self) -> bool:
@@ -217,6 +218,17 @@ def neg(a: X) -> X:
 
 def sub(a: X, b: X) -> X:
     return add(a, neg(b))
+
+
+def apart(a: X, b: X) -> int | None:
+    """a - b, signed, when it is a constant: sub() without making the difference."""
+    if a.w != b.w:
+        d = sub(a, b)
+        return signed(d.a[0], d.w) if d.op == "c" else None
+    (ca, ta), (cb, tb) = ((x.a[0], ()) if x.op == "c" else x.a if x.op == "lin" else (0, ((x, 1),)) for x in (a, b))
+    if ta != tb and (len(ta) != len(tb) or dict(ta) != dict(tb)):
+        return None
+    return signed((ca - cb) & mask(a.w), a.w)
 
 
 def mul(a: X, b: X) -> X:
@@ -966,11 +978,9 @@ class Executor:
                 if sn > nbytes:
                     return trunc(sv, nbytes * 8)
                 return self.fresh("partial", nbytes * 8)
-            d = sub(a, sa)
-            if d.op == "c":  # same base, other offset: overlap?
-                off = signed(d.a[0], d.w)
-                if -nbytes < off < sn:
-                    return self.fresh("overlap", nbytes * 8)
+            off = apart(a, sa)  # same base, other offset: overlap?
+            if off is not None and -nbytes < off < sn:
+                return self.fresh("overlap", nbytes * 8)
         if a.op == "c" and a.a[0] not in getattr(self.b, "got_names", {}):  # the loader fills an import's slot
             sec = self.b.section_for(a.a[0])
             if sec is not None and not sec.nobits and "w" not in (sec.flags or "").lower():

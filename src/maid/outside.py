@@ -88,6 +88,7 @@ class Behaviour:
     env: list[Row] = field(default_factory=list)
     inputs: list[Row] = field(default_factory=list)
     names: list[str] = field(default_factory=list)  # what v1, r1 in these lines are
+    groups: list[tuple[str, list[str]]] = field(default_factory=list)  # the lines: each option's, the messages, ...
     lines: list[str] = field(default_factory=list)
 
 
@@ -309,6 +310,8 @@ class Outside:
                     text = self.p.text_at(a.const)
                     if text and interface.OPTION_RE.match(text):
                         return [((text,), "a value" if text.endswith("=") else "")]
+                    if text and re.fullmatch(r"[A-Za-z][\w-]*", text) and any(self._word(c.lo, k, w.flow) == "word" for k in s.args[:2]):
+                        return [((f'the word "{text}"',), "")]  # tool add ..., tool remove ...
             return None
         if self._word(c.lo, rows[0][0], w.flow) == "char" and self._dashed(c, before):
             return [((f"-{chr(v & 0xFF)}",), "") for _, v in rows if chr(v & 0xFF).isascii() and (chr(v & 0xFF).isalnum() or v & 0xFF in b"?@#")] or None
@@ -359,19 +362,23 @@ class Outside:
             o.sets[(("mem",), flag)] = self.cs[0].words.place(flag), val
             o.does.append(Row(table, "the option table", f"writes {self.cs[0].words.place(flag)} = {val}"))
         for c in self.cs:
-            memo: dict[int, tuple[int, list] | None] = {}
+            memo: dict[tuple, tuple[int, list, str] | None] = {}
             for f in c.facts:
-                if f.block not in memo or f.site is not None and f.site.tail:
-                    memo[f.block] = None
-                    for i in range(len(f.conds) - 1, -1, -1):
-                        got = self._chosen(c, f.conds[i][0], f.conds[:i])
-                        if got:
-                            memo[f.block] = i, got
-                            break
-                if memo[f.block] is None or self._noise(f):
+                if self._noise(f):
                     continue
-                i, keys = memo[f.block]
+                k = tuple((id(q), at) for q, at in f.conds)  # a result has the conditions of its own way, not its block's
+                if k not in memo:
+                    all_ = [(i, got) for i in range(len(f.conds) - 1, -1, -1) if (got := self._chosen(c, f.conds[i][0], f.conds[:i]))]
+                    dashed = [r for r in all_ if not r[1][0][0][0].startswith("the word")]
+                    word = ""
+                    if dashed and dashed[0] is not all_[0]:  # -r none: a word that is an option's value
+                        word = "for " + " or ".join(n[0].removeprefix("the word ") for n, _ in all_[0][1]) + ": "
+                    memo[k] = (all_[0][0], (dashed or all_)[0][1], word) if all_ else None
+                if memo[k] is None:
+                    continue
+                i, keys, word = memo[k]
                 row = Row(f.at, c.name, *self._say(c, f, f.conds[i + 1:]), rank=self._rank(f))
+                row.text = word + row.text
                 places = self._places(c, f.addr) if f.kind == "write" and f.addr is not None else set()
                 for names, value in keys:
                     o = found.setdefault(names, Option(list(names), value))
@@ -619,7 +626,7 @@ class Outside:
         out: set = set()
         for kind, v, known, k in ends:
             rows = c.words.flow.expand(v, 8) or [(v, [])] if v is not None else []
-            rows = [(y, path) for y, path in rows if all(t not in came or p in came[t] for p, t in path)]
+            rows = [(y, path) for y, path in rows if all(t not in came or p in came[t] for p, t in path or [])]
             out |= {(kind, e) for e in known}
             out |= {(kind, c.words.settled(y, c.words.flow.along(path, k)).const) for y, path in rows}
         if len(out) != 1:
@@ -653,15 +660,16 @@ class Outside:
                     continue
                 text, when = self._say(c, f, f.conds)
                 where = {"a file": "a file it has open"}.get(stream, stream)
-                said = " or ".join(f'"{escape(t[:240])}"' for t in texts[:4])
+                said = " or ".join(f'"{escape(t[:240 // min(len(texts), 4)])}"' for t in texts[:4])
                 if given:
-                    said += " with " + ", ".join(f'"{escape(t[:120])}"' for t in given)
+                    said += " with " + ", ".join(f'"{escape(t[:120 // len(given)])}"' for t in given)
                 extra = " and the system's error text" if how in ADDS_ERRNO else ""
-                row = Row(f.at, c.name, f"prints to {where}: {said}{extra}", when)
+                row = Row(f.at, c.name, f"message to {where}: {said}{extra}", when)
                 if stream == "stderr" or extra:
                     row.text += self._fate(c, f.block, f.at)
                     self.out.messages.append(row)
                 else:
+                    row.text = row.text.replace("message", "text", 1)
                     self.out.prints.append(row)
         for (lo, _), rows in helps.items():
             whole = "".join(t if t.endswith("\n") else t + "\n" for _, t in rows)
@@ -727,7 +735,14 @@ class Outside:
         self.printed()
         self.options()
         self.ends()
-        o, L = self.out, []
+        o = self.out
+        seen: set[str] = set()
+
+        def group(title: str, rows: list[str]) -> None:
+            rows = [x for x in dict.fromkeys(rows) if x not in seen]
+            seen.update(rows)
+            if rows:
+                o.groups.append((title, rows))
 
         def best(rows: list[Row], n: int) -> list[Row]:
             keep = {id(r) for r in sorted(rows, key=lambda r: r.rank)[:n]}
@@ -735,34 +750,43 @@ class Outside:
 
         for x in o.options:
             who = ", ".join(x.names) + (f" (takes {x.value})" if x.value else "")
-            for r in x.help:
-                L.append(f'{r.at:#x}: help for {who}: "{escape(r.text.strip()[:240])}" [in {r.func}]')
-            for r in best(x.does, PER_OPTION):
-                L.append(f"{r.at:#x}: {who}: {r.text}{r.when} [in {r.func}]")
+            L = [f'{r.at:#x}: help for {who}: "{escape(r.text.strip()[:240])}" [in {r.func}]' for r in {r.text: r for r in reversed(x.help)}.values()]
+            L += [f"{r.at:#x}: {who}: {r.text}{r.when} [in {r.func}]" for r in best(x.does, PER_OPTION)]
             if len(x.does) > PER_OPTION:
                 L.append(f"; {who}: and {len(x.does) - PER_OPTION} more things")
             sure = [r for r in x.decides if r.rank < 2]
-            for r in best(sure, PER_OPTION) + [r for r in x.decides if r.rank >= 2][:max(0, 3 - len(sure))]:
-                L.append(f"{r.at:#x}: {r.how.format(x.names[0])}: {r.text}{r.when} [in {r.func}]")
+            L += [f"{r.at:#x}: {r.how.format(x.names[0])}: {r.text}{r.when} [in {r.func}]"
+                  for r in best(sure, PER_OPTION) + [r for r in x.decides if r.rank >= 2][:max(0, 3 - len(sure))]]
             if len(x.decides) > max(3, min(len(sure), PER_OPTION)):
                 L.append(f"; {who}: {len(x.decides) - max(3, min(len(sure), PER_OPTION))} more things depend on it")
+            group(who, L)
         help_ats = {(r.at, r.text) for x in o.options for r in x.help}
-        L += [f'{r.at:#x}: help text: "{escape(r.text[:240])}" [in {r.func}]' for r in o.help if (r.at, r.text) not in help_ats]
-        L += [r.line() for r in o.messages[:80]]
+        group("Help text", [f'{r.at:#x}: help text: "{escape(r.text[:240])}" [in {r.func}]'
+                            for r in {r.text: r for r in reversed(o.help)}.values() if (r.at, r.text) not in help_ats][::-1])
+        group("Messages", [r.line() for r in o.messages[:80]])
+        L = []
         for st, rows in sorted(o.exits.items(), key=lambda r: (r[0] < 0, r[0])):
-            L += [f"{r.at:#x}: exit status {st if st >= 0 else 'computed'}: {r.text}{r.when} [in {r.func}]" for r in rows[:12]]
+            what = f"exit status {st if st >= 0 else 'computed'}"
+            L += [f"{r.at:#x}: {what}: {r.text}{r.when} [in {r.func}]" for r in rows[:12]]
             if len(rows) > 12:
-                L.append(f"; exit status {st if st >= 0 else 'computed'}: at {len(rows) - 12} more places")
-        L += [f"{r.at:#x}: file or program: {r.text}{r.when} [in {r.func}]" for r in o.files[:30]]
-        L += [f"{r.at:#x}: environment: {r.text}{r.when} [in {r.func}]" for r in o.env[:20]]
-        L += [f"{r.at:#x}: input format: {r.text}{r.when} [in {r.func}]" for r in o.inputs[:20]]
-        L += [r.line() for r in o.prints[:80]]
-        L = [*dict.fromkeys(L)]
-        if len(L) > MAX_LINES:
-            L = L[:MAX_LINES] + [f"; and {len(L) - MAX_LINES} more lines"]
-        used = set(re.findall(r"\b[rv]\d+\b", " ".join(L)))
-        L += [n for n in dict.fromkeys(o.names) if (m := re.search(r": (v\d+) is ", n)) and m[1] in used][:40]
-        o.lines = L
+                L.append(f"; {what}: at {len(rows) - 12} more places")
+        group("Exit statuses", L)
+        group("Files and programs", [f"{r.at:#x}: file or program: {r.text}{r.when} [in {r.func}]" for r in o.files[:30]])
+        group("Environment variables", [f"{r.at:#x}: environment: {r.text}{r.when} [in {r.func}]" for r in o.env[:20]])
+        group("Input formats", [f"{r.at:#x}: input format: {r.text}{r.when} [in {r.func}]" for r in o.inputs[:20]])
+        group("Output", [r.line() for r in o.prints[:80]])
+        left, kept = MAX_LINES, []
+        for title, rows in o.groups:
+            if left:
+                kept.append((title, rows[:left]))
+            left = max(0, left - len(rows))
+        n = sum(len(rows) for _, rows in o.groups) - sum(len(rows) for _, rows in kept)
+        o.groups = kept
+        used = set(re.findall(r"\b[rv]\d+\b", " ".join(x for _, rows in kept for x in rows)))
+        group("Names used above", [n for n in dict.fromkeys(o.names) if (m := re.search(r": (v\d+) is ", n)) and m[1] in used][:40])
+        if n:
+            o.groups.append(("", [f"; and {n} more lines"]))
+        o.lines = [x for _, rows in o.groups for x in rows]
         return o
 
 
