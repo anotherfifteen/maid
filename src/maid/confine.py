@@ -44,7 +44,7 @@ ENV_OFF = "MAID_NO_CONFINE"
 # commands that never read sample bytes, or have their own confinement (sandbox ingest, serve's caps)
 UNCONFINED = frozenset({"serve", "trust", "grant", "audit", "doctor", "sandbox", "login", "logout", "frontier"})
 # argparse destinations the confined process may write (a folder, or the folder of a file)
-WRITE_DESTS = frozenset({"out", "db", "record_dir", "json", "kb"})
+WRITE_DESTS = frozenset({"out", "db", "runs", "record_dir", "json", "kb"})
 # commands that run a trusted program under gdb + unshare: nested namespaces and ptrace stay allowed
 TRACING = frozenset({"trace"})
 LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})

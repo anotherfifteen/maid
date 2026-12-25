@@ -13,6 +13,8 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   constants where they are used, argument counts, functions that never return, tail calls, whether a function
   loops, and what a fixed address holds (`morefacts.py`). A call line's `{args: ...}` then names only the
   registers the callee reads. Not measured on claims yet.
+- `maid accuracy sheet --blind`: a grading sheet without the marks or the arm each claim came from, drawn from tasks every arm
+  finished, with the key in a second file; `maid accuracy score --key` reads both and checks the accuracy target.
 - `--claims plain` (experimental, off): the writer is asked for single checked facts about functions and their
   parts, not purposes. Graded real-tool claims were true less often the longer they were and when they named a
   purpose; this is the switch for measuring whether asking differently helps.

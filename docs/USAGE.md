@@ -368,6 +368,8 @@ the first `--show` survivors of each. `maid judgebench` is the same question for
 
 ```
 maid accuracy sheet --db run/maid.db --out claims.jsonl [--size 100] [--seed 1] [--known BANK.jsonl ...]
+maid accuracy sheet --blind --runs ARM/PROGRAM/maid.db ... --out sheet.jsonl [--size 12]   # marks and arms go to sheet.key.json
+maid accuracy score sheet.jsonl --key sheet.key.json       # each arm's rate, and the target
 maid accuracy score claims.jsonl [--label TEXT] [--json] [--log docs/ACCURACY.md --log-model M --log-binary B]
 maid accuracy replay BANK.jsonl --db RUN.db [--binary FILE] [--out FILE] [model options]
 maid accuracy compare REPLAYED.jsonl [--field kept] [--other-field replay_kept]   # two gates, same claims

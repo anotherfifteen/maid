@@ -592,6 +592,7 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | calibrate.py | the combined claim score and its keep threshold (claims or functions mode): a measurement tool for `maid accuracy`, not used in runs |
 | accuracy.py | truth rate of kept claims: graded claim banks, replay of the gate ([ACCURACY.md](ACCURACY.md)) |
 | accstats.py | how sure the accuracy numbers are: intervals that resample functions, paired and unpaired comparisons, AUROC of a per-claim score, splits without leaks, sample sizes, grader agreement |
+| blind.py | blind grading sheets: claims without their marks or arm, drawn from tasks every arm finished, the key in a second file, and the check of the accuracy target |
 | selfplay.py, selfplay_gen.py | self-play: generated programs with answer keys, and the grader that marks claims against them ([SELFPLAY.md](SELFPLAY.md)) |
 | coordinator.py | the task graph and main loop |
 | coverage.py | the stopping rule |
