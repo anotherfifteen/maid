@@ -1079,6 +1079,9 @@ before iteration 12 and 157/220 (71%) after it, on fifteen tools in two runs (75
 claims 111/132 (84%) over both runs. So the distance is a little over 20 points, and it is in the claims
 maid already marks as doubtful or leaves unmarked.
 
+The README charts this number for each version of the defaults. After a graded run, add a row to
+[accuracy-history.csv](paper/data/accuracy-history.csv) and run `python scripts/accuracy_chart.py`; its docstring says what may go in.
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader

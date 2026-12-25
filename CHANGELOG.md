@@ -60,6 +60,9 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   its whole path (`--option-paths on`) and writes a cited report of the whole program (`--program-report on`), from the
   computed contracts after the run. Every sentence passes the validator and the judge; none changes a claim of the run.
   Not measured yet: `bench/explain/PLAN.md` has the blind test it must pass first.
+- The README charts how many of maid's claims are true on real programs, by version of its defaults:
+  `scripts/accuracy_chart.py` counts the graded claims named in `docs/paper/data/accuracy-history.csv`, and a test fails
+  when chart and claims disagree. The technical report has a new section on the fifteen real tools and the goal of 90%.
 - `--facts more` (experimental, off): computed notes beside the code the writer reads: the meaning of C-library
   constants where they are used, argument counts, functions that never return, tail calls, whether a function
   loops, and what a fixed address holds (`morefacts.py`). A call line's `{args: ...}` then names only the
@@ -92,6 +95,10 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Fixed
 
+- A run could end as "stalled" (exit code 1) with every function done. The coverage figures were read in
+  several queries, each seeing the board as it was at that instant, so a task that finished in between was
+  counted as closed but not as done. They are now read at one moment. Seen about once in 40 runs of a resume
+  test under load.
 - Confined runs with a hosted model: the run was refused its own endpoint, a gateway given as `--endpoint` was
   ignored, and a ChatGPT sign-in used a request form that flow does not take. An endpoint on another machine
   named by `$MAID_ENDPOINT` or as `--endpoint=URL` was not reachable from inside.

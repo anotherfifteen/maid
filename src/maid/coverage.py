@@ -71,6 +71,21 @@ class Coverage:
 
 
 def compute(con: sqlite3.Connection) -> Coverage:
+    """The board's coverage as of one moment. The connection is in autocommit mode, where each query
+    below would see the board as it is when that query runs: a task that finished between two of them was
+    counted as closed by one and not as done by another, and a run whose last task ended just then was
+    reported as stalled with everything done (test_recovery, about 1 run in 40 under load). One read
+    transaction gives every query the same snapshot."""
+    if con.in_transaction:
+        return _compute(con)
+    con.execute("BEGIN")
+    try:
+        return _compute(con)
+    finally:
+        con.execute("COMMIT")
+
+
+def _compute(con: sqlite3.Connection) -> Coverage:
     c = Coverage()
     c.exec_bytes = int(get_meta(con, "exec_bytes", "0") or 0)
     c.sweep_cut = int(get_meta(con, "sweep_cut", "0") or 0)
