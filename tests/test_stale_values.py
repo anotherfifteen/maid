@@ -283,3 +283,25 @@ def test_a_far_jump_has_no_target_to_look_up(tmp_path):
     store = EvidenceStore(connect(":memory:"), b.sha256)
     assert "if (eax == 0) goto" in store.get(Tools(b, store).cfg_view(at["gate"]))["text"]
     assert argregs.exact(b, at["gate"]) is None and not morefacts.no_return(b) & {at["gate"]}
+
+
+@pytest.mark.parametrize("opt", ["-O0", "-O2"])
+def test_no_path_goes_where_the_stack_protector_fails(opt, tmp_path):
+    # after a store through an index the canary's slot is unknown, but no correct program changes it: paths that
+    # end in __stack_chk_fail would crowd out real ones, and the branch is no condition of the program's
+    if shutil.which(CC) is None:
+        pytest.skip(f"{CC} not available")
+    ends = []
+    for flag in ("-fstack-protector-all", "-fno-stack-protector"):
+        exe = str(tmp_path / flag)
+        subprocess.run([CC, opt, "-w", flag, "-o", exe, os.path.join(HERE, "fixtures", "stale.c")], check=True)
+        b = Binary(exe)
+        paths = {}
+        for addr, v in b.symbols.items():
+            f = function_starting(b, addr)
+            if f is not None and f.kind == "func" and not v[0].startswith("_"):
+                paths[v[0]] = sx.Executor(b).run(f.lo, f.lo, f.hi)
+        assert not any("stack_chk" in (c.name or "") for ps in paths.values() for p in ps for c in p.calls)
+        ends.append({n: sum(p.end == "ret" for p in ps) for n, ps in paths.items()})
+        assert any("stack_chk_fail" in n for n in b.plt_names().values()) == (flag == "-fstack-protector-all")
+    assert ends[0] == ends[1]
