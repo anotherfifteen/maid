@@ -924,6 +924,44 @@ argument notes: 0 and 309.
   blind-graded run on Windows programs; so far only two small ones, in the diverse set, have been graded. Nothing here
   moves the target's number.
 
+## More computed facts for the writer (`--facts more`, 2026-12-25)
+
+A read of 226 graded-false claims from two real-tool runs (the repeat run and the writer A/B run, one reader,
+claims that had already been read) sorted them by what went wrong: a misread condition about a fifth, a guessed
+role about a fifth, the wrong operand or the wrong idea of what an address holds about 18 in 100, a misread
+library call or constant about 10, arithmetic or width about 9, loops about 8. The first two have their own
+work. `--facts more` is for the rest: it prints, next to the code the writer reads, things maid can compute and
+the model was guessing (`morefacts.py`):
+
+- what a C-library constant means where it is used: an errno value compared after `__errno_location`, a signal
+  number, a file descriptor, `open` flags, `fcntl` and `lseek` commands, a file-type mask, a `ctype` class bit,
+  a character compared against;
+- a note for about 75 more glibc imports that had none, and "address of X taken, not called here" where a
+  function is passed as a handler;
+- how many argument registers a function of the program reads before it writes them, that a function never
+  returns because every path in it exits, and that a jump out of a function is a tail call;
+- on a call line, `{args: ...}` names only the registers the callee reads. The blind repeat run had three
+  false claims that passed "the first argument (rdi)" to a function that takes none: a compiler that knows the
+  callee leaves rdi alone loads it early, for the call after;
+- whether the function has a loop at all (a backward jump, a `rep` instruction or a call to itself), and where;
+- what a fixed address in `.data` or `.bss` holds: its width, whether it is ever used as a pointer, the
+  constants stored to it, whether it is only read.
+
+It is off by default and it has NOT been measured on claims yet. What was checked:
+
+- argument counts against debug information. The repository's own test programs at three optimisation
+  levels: of 463 functions, 374 equal, 19 lower (a parameter the code never reads), 70 not stated, none higher.
+  The twenty real tools of three earlier graded runs: of 985 functions, 574 equal, 39 lower (unread
+  parameters, and parameters past the sixth, which go on the stack), 369 not stated, 3 higher (a register
+  pushed and popped around a call, and one read the source guards with a flag). A lower count is what the
+  call line wants: it is the number of registers the callee reads;
+- a claim check that refuted "loops over ..." when the function has no backward jump was tried on 733 graded
+  claims and dropped: it struck two true claims and one false one. The loop line stays as a note only;
+- the notes make the text a task reads 17 to 31 percent longer on four real tools.
+
+The test is planned in `accuracy-research4/more-facts/PLAN.md` (project files): ten tools nobody has read
+claims from, default against `--facts more`, graded blind.
+
 ## The target (set 2026-12-24): nine in ten claims true on tools maid has never seen
 
 The project's owner set the goal: accuracy of at least 90%. This is what that means here, fixed before the

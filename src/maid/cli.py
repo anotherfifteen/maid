@@ -485,6 +485,7 @@ def cmd_run(args) -> int:
         set_meta(coord.con, "memory_safe", json.dumps({k: v for k, v in unsafe.status().items() if k != "warning"}))
         set_meta(coord.con, "values", _values(args, model))  # tools read it (Tools.values)
         set_meta(coord.con, "claims", getattr(args, "claims", None) or "full")  # Tools.plain
+        set_meta(coord.con, "facts", getattr(args, "facts", None) or "std")  # Tools.more (morefacts.py)
         from .limits import META as LIMITS_META, dumps as dump_limits
         set_meta(coord.con, LIMITS_META, dump_limits(lim))  # every worker reads them (Tools.limits)
         set_meta(coord.con, "judge_self", "yes" if same_judge else "no")  # the report says so
@@ -1610,6 +1611,13 @@ def main(argv: list[str] | None = None) -> int:
                         help="plain (experimental): for functions and their parts the writer is asked for one "
                              "checked fact per claim, in at most 20 words, and no purposes or guess words. "
                              "full (default): as before (docs/ACCURACY.md, the target)")
+        sp.add_argument("--facts", choices=["std", "more"],
+                        help="more (experimental): the disassembly also names C-library constants where they are used "
+                             "(errno values, signals, file descriptors, open flags, file-type masks, character classes, "
+                             "characters), says how many register arguments a called function reads, which functions "
+                             "never return, which jumps are tail calls, where a function's address is only taken, where "
+                             "a function's loops are, and what each fixed data address is (its width, where it is "
+                             "stored to, whether it holds a pointer). std (default): as before (docs/ACCURACY.md)")
         sp.add_argument("--model-seed", type=int, help="the author's sampling seed (default 1); another seed repeats "
                                                        "a measurement against run-to-run writer variance")
         sp.add_argument("--reason-first", action=argparse.BooleanOptionalAction, default=None,

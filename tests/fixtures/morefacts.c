@@ -1,0 +1,54 @@
+/* Code for tests/test_morefacts.py: each function holds one thing `maid run --facts more` names.
+   Built with -O2 so that tail() ends in a jump and die() is seen never to return. */
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define NOINLINE __attribute__((noinline))
+
+int counter;
+char *name;
+char verbose;
+long limit = 4096;
+static volatile int got_signal;
+
+NOINLINE void die(const char *msg) { fputs(msg, stderr); exit(2); }
+NOINLINE void *xmalloc(size_t n) { void *p = malloc(n); if (!p) die("out of memory\n"); return p; }
+NOINLINE int no_args(void) { counter++; return counter * 2; }
+NOINLINE int two(int a, int b) { return a * 3 + b; }
+NOINLINE int tail(int a) { counter += 5; return two(a, 7); }
+NOINLINE int three(char *dst, const char *src, int n) { dst[n] = src[0]; return n; }
+static void on_signal(int s) { got_signal = s; }
+NOINLINE void setup(void) { signal(SIGINT, on_signal); signal(SIGPIPE, SIG_IGN); }
+NOINLINE int interrupted(void) { return errno == EINTR; }
+NOINLINE int would_block(void) { return errno == EAGAIN; }
+NOINLINE int is_dir(const char *path) { struct stat st; if (lstat(path, &st)) return -1; return S_ISDIR(st.st_mode); }
+NOINLINE int count_spaces(const char *s) { int n = 0; for (; *s; s++) if (isspace((unsigned char)*s)) n++; return n; }
+NOINLINE int is_quote(const char *s) { return s[0] == '\''; }
+NOINLINE void stop_child(int pid) { kill(pid, SIGTSTP); write(2, "stopped\n", 8); }
+NOINLINE int open_log(const char *path) { return open(path, O_WRONLY | O_CREAT | O_APPEND, 0644); }
+NOINLINE int straight(int a) { if (a > 3) return a + verbose; return a - 1; }
+NOINLINE int first_of_name(void) { return name ? name[0] : 0; }
+NOINLINE long get_limit(void) { return limit; }
+NOINLINE int ignores(int a, int b) { return counter + 1; }
+NOINLINE int first_only(int a, int b) { return a + counter; }
+
+int main(int argc, char **argv) {
+    setup();
+    verbose = argc > 2;
+    name = argc > 1 ? argv[1] : 0;
+    char *buf = xmalloc(64);
+    int n = no_args() + tail(argc) + three(buf, "x", 3) + interrupted() + would_block() + is_dir(".")
+        + count_spaces(argv[0]) + is_quote(argv[0]) + straight(argc) + first_of_name() + (int)get_limit()
+        + ignores(5, 7) + first_only(argc, 9);
+    stop_child(getpid());
+    n += open_log("/dev/null");
+    if (got_signal) die("signal\n");
+    return n & 0x7f;
+}

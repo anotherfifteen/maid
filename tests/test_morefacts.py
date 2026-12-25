@@ -1,0 +1,192 @@
+"""`maid run --facts more`: C-library constants, call facts, loops and fixed addresses, named by computation.
+
+A reading of the 226 graded-false claims of two blind real-tool runs (2026-12-25) found the 9B misreading
+things a table or a scan settles: errno 4 as EAGAIN, fd 2 as stdout, signal 20 as "terminates", a function
+whose address is only registered as "called", arguments passed to a function that reads none, a counter
+called a pointer, a loop where nothing runs twice. Off by default: the notes are not measured yet.
+"""
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+import maid.db as db
+from conftest import CC
+from maid import morefacts
+from maid.binary import Binary
+from maid.evidence import EvidenceStore
+from maid.inventory import function_starting
+from maid.tools import Tools
+
+FIX = Path(__file__).parent / "fixtures"
+
+
+class Prog:
+    def __init__(self, path, more=True):
+        self.b = Binary(str(path))
+        self.names = {(v[0] if isinstance(v, tuple) else v): k for k, v in self.b.symbols.items()}
+        self.store = EvidenceStore(db.connect(":memory:"), self.b.sha256)
+        self.tools = Tools(self.b, self.store)
+        self.tools.more = more
+
+    def f(self, name):
+        return function_starting(self.b, self.names[name])
+
+    def text(self, name, tool="disasm"):
+        f = self.f(name)
+        ids = [self.tools.cfg_view(f.lo)] if tool == "cfg" else self.tools.disasm_range(f.lo, f.hi)
+        return "\n".join(self.store.get(i)["text"] for i in ids)
+
+    def line(self, name, part):
+        hits = [ln for ln in self.text(name).splitlines() if part in ln]
+        assert hits, f"no line with {part!r} in {name}:\n{self.text(name)}"
+        return hits[0]
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory):
+    if shutil.which(CC) is None:
+        pytest.skip("no C compiler")
+    out = tmp_path_factory.mktemp("morefacts") / "morefacts"
+    subprocess.run([CC, "-O2", "-w", "-o", str(out), str(FIX / "morefacts.c")], check=True)
+    return out
+
+
+@pytest.fixture(scope="module")
+def prog(built):
+    return Prog(built)
+
+
+def test_off_by_default(built):
+    p = Prog(built, more=False)
+    assert Tools(p.b, p.store).more is False  # no meta table entry: off
+    for name in ("interrupted", "stop_child", "setup", "no_args", "main", "straight"):
+        text = p.text(name)
+        for word in ("errno 4", "SIGTSTP", "address of", "argument register", "reads only", "; loops", "not a pointer", "never returns"):
+            assert word not in text
+
+
+def test_errno_values_are_named(prog):
+    assert "errno 4 = EINTR" in prog.line("interrupted", "cmp")
+    assert "errno 11 = EAGAIN" in prog.line("would_block", "cmp")
+
+
+def test_errno_needs_the_errno_address(prog):
+    # the same compare without __errno_location before it says nothing about errno
+    assert "errno" not in prog.text("straight")
+
+
+def test_signal_fd_and_open_constants(prog):
+    assert "signal 20 = SIGTSTP, suspends" in prog.line("stop_child", "kill@plt")
+    assert "fd 2 = standard error" in prog.line("stop_child", "write@plt")
+    assert "O_WRONLY | O_CREAT | O_APPEND" in prog.line("open_log", "open@plt")
+    setup = prog.text("setup")
+    assert "signal 2 = SIGINT" in setup and "signal 13 = SIGPIPE" in setup and "handler 1 = SIG_IGN" in setup
+
+
+def test_a_registered_handler_is_not_called(prog):
+    line = prog.line("setup", "on_signal")
+    assert "address of on_signal taken, not called here" in line
+    assert "it does not call it now" in prog.line("setup", "signal@plt")
+
+
+def test_file_type_and_character_class(prog):
+    assert "0x4000 = S_IFDIR, a directory" in prog.text("is_dir")
+    assert "character class: isspace" in prog.text("count_spaces")
+    assert "0x27 = a single quote" in prog.line("is_quote", "0x27")
+
+
+def test_argument_counts(prog):
+    assert "reads no argument registers" in prog.line("main", "<no_args>")
+    assert "reads no argument registers" in prog.line("main", "<setup>")
+    assert "reads only rdi}" in prog.line("main", "<xmalloc>")
+    name = prog.tools.name
+    assert morefacts.arity(prog.b, prog.f("three"), name) == 3  # clang drops main's call to it, so ask directly
+    assert morefacts.arity(prog.b, prog.f("two"), name) == 2
+    assert morefacts.arity(prog.b, prog.f("tail"), name) == 1  # the second argument of two() is its own constant
+    assert morefacts.arity(prog.b, prog.f("die"), name) == 1
+
+
+def test_call_lines_name_only_the_arguments_the_callee_reads(prog, built):
+    """The repeat run's three "passes rdi to a function that takes none" claims: the {args: ...} note listed
+    every register set before the call. With --facts more it stops at the registers the callee reads."""
+    import dataclasses
+
+    from maid import glosses
+    std = Prog(built, more=False)
+    assert "args:" not in prog.line("main", "<ignores>")
+    assert "2nd" not in prog.line("main", "<first_only>")
+    if "args:" in std.line("main", "<ignores>"):  # gcc passes both; clang knows they are unused and sets neither
+        assert "1st edi = 5" in std.line("main", "<ignores>") and "2nd esi = 7" in std.line("main", "<ignores>")
+        assert "2nd esi = 9" in std.line("main", "<first_only>")
+    f = prog.f("open_log")  # open(path, flags, mode): flags and mode are set, the path is passed through
+    insns = prog.b.decode(f.lo, f.hi)
+    k = next(i for i, x in enumerate(insns) if x.flow in ("call", "jump") and x.target is not None and "open" in (prog.tools.name(x.target) or ""))
+    as_call = insns[:k] + [dataclasses.replace(insns[k], flow="call")]
+    assert "2nd esi" in glosses.call_args(as_call, k) and "3rd edx" in glosses.call_args(as_call, k)
+    assert "3rd" not in glosses.call_args(as_call, k, False, 2) and "2nd esi" in glosses.call_args(as_call, k, False, 2)
+    assert glosses.call_args(as_call, k, False, 1) is None
+    assert morefacts.reads(prog.b, as_call[k], prog.tools.name) is None  # open may read a third: no limit
+    name = prog.tools.name
+    assert morefacts.arity(prog.b, prog.f("ignores"), name) == 0
+    assert morefacts.arity(prog.b, prog.f("first_only"), name) == 1
+
+
+def test_a_function_that_always_exits_never_returns(prog):
+    p = morefacts.program(prog.b, prog.tools.name)
+    assert prog.f("die").lo in p.noreturn
+    assert prog.f("xmalloc").lo not in p.noreturn and prog.f("main").lo not in p.noreturn
+    assert "never returns: every path in it exits or aborts" in prog.line("xmalloc", "<die>")
+
+
+def test_tail_call(prog):
+    assert "a tail call: its result goes to tail's caller" in prog.line("tail", "<two>")
+    assert "a tail call: its result goes to stop_child's caller" in prog.line("stop_child", "write@plt")
+
+
+def test_loops(prog):
+    assert "; loops in straight: none" in prog.text("straight")
+    assert "; loops in straight: none" in prog.text("straight", "cfg")
+    spaces = prog.text("count_spaces")
+    assert "; loops (each ends in a backward jump): 0x" in spaces.splitlines()[1]
+    assert morefacts.loops(prog.b, prog.f("count_spaces")).back
+    assert morefacts.loops(prog.b, prog.f("straight")).none
+
+
+def test_fixed_addresses(prog):
+    counter = prog.line("no_args", "<counter>")
+    assert "4-byte value, not a pointer" in counter and "changed in place" in counter
+    name = prog.line("first_of_name", "<name>")
+    assert "holds a pointer, used as an address at" in name
+    limit = prog.line("get_limit", "<limit>")
+    assert "never stored to directly: initial value 0x1000" in limit
+    verbose = prog.line("straight", "<verbose>")
+    assert "1-byte value, not a pointer" in verbose
+
+
+def test_open_flags():
+    assert morefacts.open_flags(0) == "O_RDONLY"
+    assert morefacts.open_flags(0x241) == "O_WRONLY | O_CREAT | O_TRUNC"
+    assert morefacts.open_flags(3) is None  # no such access mode
+    assert morefacts.open_flags(0x80002) == "O_RDWR | O_CLOEXEC"
+
+
+def test_import_notes_do_not_replace_the_standard_ones():
+    from maid import glosses
+    assert morefacts.import_note("__uflow@plt").startswith("{stdio's refill")
+    assert morefacts.import_note("__uflow") is None  # only a name the loader resolved
+    for name in glosses.IMPORTS:
+        assert morefacts.import_note(name + "@plt") is None
+    assert morefacts.import_arity("putc@plt") == 2 and morefacts.import_arity("__printf_chk@plt") is None
+    assert morefacts.import_arity("__stack_chk_fail@plt") == 0
+
+
+def test_the_flag_reaches_the_tools(built, tmp_path):
+    from maid.db import set_meta, tx
+    b = Binary(str(built))
+    con = db.connect(str(tmp_path / "run.db"))
+    with tx(con):
+        set_meta(con, "facts", "more")
+    assert Tools(b, EvidenceStore(con, b.sha256)).more is True

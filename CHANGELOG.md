@@ -9,6 +9,10 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- `--facts more` (experimental, off): computed notes beside the code the writer reads: the meaning of C-library
+  constants where they are used, argument counts, functions that never return, tail calls, whether a function
+  loops, and what a fixed address holds (`morefacts.py`). A call line's `{args: ...}` then names only the
+  registers the callee reads. Not measured on claims yet.
 - `--claims plain` (experimental, off): the writer is asked for single checked facts about functions and their
   parts, not purposes. Graded real-tool claims were true less often the longer they were and when they named a
   purpose; this is the switch for measuring whether asking differently helps.

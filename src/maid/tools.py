@@ -138,6 +138,11 @@ class Tools:
             self.plain = get_meta(store.con, "claims") == "plain"
         except Exception:  # noqa: BLE001
             self.plain = False
+        try:  # `maid run --facts more`: C-library constants, call facts, loops, globals (morefacts.py)
+            self.more = get_meta(store.con, "facts") == "more"
+        except Exception:  # noqa: BLE001
+            self.more = False
+        self._more_notes: dict[int, dict[int, list[str]]] = {}
         try:  # `maid run --no-risky --trace-evidence on`: what the trusted program's runs showed (trace.py)
             self.trace_evidence = get_meta(store.con, "trace_evidence") == "on"
         except Exception:  # noqa: BLE001
@@ -509,6 +514,13 @@ class Tools:
         if not insns:
             raise ToolError("nothing to disassemble")
         label = label or self._label(start, end)
+        loop_line = None
+        if self.more:
+            from . import morefacts
+            fn = function_at(self.b, start)
+            if fn is not None and fn.kind == "func" and end <= fn.hi:
+                whole = start == fn.lo and end == fn.hi
+                loop_line = morefacts.loop_line(self.b, fn, None if whole else start, None if whole else end)
         pages = [insns[i : i + PAGE_INSNS] for i in range(0, len(insns), PAGE_INSNS)]
         built = stackstr.find(insns)  # text assembled by stores into the stack frame (Q3)
         # hashes from the extended API list, only when the range holds two of the same algorithm
@@ -535,9 +547,18 @@ class Tools:
         def args(k: int) -> str | None:  # 32-bit code passes arguments on the stack
             if self.b.bitness != 64 or insns[k].flow == "icall" and callees.at(self.b, insns[k].addr) is None:
                 return None
-            return glosses.call_args(insns, k, self.b.format == "PE32+")
+            limit = None
+            if self.more:  # name only the registers the callee reads (morefacts.reads)
+                from . import morefacts
+                try:
+                    limit = morefacts.reads(self.b, insns[k], self.name)
+                except Exception:  # noqa: BLE001 - a note is extra: without it every set register is listed
+                    limit = None
+            return glosses.call_args(insns, k, self.b.format == "PE32+", limit)
         for n, page in enumerate(pages):
             lines = [f"; {label} [{start:#x}, {end:#x}) page {n + 1}/{len(pages)}"]
+            if loop_line:
+                lines.append(loop_line)
             lines += [self.render(i, extra(n * PAGE_INSNS + j), args(n * PAGE_INSNS + j)) for j, i in enumerate(page)]
             ids.append(self.store.put(
                 "disasm.range", VERSION, {"start": f"{start:#x}", "end": f"{end:#x}", "page": n},
@@ -565,6 +586,11 @@ class Tools:
         lines = cfg.render(self.b, f.lo, f.hi, f"function {f.name}", self.name, strings, self.render)
         if not lines:
             raise ToolError("nothing to analyse")
+        if self.more:
+            from . import morefacts
+            loop_line = morefacts.loop_line(self.b, f)
+            if loop_line:
+                lines.insert(1, loop_line)
         return self.store.put("cfg.view", VERSION, {"addr": f"{f.lo:#x}"}, "\n".join(lines),
                               {"blocks": sum(1 for ln in lines if ln.startswith("; B"))}, f.lo, f.hi)
 
@@ -1132,6 +1158,9 @@ class Tools:
             if n:
                 notes.append(f"<{n}>")
                 gloss = glosses.import_note(n) if ins.flow in ("call", "jump", "icall", "ijump") else None
+                if gloss is None and self.more and ins.flow in ("call", "jump", "icall", "ijump"):
+                    from . import morefacts
+                    gloss = morefacts.import_note(n)
                 if gloss:
                     notes.append(gloss)
                 continue
@@ -1154,6 +1183,8 @@ class Tools:
         idiom = glosses.idiom_note(ins.text, ins.imms)
         if idiom:
             notes.append(idiom)
+        if self.more:
+            notes += self._more(ins)
         if ins.pad and ins.mnemonic not in ("nop", "int3"):
             notes.append("(padding)")
         if tail:
@@ -1161,6 +1192,25 @@ class Tools:
         if notes:
             line += "  ; " + " ".join(dict.fromkeys(notes))
         return line
+
+    def _more(self, ins) -> list[str]:
+        """The `--facts more` notes on one instruction (morefacts.py): computed for its whole function once."""
+        from . import morefacts
+        out: list[str] = []
+        try:
+            f = function_at(self.b, ins.addr)
+            if f is not None and f.kind == "func" and not morefacts._stub(self.b, f):
+                if f.lo not in self._more_notes:
+                    if len(self._more_notes) > 256:
+                        self._more_notes.clear()
+                    self._more_notes[f.lo] = morefacts.notes(self.b, f, self.b.decode(f.lo, f.hi), self.name,
+                                                             linux=self.b.format.startswith("ELF"))
+                out += self._more_notes[f.lo].get(ins.addr, [])
+            globs = morefacts.program(self.b, self.name).globals
+            out += [globs[r] for r in ins.refs if r in globs and f"[{r:#x}]" in ins.text]
+        except Exception:  # noqa: BLE001 - optional notes: a bug here costs the notes, not the line
+            return []
+        return out
 
     def _peb_note(self, ins) -> str:
         """The note anti.py reads on a call that returns the PEB: a helper here, or ntdll's own getter."""

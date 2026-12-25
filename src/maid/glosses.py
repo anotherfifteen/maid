@@ -282,13 +282,15 @@ def _changed(insns: list, j: int, k: int, src: str) -> str | None:
     return None
 
 
-def call_args(insns: list, k: int, win64: bool = False) -> str | None:
+def call_args(insns: list, k: int, win64: bool = False, limit: int | None = None) -> str | None:
     """Which value each argument register gets before the call at insns[k], read back to the previous
     call or jump: {args: 1st edi = 3, 2nd rsi = rdi}. The graded 4B run swapped argument order
     ("passes the pointer as the first argument (rsi)") and read an int as a pointer; System V passes
     rdi, rsi, rdx, rcx, r8, r9 and Windows x64 rcx, rdx, r8, r9, which a small model does not keep
     straight. Only registers set in that window are named: one not listed is passed through unchanged
-    or set before an earlier branch, and the note says nothing about it."""
+    or set before an earlier branch, and the note says nothing about it. limit: the callee reads only this
+    many argument registers (morefacts.reads), so a register past them is not one of its arguments, whatever
+    the caller left in it: a compiler that knows the callee keeps rdi loads it early for the call after."""
     if insns[k].flow not in ("call", "icall"):
         return None
     order = _ARGS_WIN64 if win64 else _ARGS_SYSV
@@ -302,7 +304,7 @@ def call_args(insns: list, k: int, win64: bool = False) -> str | None:
             continue
         mn, dest, src = m[1], m[2], m[3] or ""
         slot = next((n for n, regs in enumerate(order) if dest in regs), None)
-        if slot is None or slot in found:
+        if slot is None or slot in found or limit is not None and slot >= limit:
             continue
         if mn == "xor" and src == dest:
             found[slot] = f"{dest} = 0"
