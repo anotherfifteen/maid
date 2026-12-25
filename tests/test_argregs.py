@@ -127,6 +127,19 @@ def test_what_a_local_call_leaves_alone_is_still_the_callers(raw):
     assert raw("f", f=f, g="31ff c3") == (frozenset(), frozenset())  # g: xor edi, edi, so edi is g's after it
 
 
+def test_a_register_a_local_call_writes_on_some_paths_may_still_be_the_callers(raw):
+    f = "e804000000 89f8 c3 90"  # call g; mov eax, edi; ret
+    # g: test esi, esi; je over the xor; xor edi, edi; ret. With esi 0 it hands rdi back untouched
+    assert raw("f", f=f, g="85f6 7402 31ff c3") == ({0, 1}, {1})
+    # the same one call further down, through a jump, and in functions that call each other
+    assert raw("f", f=f, g="e801000000 c3", h="85f6 7402 31ff c3") == ({0, 1}, {1})
+    assert raw("f", f=f, g="e900000000", h="85f6 7402 31ff c3") == ({0, 1}, {1})
+    assert raw("f", f=f, g="85f6 7407 31ff e8f5ffffff c3") == ({0, 1}, {1})
+    # written on both ways: cmove edi, eax alone may keep it, xor edi, edi in both branches does not
+    assert raw("f", f=f, g="85f6 7403 31ff c3 31ff c3") == ({1}, {1})
+    assert raw("f", f=f, g="0f44f8 c3")[0] == {0}
+
+
 def test_functions_that_call_each_other_have_one_answer_whichever_is_asked_first(raw):
     # even: test edi, edi; je +7; dec edi; call odd; ret    odd: mov eax, esi; call even; ret
     code = {"even": "85ff 7407 ffcf e801000000 c3", "odd": "89f0 e8edffffff c3"}

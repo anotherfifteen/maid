@@ -16,7 +16,8 @@ Where the two agree the set is known (`exact`), and only then is it stated ("rea
 What a call leaves in the registers matters as much as what it reads. An import may change every argument
 register. A function of the program changes those its own code and its callees write, and a compiler that
 sees it keeps values in the others across the call (gcc's -fipa-ra), so a read after such a call can still
-be of the caller's argument.
+be of the caller's argument. One that is written on some paths only errs both ways: for `taken` it is
+overwritten when every path to the return writes it, for `seen` when any may.
 
 Functions that call each other are solved together, from nothing read upwards until nothing changes, so the
 answer does not depend on which function is asked about first.
@@ -47,10 +48,13 @@ MAX_BYTES = 0x4000  # of one function: a longer one is not followed
 MAX_FUNCS = 20_000  # functions solved for one question
 
 
+MAY, SEEN, KEPT = range(3)  # may be read; is seen to be read; may still hold what it held on entry at a return
+
+
 @dataclass
 class _Step:
-    """What a stretch of code does to the set of registers live after it, as bits: kills, then uses. One pair
-    for each answer (may, seen), and the function called at its end, whose own sets are added when known."""
+    """What a stretch of code does to the set of registers live after it, as bits: kills, then uses. One of each
+    for each question (MAY, SEEN, KEPT), and the function called at its end, whose own sets are added when known."""
     kill: list[int]
     use: list[int]
     callee: int | None = None
@@ -71,6 +75,7 @@ class _Solved:
     may: dict[int, int | None] = field(default_factory=dict)
     seen: dict[int, int | None] = field(default_factory=dict)
     clobbers: dict[int, int] = field(default_factory=dict)
+    kept: dict[int, int] = field(default_factory=dict)
 
 
 def order(b) -> tuple[int, ...]:
@@ -161,10 +166,10 @@ def _effect(b, ins, regs: tuple) -> tuple[_Step, int]:
     """(step, registers written at all) of an instruction that is not a call or a jump."""
     every = _bits(6, regs)
     if ins.pad:
-        return _Step([0, 0], [0, 0]), 0
+        return _Step([0, 0, 0], [0, 0, 0]), 0
     d = ix.Decoder(b.bitness, b.read(ins.addr, ins.length), ip=ins.addr).decode()
     if d.is_invalid:
-        return _Step([0, 0], [every, 0]), every
+        return _Step([0, 0, 0], [every, 0, every]), every
     reads = whole = part = 0
     for u in _INFO.info(d).used_registers():
         full = ix.RegisterExt.full_register(u.register)
@@ -180,18 +185,18 @@ def _effect(b, ins, regs: tuple) -> tuple[_Step, int]:
     if ins.mnemonic == "cpuid" or _sets(d):  # cpuid's ecx is a sub-leaf, often left unset
         reads = 0
     if ins.mnemonic in _KERNEL:
-        return _Step([whole, part], [every, 0]), part
+        return _Step([whole, part, whole], [every, 0, 0]), part
     # `sete dl` leaves the rest of rdx the caller's, so it ends the register's life for one answer only: what is
     # read after it is not seen to be the argument. A push may save a register, align the stack or pass a
     # seventh argument, and `xchg rsi, rbx` around cpuid saves rbx: neither is seen to read an argument.
-    return _Step([whole, part], [reads, 0 if ins.mnemonic in ("push", "xchg") else reads]), part
+    return _Step([whole, part, whole], [reads, 0 if ins.mnemonic in ("push", "xchg") else reads, 0]), part
 
 
 def _join(steps: list[_Step], s: _Step) -> None:
     """Adds the step of earlier code to steps (last first), merged into the last one when neither calls."""
     if steps and s.callee is None and steps[-1].callee is None:
         last = steps[-1]
-        for a in (0, 1):
+        for a in (MAY, SEEN, KEPT):
             last.use[a] = last.use[a] & ~s.kill[a] | s.use[a]
             last.kill[a] |= s.kill[a]
     else:
@@ -215,7 +220,7 @@ def _read(b, f, regs: tuple) -> _Func | None:
         last = bl.insns[-1]
         if not bl.succs and last.flow not in ("ret", "jump", "ijump") and last.mnemonic not in ("ud2", "hlt", "int3") \
                 and not (last.flow in ("call", "icall") and cfg._noreturn_call(last, b.plt_names().get, b)):
-            steps.append(_Step([0, 0], [every, 0]))  # runs on into code that is not this function's
+            steps.append(_Step([0, 0, 0], [every, 0, every]))  # runs on into code that is not this function's
         for k in range(len(bl.insns) - 1, -1, -1):
             ins = bl.insns[k]
             if ins.flow in ("call", "icall", "jump", "cjump", "ijump", "ret", "invalid"):
@@ -249,29 +254,31 @@ def _transfer(b, f, insns: list, k: int, regs: tuple, starts: set[int], tables) 
     ins = insns[k]
     every = _bits(6, regs)
     if ins.flow == "ret":
-        return _Step([every, every], [0, 0]), 0
+        return _Step([every] * 3, [0, 0, every]), 0
     if ins.flow == "invalid":
-        return _Step([0, 0], [every, 0]), every
+        return _Step([0, 0, 0], [every, 0, every]), every
     if ins.flow in ("jump", "cjump") and ins.target is not None and f.lo <= ins.target < f.hi:
-        return (None, 0) if ins.target in starts else (_Step([0, 0], [every, 0]), every)
+        return (None, 0) if ins.target in starts else (_Step([0, 0, 0], [every, 0, every]), every)
     if ins.flow == "ijump" and ins.addr in tables:
         return None, 0
     # what is live after it and not through it: nothing after a jump out, everything after a conditional one
-    out = [every, every] if ins.flow in ("jump", "ijump") else [0, 0]
+    out = [every] * 3 if ins.flow in ("jump", "ijump") else [0, 0, 0]
     name = None if b.reloc_in(ins) else _import(b, ins)
     if name is not None:
         n = _arity(name, insns, k)
-        return _Step(out if ins.flow == "cjump" else [every, every],
-                     [every, 0] if n is None else [_bits(n[1], regs), _bits(n[0], regs)]), every
+        return _Step(out if ins.flow == "cjump" else [every] * 3,
+                     [every, 0, 0] if n is None else [_bits(n[1], regs), _bits(n[0], regs), 0]), every
     g = function_starting(b, ins.target) if ins.target is not None and not b.reloc_in(ins) else None
     if g is not None and g.kind == "func":  # what it reads and changes is added when solved
-        return _Step(out, [0, 0], g.lo, ins.flow == "call"), 0
-    return _Step([out[0], every], [every, 0]), every
+        return _Step(out, [0, 0, 0], g.lo, ins.flow == "call"), 0
+    # code not known here: a call changes every argument register by convention, a jump may go on to anything
+    return _Step([out[MAY], every, every], [every, 0, 0 if ins.flow in ("call", "icall") else every]), every
 
 
 # ---------------------------------------------------------------- functions that call each other
-def _live(fn: _Func, a: int, reads: dict[int, int], clobbers: dict[int, int]) -> int:
-    """The registers live at fn's entry, for answer a (0: may read, 1: seen to read)."""
+def _live(fn: _Func, a: int, of: dict[int, int], lost: dict[int, int], every: int = 0) -> int:
+    """The registers live at fn's entry, for question a. of: the answers for the functions it calls; lost: the
+    registers each of them may change, or for MAY and KEPT the ones it may leave alone, taken from every."""
     at = {start: 0 for start, _, _ in fn.blocks}
     code = {start: (steps, succs) for start, steps, succs in fn.blocks}
     work = [start for start, _, _ in fn.blocks]
@@ -285,9 +292,10 @@ def _live(fn: _Func, a: int, reads: dict[int, int], clobbers: dict[int, int]) ->
             use = s.use[a]
             kill = s.kill[a]
             if s.callee is not None:
-                use |= reads[s.callee]
+                if a != KEPT or not s.returns:
+                    use |= of[s.callee]
                 if s.returns:
-                    kill |= clobbers[s.callee]
+                    kill |= lost[s.callee] if a == SEEN else every & ~lost[s.callee]
             live = live & ~kill | use
         if live != at[start]:
             at[start] = live
@@ -343,14 +351,17 @@ def _solve(b, target: int) -> _Solved:
             mask |= got[c]
         return mask
     clobbers = settle(done.clobbers, {lo: every if fn is None else 0 for lo, fn in funcs.items()}, written)
+    # one not followed may read everything, so what is live after a call of it does not matter
+    kept = settle(done.kept, {lo: every if fn is None else 0 for lo, fn in funcs.items()},
+                  lambda fn, got: _live(fn, KEPT, got, got, every))
     old = [{lo: v if v is not None else unknown for lo, v in part.items()}
            for part, unknown in ((done.may, every), (done.seen, 0))]
     may = settle(old[0], {lo: every if fn is None else 0 for lo, fn in funcs.items()},
-                 lambda fn, got: _live(fn, 0, got, clobbers))
+                 lambda fn, got: _live(fn, MAY, got, kept, every))
     sure = settle(old[1], dict.fromkeys(funcs, 0),
-                  lambda fn, got: 0 if fn.variadic else _live(fn, 1, got, clobbers))
+                  lambda fn, got: 0 if fn.variadic else _live(fn, SEEN, got, clobbers))
     for lo, fn in funcs.items():
-        done.clobbers[lo] = clobbers[lo]
+        done.clobbers[lo], done.kept[lo] = clobbers[lo], kept[lo]
         done.seen[lo] = None if fn is None else sure[lo]
     for lo, fn in funcs.items():  # last: another thread takes a function in here as solved
         done.may[lo] = None if fn is None else may[lo]

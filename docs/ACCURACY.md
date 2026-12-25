@@ -1103,7 +1103,7 @@ tools used in earlier runs, 1,178 functions, before and after:
 | conditions with no comparison named | 120 | 85 |
 | return lines wrong | 49 of 579 | 0 of 692 |
 | registers listed that the function called does not take: notes | 124 of 2,639 | 17 of 2,488 |
-| the same, `values.view` | 210 of 1,962 | 32 of 1,847 |
+| the same, `values.view` | 210 of 1,962 | 33 of 1,848 |
 
 The last two rows compare with the debug information the tools were built with. The repository's own test programs (gcc and clang,
 five levels, 220 builds) show no wrong fact after the change either. What was wrong:
@@ -1122,11 +1122,12 @@ five levels, 220 builds) show no wrong fact after the change either. What was wr
   executor kept the old contents of the buffer it had filled and the old rdi and rcx, so a function that cleared a
   field and read it back "returned" the value from before.
 
-Which registers a function reads, against debug information: of 985 functions of the twenty real tools, 631 equal,
-36 lower (parameters the code never reads, or on the stack), 316 not stated, 2 higher (both really read the register).
+Which registers a function reads, against debug information: of 985 functions of the twenty real tools, 611 equal,
+36 lower (parameters the code never reads, or on the stack), 336 not stated, 2 higher (both really read the register).
 The count it replaces: 541, 39, 403 and 2.
 
-What this does NOT show is a gain in claims. These are corrections of false statements, so they are on without a
+What this does NOT show is a gain in claims. Of the 255 false claims among 820 graded ones from three earlier runs on these tools, about eight
+repeat one of these facts (one reader), so expect a point at most. The symbolic check gives the same verdict on all 820 as before. These are corrections of false statements, so they are on without a
 graded test, and the next graded run has them in every arm. Every prompt for a changed function differs from
 before, so an old `--record-dir` recording no longer replays through it, and the evidence ids of those notes are new. The five graded banks
 replay to the same verdicts. Making the views of a large C program takes about an eighth longer (`git`, 600 functions: 147 s and 166 s).
