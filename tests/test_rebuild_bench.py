@@ -366,3 +366,34 @@ def test_a_lost_answer_counts_and_a_program_the_cap_stopped_has_no_score(tmp_pat
     assert e.value.code == 4 and len(calls) == 1
     r = rebuild.compare_one(str(tmp_path / "r" / "source" / "glob"), [])
     assert r == {"harness_error": "not run", "cases": 0}
+
+
+def test_cases_that_are_not_there_stop_the_scoring_before_a_rewrite_runs(tmp_path, monkeypatch):
+    monkeypatch.setenv("REBUILD_ALLOW_ROOT", "1")
+    monkeypatch.setattr(rebuild, "compare_one", lambda *a: pytest.fail("a rewrite was run"))
+    for p in ("glob", "lru"):
+        (tmp_path / "r" / p).mkdir(parents=True)
+    (tmp_path / "cases").mkdir()
+    (tmp_path / "cases" / "glob.jsonl").write_text('{"id": "000"}\n')
+    with pytest.raises(SystemExit, match="no cases of lru in .*--cases"):
+        rebuild.main(["compare", "--rebuilt", str(tmp_path / "r"), "--cases", str(tmp_path / "cases")])
+    assert not (tmp_path / "r" / "scores.json").exists()
+
+
+@pytest.mark.parametrize("job", ["job-rebuild-v4.sh", "job-rebuild-v4-sonnet.sh"])
+def test_a_job_in_a_checkout_without_the_build_folder_says_so_and_starts_nothing(job, tmp_path):
+    if job.endswith("sonnet.sh") and os.geteuid() == 0:
+        pytest.skip("the job refuses root first")
+    (tmp_path / "rebuild-v4").mkdir()
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "lru.strip").write_bytes(b"x")
+    (tmp_path / "bin" / "cases").mkdir()
+    (tmp_path / "bin" / "cases" / "lru.jsonl").write_text("{}\n")
+    env = {**os.environ, "REBUILD_REPO": os.path.abspath(os.path.join(HERE, "..")), "E": str(tmp_path), "PY": sys.executable, "ALLOW_ROOT": "1",
+           "MODEL": "none", "PROGS": "lru glob", "BUILD": str(tmp_path / "bin"), "ENDPOINT": "http://127.0.0.1:9/v1", "M9": "x"}
+    env.pop("REBUILD_CASES", None)
+    script = f'serve() {{ touch "{tmp_path}/served"; }}; export -f serve; bash "{os.path.join(BENCH, "jobs", job)}"'
+    r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=120)
+    said = (tmp_path / "rebuild-v4" / "job.log").read_text()
+    assert r.returncode == 1 and "of: glob (set BUILD" in said and str(tmp_path / "bin") in said, r.stderr
+    assert not (tmp_path / "served").exists() and not (tmp_path / "rebuild-v4" / "rebuilt-sonnet").exists()

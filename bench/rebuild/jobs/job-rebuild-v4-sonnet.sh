@@ -4,7 +4,8 @@
 # PAID, NOT QUEUED: needs an OK and a cap. After job-rebuild-v4.sh (PLAN-v4.md): the same strong rewriter and settings as
 # job-rebuild-v3-sonnet.sh, from the reports with the computed description and from those with explanations too. About $5 for
 # 34 rewrites; CAP stops it. Sends the reports of test programs and open-source tools only to api.anthropic.com. Needs the
-# key in $ANTHROPIC_API_KEY or `maid login anthropic`. REBUILD_CASES: the folder with the 17 case files job v3 was scored on.
+# key in $ANTHROPIC_API_KEY or `maid login anthropic`. BUILD: as for job-rebuild-v4.sh; its cases/ has the case files
+# job v3 was scored on (or set REBUILD_CASES to them).
 set -u
 REPO=${REBUILD_REPO:?set REBUILD_REPO}
 EV=${E:-$HOME/Downloads/CLAUDEHOME/maid-eval}
@@ -13,18 +14,19 @@ OLD=${V3:-$EV/rebuild-v3}/rebuilt-sonnet/v3
 PY=${PY:-python3}
 CAP=${CAP:-6}
 MODEL=${MODEL:?set MODEL to the name job-rebuild-v3-sonnet.sh used}
-CASES=${REBUILD_CASES:-$REPO/bench/rebuild/build/cases}
+CASES=${REBUILD_CASES:-${BUILD:-$REPO/bench/rebuild/build}/cases}
+PROGS=${PROGS:-roman utf8 dates huffman glob stackvm bigfact lru maze csvstat bracket ledger jo xxhsum cmark xq astyle}
 R=$O/rebuilt-sonnet
 command -v log > /dev/null || log() { echo "$(date -u +%FT%TZ) $*" | tee -a "$O/job.log"; }
 command -v stage > /dev/null || stage() { :; }
 B=$REPO/bench/rebuild
 [ "$(id -u)" = 0 ] && { log "rebuild-v4-sonnet: refusing to run as root"; exit 1; }
-n=$(ls "$CASES"/*.jsonl 2>/dev/null | wc -l)
-[ "$n" -ge "${NCASES:-17}" ] || { log "rebuild-v4-sonnet: only $n case files in $CASES"; exit 1; }
+gone=$(for p in $PROGS; do [ -s "$CASES/$p.jsonl" ] || echo "$p"; done)  # before anything is paid for
+[ -z "$gone" ] || { log "rebuild-v4-sonnet: no cases in $CASES of:" $gone "(set BUILD or REBUILD_CASES)"; exit 1; }
 export PYTHONPATH=$REPO/src
 mkdir -p "$R"
 stopped=0
-for p in ${PROGS:-roman utf8 dates huffman glob stackvm bigfact lru maze csvstat bracket ledger jo xxhsum cmark xq astyle}; do
+for p in $PROGS; do
   for arm in computed explained; do
     [ -s "$O/$arm/$p/report.json" ] || { log "rebuild-v4-sonnet: no $arm report of $p"; continue; }
     mkdir -p "$R/$arm"

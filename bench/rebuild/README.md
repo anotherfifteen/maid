@@ -175,6 +175,9 @@ PC reads the same bytes as the cloud build, checked against `SHA256SUMS`, and ne
 The real tools' cases are written there: the cloud build never ran them. Ghidra is
 optional: without it the `code`, `report+code` and `baseline` arms are skipped.
 
+git does not keep `build/`, so a fresh checkout or worktree has no binaries and no cases. The v4 jobs then stop
+before they start a model or pay for anything: set `BUILD` to a folder that has them.
+
 ## Limits
 
 - Seventeen programs, all command-line tools with text in and text out; five are real, and only
