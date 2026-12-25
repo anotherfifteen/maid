@@ -227,6 +227,11 @@ def _summary(data: dict) -> list[str]:
     return out
 
 
+def refuted(c: dict) -> bool:
+    """Is a disputed claim struck out? Code or the critic refuted it; one that only the judge doubts stays, as unsure."""
+    return (c.get("check") or {}).get("result") == "refuted" or c.get("struck_by") not in (None, "judge")
+
+
 def model_only(data: dict) -> str:
     """The model's claims alone, by task: the view that the rules' many facts otherwise bury (U2)."""
     lines = [f"# maid report, model claims only: {os.path.basename(data['binary']['path'] or '?')}", ""]
@@ -244,7 +249,7 @@ def model_only(data: dict) -> str:
             lines.append(f"- **{_md(c['claim'])}** _({c['kind']}, {c.get('confidence', 'medium')}{mark})_")
             lines += [f"  - {_cite(ci)}" for ci in c["cites"]]
         for c in gone:
-            if (c.get("check") or {}).get("result") == "refuted" or c.get("struck_by") not in (None, "judge"):
+            if refuted(c):
                 lines.append(f"- ~~{_md(c['claim'])}~~ _({_md(c.get('judge_reason') or 'struck')})_")
             else:
                 lines.append(f"- {_md(c['claim'])} _(**unsure**, judge disputes: {_md(c.get('judge_reason') or 'no reason given')}; "
@@ -296,7 +301,7 @@ def _model_lines(data: dict) -> list[str]:
     if line:
         out.append(line)
     mine = [c for t in data["tasks"] for c in t["claims"] + t.get("disputed", []) if c.get("by", "model") == "model"
-            and (c.get("check") or {}).get("result") != "refuted" and c.get("struck_by") in (None, "judge")
+            and not refuted(c)
             and c.get("analyst") != "wrong"]
     odd = sum(1 for t in data["tasks"] for c in t.get("disputed", []) if any(c is x for x in mine))
     n = odd + sum(1 for c in mine if c.get("unsure"))

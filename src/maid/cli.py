@@ -950,6 +950,8 @@ def cmd_accuracy(args) -> int:
     """The truth rate of kept claims: draw a sample to grade, score a graded one, replay the gate."""
     from . import accuracy
 
+    if args.action == "sheet" and args.blind:
+        return _blind_sheet(args)
     if args.action == "sheet":
         known = [r for path in args.known or [] for r in accuracy.load(path)]
         rows = accuracy.sheet(connect(args.db), args.size, args.seed, known)
@@ -970,6 +972,22 @@ def cmd_accuracy(args) -> int:
         print(f"maid accuracy {args.action}: a graded FILE is required", file=sys.stderr)
         return 2
     rows = accuracy.load(args.file[0])
+    if args.action == "score" and args.key:
+        import hashlib
+
+        from . import blind
+        with open(args.key) as f:
+            key = json.load(f)
+        with open(args.file[0], "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+        try:
+            graded = blind.join(rows, key)
+        except ValueError as e:
+            print(f"maid accuracy score: {e}", file=sys.stderr)
+            return 2
+        s = blind.score(graded, key, args.seed)
+        print(json.dumps({**s, "verdicts_sha256": digest}, indent=2) if args.json else blind.markdown(s, digest))
+        return 0
     if args.action in ("compare", "graders", "signals", "split"):
         return _accuracy_stats(args, rows)
     field = "kept"
@@ -1009,6 +1027,32 @@ def cmd_accuracy(args) -> int:
         accuracy.append_log(args.log, accuracy.log_row(s, args.label or args.action, args.log_model or "?",
                                                        args.log_binary or "?"))
         print(f"row added to {args.log}", file=sys.stderr)
+    return 0
+
+
+def _blind_sheet(args) -> int:
+    """maid accuracy sheet --blind: claims without their marks or arm, and the key in a second file (blind.py)."""
+    from . import blind
+
+    if args.known or not args.out or not args.runs:
+        print("maid accuracy sheet --blind: --runs and --out are required, and --known would bring in verdicts that were "
+              "not blind", file=sys.stderr)
+        return 2
+    runs = []
+    for db in args.runs:
+        folder, program = os.path.split(os.path.dirname(os.path.abspath(db)))
+        if not os.path.isfile(db) or any(r[:2] == (os.path.basename(folder), program) for r in runs):
+            print(f"maid accuracy sheet --blind: {db} is not there, or a second run of the same arm and program (each is "
+                  "ARM/PROGRAM/maid.db)", file=sys.stderr)
+            return 2
+        runs.append((os.path.basename(folder), program, connect(db)))
+    sheet, key, notes = blind.make(runs, args.size, args.seed)
+    path = blind.save(args.out, sheet, key)
+    for n in notes:
+        print(n, file=sys.stderr)
+    print(f"{len(sheet)} claims to {args.out}: set \"true\", and \"borderline\" when it could go either way. The key is "
+          f"{path}: open it, or run `maid accuracy score {args.out} --key {path}`, only after the verdicts are saved.",
+          file=sys.stderr)
     return 0
 
 
@@ -1815,6 +1859,11 @@ def main(argv: list[str] | None = None) -> int:
     ac.add_argument("--out", help="sheet: where to write the claims to grade; replay: the rows with the new verdicts")
     ac.add_argument("--size", type=int, default=100)
     ac.add_argument("--seed", type=int, default=1)
+    ac.add_argument("--blind", action="store_true", help="sheet: hide each claim's mark and run; --size claims of each of --runs, "
+                    "from tasks finished in every arm, and the key in a second file")
+    ac.add_argument("--runs", nargs="+", metavar="ARM/PROGRAM/maid.db", help="sheet --blind: the runs' databases; the names "
+                    "of the two folders above each are its arm and its program")
+    ac.add_argument("--key", help="score: the key of a blind sheet")
     ac.add_argument("--known", action="append", help="a graded bank whose verdicts carry over to identical claims")
     ac.add_argument("--binary", help="replay: the analysed file, for the validator's known names")
     ac.add_argument("--label", help="what changed, for the log row")
