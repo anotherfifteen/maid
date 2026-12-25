@@ -60,6 +60,34 @@ RULES: tuple[Rule, ...] = (
     Rule("SM4_SBOX", "crypto", "SM4 S-box", bytes.fromhex("d690e9fecce13db716b614c228fb2c05")),
     Rule("SM4_FK", "crypto", "SM4 system parameter FK", _le32(0xA3B1BAC6, 0x56AA3350, 0x677D9197), True),
     Rule("SM4_CK", "crypto", "SM4 fixed key-schedule parameter CK", _le32(0x00070E15, 0x1C232A31, 0x383F464D)),
+    Rule("SM3_INIT", "crypto", "SM3 initial state (Chinese national hash)", _le32(0x7380166F, 0x4914B2B9), True),
+    # compilers fold it into lea displacements, which the code idioms below do not see
+    Rule("SM3_T0", "crypto", "SM3 round constant T0 0x79cc4519 (Chinese national hash)", _le32(0x79CC4519), True),
+    Rule("ZUC_S0", "crypto", "ZUC S-box S0 (Chinese stream cipher, 128-EEA3/EIA3)",
+         bytes.fromhex("3e725b47cae0003304d1549809b96dcb")),
+    Rule("ZUC_S1", "crypto", "ZUC S-box S1 (Chinese stream cipher, 128-EEA3/EIA3)",
+         bytes.fromhex("55c263713bc847869f3cda5b29aafd77")),
+    # Kuznyechik (GOST R 34.12-2015) and Streebog (GOST R 34.11-2012) use the same S-box: see SHARED
+    Rule("GOST_PI", "crypto", "GOST S-box pi, shared by Kuznyechik and Streebog",
+         bytes.fromhex("fceedd11cf6e3116fbc4fada23c5044d")),
+    Rule("GOST_PI_INV", "crypto", "Kuznyechik inverse S-box (GOST R 34.12-2015)",
+         bytes.fromhex("a52d328f0e3038c054e69e39557e5291")),
+    Rule("KUZNYECHIK_L", "crypto", "Kuznyechik linear transform coefficients (GOST R 34.12-2015)",
+         bytes.fromhex("94208510c2c001fb01c0c21085209401")),
+    # code that keeps no S-box at all merges it with the linear transform: the entry for input byte 0
+    Rule("KUZNYECHIK_LS", "crypto", "Kuznyechik encryption table (S-box merged with the linear transform)",
+         bytes.fromhex("e9fbd50c7ac08096191187931bc9aeb5")),
+    Rule("KUZNYECHIK_LS_INV", "crypto", "Kuznyechik decryption table (S-box merged with the linear transform)",
+         bytes.fromhex("a5cc0e86c24fba593be3ef79825311f0")),
+    # Streebog's 64-byte vectors are written lowest or highest byte first, depending on the code
+    Rule("STREEBOG_C", "crypto", "Streebog iteration constant C1 (GOST R 34.11-2012)",
+         _le64(0xDD806559F2A64507, 0x05767436CC744D23)),
+    Rule("STREEBOG_C_SWAPPED", "crypto", "Streebog iteration constant C1, reversed byte order (GOST R 34.11-2012)",
+         _le64(0x0745A6F2596580DD, 0x234D74CC36747605)),
+    Rule("STREEBOG_T", "crypto", "Streebog lookup table (GOST R 34.11-2012)",
+         _le64(0xD01F715B5C7EF8E6, 0x16FA240980778325)),
+    Rule("STREEBOG_T_SWAPPED", "crypto", "Streebog lookup table, reversed byte order (GOST R 34.11-2012)",
+         _le64(0xE6F87E5C5B711FD0, 0x258377800924FA16)),
     Rule("TWOFISH_Q0", "crypto", "Twofish permutation q0", bytes.fromhex("a967b3e804fda3769a928078e4ddd138")),
     Rule("TWOFISH_Q1", "crypto", "Twofish permutation q1", bytes.fromhex("75f3c6f4db7bfbc84ad3e66b457de84b")),
     Rule("CAMELLIA_SBOX1", "crypto", "Camellia S-box 1", bytes.fromhex("70822cecb327c0e5e4855735ea0cae41")),
@@ -124,14 +152,19 @@ SHARED: tuple[tuple[str, str, frozenset[str], frozenset[str]], ...] = (
     ("RC5/RC6", r"\bRC[56]\b", frozenset({"TEA_DELTA"}), frozenset({"RC5_P32"})),
     ("SHA-256", r"\bSHA-?256\b", frozenset({"SHA256_INIT"}), frozenset({"SHA256_K"})),
     ("BLAKE2", r"\bBLAKE2s?\b", frozenset({"SHA256_INIT", "SHA512_K"}), frozenset({"BLAKE2_SIGMA"})),
+    ("Kuznyechik", r"(?i)\bKuzny?echik\b|\bGrasshopper\b", frozenset({"GOST_PI"}),
+     frozenset({"GOST_PI_INV", "KUZNYECHIK_L", "KUZNYECHIK_LS", "KUZNYECHIK_LS_INV"})),
+    ("Streebog", r"(?i)\bStre?ebog\b|\bStribog\b", frozenset({"GOST_PI"}),
+     frozenset({"STREEBOG_C", "STREEBOG_C_SWAPPED", "STREEBOG_T", "STREEBOG_T_SWAPPED"})),
 )
 DESCRIPTIONS = sorted({r.description for r in RULES} | {r.description for r, _ in IDIOMS}, key=len, reverse=True)
 # Masked search only for high-entropy tables. A CRC table XORed with a key is another stretch of
 # the same table (CRC is linear), and small-valued permutation tables (DES IP, PC-1) or word tables
 # with many zero bytes (round constants) match unrelated data once any key is allowed: on 751
 # system binaries those gave 270 masked "hits", none real.
-MASKABLE = frozenset({"AES_SBOX", "AES_INV_SBOX", "AES_TE0", "SM4_SBOX", "TWOFISH_Q0", "TWOFISH_Q1",
-                      "CAMELLIA_SBOX1", "MD5_T", "SHA256_K", "SHA512_K", "BLOWFISH_P", "BASE64_ALPHABET"})
+MASKABLE = frozenset({"AES_SBOX", "AES_INV_SBOX", "AES_TE0", "SM4_SBOX", "ZUC_S0", "ZUC_S1", "GOST_PI",
+                      "TWOFISH_Q0", "TWOFISH_Q1", "CAMELLIA_SBOX1", "MD5_T",
+                      "SHA256_K", "SHA512_K", "BLOWFISH_P", "BASE64_ALPHABET"})
 IDIOM_WINDOW = 40
 
 

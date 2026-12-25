@@ -29,6 +29,14 @@ def build(tmp_path, name, opt, *more) -> str:
     return out
 
 
+def test_what_a_line_says_a_call_is_given_is_read_whole():
+    given = lambda s: runcheck.told("call f(v1) is given " + s)
+    assert given('0xffff as argument 2, not 0') == [(1, 0xFFFF, 0)] and given('-1 as argument 1, not 0x1f') == [(0, -1, 0x1F)]
+    assert given('"a \\" b" as argument 1, not "c" and 3 as argument 2, not 4') == [(0, 'a \\" b', "c"), (1, 3, 4)]
+    # an address by its name is no number, and neither is the end of the name
+    assert given("&data_4020 as argument 2, not 0") == given("0 as argument 2, not &data_4020") == given("data_4020 as argument 2, not 0") == []
+
+
 def of(path) -> dict:
     return {c.name: c for c in contracts.compute(open_binary(path))[1]}
 
@@ -67,6 +75,40 @@ def test_the_check_sees_an_option_line_that_is_wrong(tmp_path, monkeypatch):
         return beh
     monkeypatch.setattr(runcheck.outside, "compute", turned)
     assert "option" in {b["kind"] for b in runcheck.check((path, 40, ()))["bad"]}
+
+
+@pytest.mark.parametrize("opt", OPTS)
+def test_an_option_kept_in_a_register_is_checked_too(tmp_path, monkeypatch, opt):
+    path = build(tmp_path, "flags", opt)
+    good = runcheck.check((path, 100, ()))
+    assert good["bad"] == [] and good["count"]["option line"] > 10
+    real = runcheck.outside.compute
+
+    def wrong(*a):
+        beh = real(*a)
+        for o in beh.options:
+            for r in o.decides:
+                r.text, r.how = r.text.replace("argument 2, not 0", "argument 2, not 7"), r.how.replace("not with", "with")
+        return beh
+
+    monkeypatch.setattr(runcheck.outside, "compute", wrong)
+    bad = [b["text"] for b in runcheck.check((path, 100, ()))["bad"]]
+    assert any("not 7" in t for t in bad) and any('"starting"' in t for t in bad) and len({t for t in bad}) == 2
+
+
+@pytest.mark.parametrize("opt", OPTS)
+@pytest.mark.parametrize("name", ["bits", "helper", "steps", "attribution"])
+def test_no_line_about_an_option_is_wrong(tmp_path, name, opt):
+    r = runcheck.check((build(tmp_path, name, opt), 100, ()))
+    assert r["bad"] == [] and r["count"]["option line"] + r["count"]["argument"] > 100
+
+
+@pytest.mark.parametrize("opt", OPTS)
+def test_a_write_to_one_of_two_variables_is_said_of_each(tmp_path, opt):
+    path = build(tmp_path, "oneof", opt)
+    writes = [ln.split(": ", 1)[1] for ln in of(path)["mark"].outputs if "writes" in ln]
+    assert sorted(writes) == ["writes first = arg2, only when arg1 == 3", "writes second = arg2, only when arg1 != 3"]
+    assert runcheck.check((path, 40, ()))["bad"] == []
 
 
 @pytest.mark.parametrize("opt", OPTS)

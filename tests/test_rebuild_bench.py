@@ -210,6 +210,11 @@ def test_the_digest_tells_the_computed_description_when_there_is_one(tmp_path):
     (tmp_path / "report.json").write_text(json.dumps(rep))
     old = rebuild.digest(str(tmp_path), 6000)
     assert "kept model claims" in old and old.index("sub_1000") < old.index("main")
+    # a summary longer than its share is cut at a line, and not left out whole
+    (tmp_path / "report.md").write_text("# r\n\n## Summary\n\nA word counter.\n\n" + "- It counts a word.\n" * 60 + "\n## Next\n")
+    long = rebuild.digest(str(tmp_path), 6000)
+    assert "A word counter." in long and 10 < long.count("It counts a word.") < 60 and "more lines cut" in long and len(long) <= 6000
+    (tmp_path / "report.md").write_text("# r\n\n## Summary\n\nA word counter.\n\n## Next\n")
     rep["spec"] = {"counts": {}, "behaviour": {"ev": "ev:1", "groups": [["-n", ["0x2010: -n: writes data_4010 = 1"]], ["Output", []]]},
                    "functions": [{"lo": lo, "name": n, "ev": "ev:2", "part_of": None, "lines":
                                   [f"; contract of {n}", f"{lo:#x}: takes no arguments", *([f"{lo:#x}: call f({i})" for i in range(900)] if n == "main" else [])]}

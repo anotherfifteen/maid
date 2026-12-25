@@ -9,6 +9,7 @@ import pytest
 from conftest import CC, HERE
 
 from maid import contracts, outside
+from maid import symex as sx
 from maid.binary import open_binary
 
 
@@ -17,7 +18,7 @@ def built(request, tmp_path_factory):
     if shutil.which(CC) is None:
         pytest.skip("no C compiler")
     d, out = tmp_path_factory.mktemp("outside"), {}
-    for name in ("behaviour", "ownargs", "steps", "attribution", "either"):
+    for name in ("behaviour", "ownargs", "steps", "attribution", "either", "flags", "helper", "bits", "nextword"):
         exe = str(d / name)
         subprocess.run([CC, request.param, "-o", exe, os.path.join(HERE, "fixtures", name + ".c")], check=True)
         subprocess.run(["strip", "-o", exe + ".strip", exe], check=True)
@@ -101,6 +102,77 @@ def test_what_also_runs_without_an_option_is_not_listed_as_what_the_option_bring
     assert all("'#'" in r.when or "== 35" in r.when for r in shown), o.lines  # the other way stays in the line
 
 
+def test_an_option_kept_in_a_local_variable_is_followed_to_what_it_changes(built):
+    exe, o = built["flags"]
+    q, given, out = (option(o, n) for n in ("-q", "-l", "-o"))
+    assert run(exe)[1] == "starting\n- 72\n" and run(exe, "-q")[1] == "- 72\n" and run(exe, "-ql")[1] == "loose\n- 72\n"
+    assert run(exe, "-qo", "x")[1] == "to x\n- 72\n"
+    assert any('"starting"' in r.text and r.how.startswith("not with") for r in q.decides), o.lines
+    assert any('"to %s' in r.text and r.how.startswith("with") for r in out.decides), o.lines
+    # the function that prints it is called either way, and is told
+    told = [r for r in given.decides if "is given" in r.text]
+    assert told and all("is given 1 as argument 2, not 0" in r.text and r.how.startswith("changed by") for r in told), o.lines
+    assert not any('"starting"' in r.text or '"to %s' in r.text for r in given.decides), o.lines
+    # optarg is the library's: what it holds is not known, and moving it on makes no constant of it
+    assert not any("is given" in r.text for x in o.options for r in x.decides if x is not given), o.lines
+
+
+def test_a_flag_of_which_only_the_low_byte_is_known():
+    """clang -Os starts a flag with `mov al, 1` and stores all of eax: what looks at one byte of it is known, the rest is not."""
+    v, put = sx.S("v", 32), lambda x: outside.Outside._put(x, {"v": outside.Low(1)})
+    assert put(sx.trunc(v, 8)).const == 1 and put(sx.bitop("and", sx.trunc(v, 8), sx.C(1, 8))).const == 1
+    assert put(v).const is None and put(sx.bitop("and", v, sx.C(0x101, 32))).const is None
+    assert put(sx.S("v", 8)).const == 1 and outside.Outside._put(v, {"v": 1}).const == 1
+
+
+def test_options_whose_branches_end_in_one_write_each_have_their_own_bit(built):
+    exe, o = built["bits"]
+    base = set(run(exe)[1].split())
+    words = ("recurse", "after", "progress", "same", "links", "delete", "empty", "hard", "size", "omit", "sure")
+    for x in "rRq1sdnHSfN":
+        given, said = set(run(exe, f"-{x}")[1].split()), option(o, f"-{x}").decides
+        for w in words:
+            how = {r.how.split(" {")[0] for r in said if f'"{w}"' in r.text}
+            assert how == ({"with"} if w in given - base else {"not with"} if w in base - given else set()), (x, w, how, o.lines)
+    # getopt tells -r (--recurse) and -R (--recurse:) apart, though the help text's names look the same
+    assert option(o, "-r").names == ["-r", "--recurse"] and "--recurse" not in option(o, "-R").names
+
+
+def test_the_end_of_an_options_word_is_no_condition_of_its_own_and_an_empty_next_word_is(built):
+    exe, o = built["nextword"]
+    assert run(exe, "-w", "x")[1] == "broad\n" and run(exe, "-q", "x")[1] == "" and run(exe, "-q", "")[1] == "hush\n"
+    if named := [x for x in o.options if "-w" in x.names]:
+        assert [v for _, v in named[0].sets.values()] == [1] and not any("!= 0" in r.when for r in named[0].decides), o.lines
+    # -q alone does not set it, so the line has to say what it still hangs on
+    said = [r for r in option(o, "-q").decides if "hush" in r.text]
+    assert [v for _, v in option(o, "-q").sets.values()] == [None] and all("!= 0" in r.when for r in said), o.lines
+
+
+def test_a_word_put_aside_in_the_frame_is_still_a_word_of_the_command_line(built):
+    exe, o = built["bits"]
+    assert run(exe, "+", "-kj", "4")[1] == "progress\nown\ndepth 4\n"
+    assert any('"own"' in r.text for r in option(o, "-k").decides) and any('"depth %d' in r.text for r in option(o, "-j").decides), o.lines
+    # what -k sets may be written where -j ends, when -k was seen: -j does not bring it
+    assert not any('"own"' in r.text and r.how.startswith("with") for r in option(o, "-j").decides), o.lines
+
+
+def test_an_option_found_by_a_function_of_the_program(built, request):
+    """`if ((v = value_of(argv, i, &next, "--sort")) != NULL)`, and a function that returns !strncmp(...)."""
+    exe, o = built["helper"]
+    assert run(exe, "--limit", "4", "--sort=x", "--threads=2", "--level=9")[1] == "by x\n4 2 9 0\n" and run(exe, "+")[1] == "0 1 3 1\n"
+    assert run(exe, "--verb")[1] == run(exe, "--verbose")[1] == "0 1 3 2\n"  # only so many characters are compared
+    names = {n.rstrip("=") for x in o.options for n in x.names}
+    assert names - {"--verb...", "--loud..."} == {"--limit", "--sort", "--threads", "--level", "--time"}, o.lines
+    assert all(option(o, n).value == "a value" for n in ("--limit", "--time")), o.lines  # "--limit #  ...", "--time <f> ..."
+    if CC.endswith("clang") and request.node.callspec.params["built"] == "-O0":
+        return  # argv is read back from a frame that others have an address in
+    assert {"--verb...", "--loud..."} <= names, o.lines
+    for n in ("--limit", "--sort", "--threads=", "--level="):
+        assert any("writes data_" in r.text for r in option(o, n).does), (n, o.lines)
+    assert any('"by %s' in r.text and r.how.startswith("with") for r in option(o, "--sort").decides), o.lines
+    assert len({r.text.split(" = ")[0] for n in ("--limit", "--sort", "--threads=", "--level=") for r in option(o, n).does if r.text.startswith("writes data_")}) == 4
+
+
 def test_a_program_that_reads_its_command_line_itself(built):
     exe, o = built["ownargs"]
     assert {n for x in o.options for n in x.names} >= {"--quiet", "-q", "--width"}, o.lines
@@ -121,9 +193,8 @@ def test_each_part_of_the_command_line_is_named_as_it_is_typed(built):
     assert not any(n in named for n in ("-v", "-c", "-l", 'the word "color"', "--end")) and "--end" not in "\n".join(o.lines), o.lines
     for args, word in ((["--verbose"], "debug: starting"), (["--level=5"], "deep"), (["--color"], "colored"), (["-O2"], "two"), (["-n"], "none")):
         assert word in "".join(run(exe, *args)[1:]) and word not in "".join(run(exe, "x")[1:])
-        name = next(n for n in ("--v...", "--level=", "--color", "-O", "-n") if args[0].startswith(n.rstrip(".")))
-        if any("writes dword[v" in r.text for r in option(o, name).does):
-            continue  # clang -Os: one write for two options, through a pointer
+        # (-O2 is an option of its own where its branch writes a value of its own, else it is -O with a value)
+        name = next(n for n in ("--v...", "--level=", "--color", "-O2", "-O", "-n") if n in named and args[0].startswith(n.rstrip(".")))
         said = " ".join(r.text for r in option(o, name).decides if r.how.startswith("with"))
         assert (word if word != "debug: starting" else "debug: %s") in said, (name, o.lines)
 

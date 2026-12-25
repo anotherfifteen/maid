@@ -70,7 +70,8 @@ OPTION_CARD = (
     "changes in what the program reads, does, writes, prints or returns: follow the option.path record from where the "
     "option is read, through the variable it sets, to the lines that depend on that variable. " + READING +
     "\"with {first}\" marks what runs only if the option was given, \"not with {first}\" what runs only if it was not: say "
-    "of such a line what {first} stops, or what happens without {first}. Name the option in every claim, cite the option.path line each claim rests on, and leave out what the lines do not show. "
+    "of such a line what {first} stops, or what happens without {first}. \"changed by {first}\" marks a call that runs either "
+    "way and is given another value with it. Name the option in every claim, cite the option.path line each claim rests on, and leave out what the lines do not show. "
     "The help text says what is meant; to say that something is printed, written or opened, cite the call line too.")
 PART_CARD = ("Explain one part of this program for someone who must write a program that behaves the same: {ask} " + READING +
              "Say it in the order it happens, with the exact texts, numbers and conditions the records give. Leave out "
