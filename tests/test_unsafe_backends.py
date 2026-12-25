@@ -23,6 +23,7 @@ class User(authority.Terminal):
 def _safe_after(monkeypatch):
     monkeypatch.delenv(unsafe.ENV, raising=False)
     monkeypatch.delenv(unsafe.USER_ENV, raising=False)
+    monkeypatch.setattr(unsafe, "_warned", False)  # once per process: another test file may have had it
     yield
     unsafe.turn_on()
 
