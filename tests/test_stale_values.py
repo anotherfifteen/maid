@@ -171,6 +171,16 @@ def test_jumps_a_compiler_does_not_write(tmp_path):
     assert 3 in argregs.taken(b, at["twice"])
 
 
+def test_what_a_conditional_move_keeps_is_not_seen_to_be_an_argument(tmp_path):
+    """gcc -O2 merges a variable that a loop may never set: `cmovs ecx, eax` keeps an ecx nobody passed."""
+    b, at = linked(str(tmp_path), {
+        "start": "call last; call larger; hlt",
+        "last": "1: mov eax, [rdi]; test eax, eax; cmovs ecx, eax; add rdi, 4; test eax, eax; jne 1b; mov eax, ecx; ret",
+        "larger": "cmp edi, esi; mov eax, esi; cmovge eax, edi; ret"})
+    assert argregs.taken(b, at["last"]) == {0, 3} and argregs.exact(b, at["last"]) is None
+    assert argregs.exact(b, at["larger"]) == {0, 1}
+
+
 def test_a_call_that_drops_its_return_address_is_a_jump(tmp_path):
     """gcc's and clang's retpoline: `call 2f; 1: pause; lfence; jmp 1b; 2: mov [rsp], rax; ret` goes to rax."""
     thunk = "call 2f; 1: pause; lfence; jmp 1b; 2: mov [rsp], rax; ret"

@@ -196,8 +196,14 @@ def _effect(b, ins, regs: tuple) -> tuple[_Step, int]:
     # `sete dl` leaves the rest of rdx the caller's, so it ends the register's life for one answer only: what is
     # read after it is not seen to be the argument. A push may save a register, align the stack or pass a
     # seventh argument, and `xchg rsi, rbx` around cpuid saves rbx: neither is seen to read an argument. Nor is
-    # cpuid itself, whose ecx is a sub-leaf, often left unset.
-    return _Step([whole, part, whole], [reads, 0 if ins.mnemonic in ("push", "xchg", "cpuid") else reads, 0]), part
+    # cpuid itself, whose ecx is a sub-leaf, often left unset. `cmove ecx, eax` keeps an ecx that may never have been
+    # set: a compiler writes that where another flag says it is not used then.
+    seen = 0 if ins.mnemonic in ("push", "xchg", "cpuid") else reads
+    if ins.mnemonic.startswith("cmov"):
+        kept = ix.RegisterExt.full_register(d.op0_register)
+        if kept in regs and kept not in {ix.RegisterExt.full_register(r) for r in (d.memory_base, d.memory_index)}:
+            seen &= ~(1 << regs.index(kept))
+    return _Step([whole, part, whole], [reads, seen, 0]), part
 
 
 def _odd_returns(b, blocks: list) -> set[int]:
