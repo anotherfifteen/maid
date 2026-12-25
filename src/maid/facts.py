@@ -125,7 +125,7 @@ def _idoms(blocks: list, entry: int, ways_in: tuple[int, ...] = ()) -> dict[int,
 def _taken(binary) -> list[int]:
     """Code addresses that something holds without jumping there, sorted, once per binary: what a call names,
     what a `lea` loads, what a relocation points at and, in an image linked at an address it can run at, what
-    a `mov` or `push` loads as an immediate and what a pointer-sized word of the data holds. (An image linked at
+    any instruction holds as a number and what a pointer-sized word of the data holds. (An image linked at
     zero is moved when it is loaded, so an address it stores has a relocation; there 0x2000 is a number.) A
     call or an indirect jump may arrive at any of them, so one that lies inside a function is a way into it
     that its branches do not show. A number that only looks like an address costs the facts of one block,
@@ -141,18 +141,19 @@ def _taken(binary) -> list[int]:
                 if i.flow == "call":
                     if i.target is not None and i.target != i.end:  # (call-next-instruction reads the PC)
                         got.add(i.target)
-                elif i.mnemonic == "lea" or (fixed and i.mnemonic in ("mov", "push")):
+                elif i.mnemonic == "lea" or fixed:
                     got.update(r for r in i.refs if low <= r < high)
         if fixed and binary.bitness == 64:
             # the entries of a switch table that was read in full are the switch's own edges, not ways in
-            own = {t.table + 8 * k for t in binary.jump_table_details().values()
-                   if t.kind == "switch" and t.status == "resolved" for k in range(len(t.targets))}
+            own = {t.table + 8 * k: x for t in binary.jump_table_details().values()
+                   if t.kind == "switch" and t.status == "resolved" for k, x in enumerate(t.targets)}
             for s in binary.sections:
                 if s.exec or s.nobits:
                     continue
-                buf = binary.read(s.addr, s.size)
-                for (v,), at in zip(struct.iter_unpack("<Q", buf[:len(buf) - len(buf) % 8]), range(s.addr, s.end, 8)):
-                    if low <= v < high and at not in own:
+                start = -(-s.addr // 8) * 8  # pointers sit at addresses that are multiples of 8, wherever the section starts
+                buf = binary.read(start, max(0, s.end - start))
+                for (v,), at in zip(struct.iter_unpack("<Q", buf[:len(buf) - len(buf) % 8]), range(start, s.end, 8)):
+                    if low <= v < high and own.get(at) != v:
                         got.add(v)
         out = binary._facts_taken = sorted(a for a in got if any(lo <= a < hi for lo, hi in spans))
     return out
@@ -364,7 +365,7 @@ def build(binary, f, names, call_lines: dict[int, str] | None = None) -> list[Fa
     if ways is None:
         return []  # a jump whose targets are not all known: any block may have a way in that is not seen
     # a block that code outside the function jumps into: nothing guards it, and its own compare may be skipped
-    opened = {bl.start for bl in blocks if any(bl.start <= t <= bl.insns[-1].addr for t in ways)}
+    opened = {bl.start for bl in blocks if any(bl.start <= t < bl.insns[-1].end for t in ways)}
     idom = _idoms(blocks, f.lo, tuple(opened))
     ex = sx.Executor(binary)
     regs = values.WIN_ARGREGS if sx.win64(binary) else values.ARGREGS

@@ -1952,8 +1952,8 @@ loop and a call target. The computed values were already in the prompt for most 
   reads must define all of them, so `cmp a, b; shr c, 1; je` says nothing. Nothing is said either when the
   branch is the stack protector's, when the function holds an indirect jump whose targets are not all known,
   or below a block that code outside the function jumps into or that something holds the address of (a call
-  names it, a `lea` loads it, a relocation or, in an image linked where it runs, an immediate or a word of
-  the data points at it: a call through that address arrives without passing the branch). Arguments are given
+  names it, a `lea` loads it, a relocation or, in an image linked where it runs, a number in an instruction
+  or a word of the data points at it: a call through that address arrives without passing the branch). Arguments are given
   only for a callee whose argument count is known, and a string argument is quoted only from a section the
   program cannot write: the bytes of a writable one are what the file holds, not what the call gets. A
   returned constant is given as "returns K when c" (enough for it, not the only way), only when some direct

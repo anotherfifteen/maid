@@ -1413,9 +1413,10 @@ class Executor:
                     s.regs[fam] = self.fresh(f"{mn}@{at:#x}")
                     done = fam
             elif ins.op_kind(i) == ix.OpKind.MEMORY and i == 0:
-                nb = ix.MemorySizeInfo(ins.memory_size).size or 8
+                size = ix.MemorySizeInfo(ins.memory_size).size
+                nb = size or 8
                 self.store(s, self.addr_of(s, ins), nb, self.fresh(f"{mn}@{at:#x}", nb * 8), at)
-                plain = True
+                plain = size > 0  # (a write whose size the decoder does not give may reach further)
         used = ix.InstructionInfoFactory().info(ins)  # one per call: executors run on several threads
         for u in used.used_registers():
             fam = _REGNAME.get(ix.RegisterInfo(u.register).full_register)
