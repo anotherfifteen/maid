@@ -37,6 +37,7 @@ PART = "in part computed"  # a byte or a half stored into a word: a local more o
 MAX_BYTES = 0x4000
 MAX_STEPS = 20_000
 _LOW = "below"  # a place of the function's own frame, at a distance not known (`and esp, -16`, alloca)
+_MAY = "may be above"  # the address of a parameter on one way here, and something else on another
 
 
 @dataclass(frozen=True)
@@ -89,7 +90,24 @@ def _pops(b, target: int) -> int | None:
 
 
 def _plus(v, n: int):
-    return v if v == _LOW else v + n
+    return v if v in (_LOW, _MAY) else v + n
+
+
+def _above(v) -> bool:
+    """Whether a register that holds this may point at the return address or the parameters over it."""
+    return v == _MAY or v not in (None, _LOW) and v >= 0
+
+
+def _joined(a: dict, b: dict) -> dict:
+    """What holds on both of two ways to one place. A register that points at a parameter on one of them only is kept
+    as such, since a read through it is a read of an argument that cannot be counted."""
+    out = {}
+    for r in a.keys() | b.keys():
+        if a.get(r) == b.get(r):
+            out[r] = a[r]
+        elif r != _ESP and (_above(a.get(r)) or _above(b.get(r))):
+            out[r] = _MAY
+    return out
 
 
 def _here(b, ins) -> bool:
@@ -100,7 +118,11 @@ def _moved(d, at: dict) -> dict | None:
     """Where the registers d writes point afterwards, as distances from esp on entry; None when it uses the
     address of a parameter in a way that is not followed."""
     sp, out = at.get(_ESP), {}
+    if d.mnemonic == _M.LEA and d.memory_index != _R.NONE and _above(at.get(_full(d.memory_index))):
+        return None
     if d.mnemonic == _M.LEAVE:
+        if at.get(_EBP) == _MAY:
+            return None
         return {_ESP: _plus(at[_EBP], 4)} if _EBP in at else {}
     if d.is_stack_instruction and sp is not None:
         out[_ESP] = _plus(sp, d.stack_pointer_increment)
@@ -116,7 +138,7 @@ def _moved(d, at: dict) -> dict | None:
         v = at[_full(d.memory_base)]
         if d.memory_index == _R.NONE:
             out[to] = _plus(v, _signed(d.memory_displacement))
-        elif v != _LOW and v + _signed(d.memory_displacement) >= 4:
+        elif _above(_plus(v, _signed(d.memory_displacement))):
             return None
         else:
             out[to] = _LOW
@@ -124,7 +146,7 @@ def _moved(d, at: dict) -> dict | None:
         out[to] = _plus(at[to], _signed(d.immediate(1)) * (1 if d.mnemonic == _M.ADD else -1))
     elif to == _ESP and sp is not None and (sp == _LOW or sp <= 0) and d.mnemonic in (_M.AND, _M.SUB):
         out[to] = _LOW  # aligned, or room for an array whose size is computed
-    return out
+    return None if out.get(_ESP) == _MAY else out
 
 
 def _words(b, blocks: list) -> int | None:
@@ -153,6 +175,8 @@ def _words(b, blocks: list) -> int | None:
             info = _INFO.info(d)
             for m in info.used_memory():
                 base = _full(m.base) if m.base != _R.NONE else _R.NONE
+                if m.index != _R.NONE and _above(at.get(_full(m.index))) or at.get(base) == _MAY:
+                    return None
                 if m.segment in (_R.FS, _R.GS):
                     continue
                 pushed = d.stack_pointer_increment < 0 and m.access in operands.WRITES
@@ -168,7 +192,7 @@ def _words(b, blocks: list) -> int | None:
                 size = ix.MemorySizeInfo(m.memory_size).size
                 off = at[base] + _signed(m.displacement)
                 if m.index != _R.NONE:
-                    if off >= 4:
+                    if off >= 0:
                         return None
                     continue
                 last = off + max(size, 1) - 1
@@ -207,7 +231,7 @@ def _words(b, blocks: list) -> int | None:
             if t not in code:
                 continue
             old = into.get(t)
-            both = at if old is None else {r: v for r, v in old.items() if at.get(r) == v}
+            both = at if old is None else _joined(old, at)
             if old is None or both != old:
                 into[t] = dict(both)
                 work.append(t)
@@ -221,7 +245,7 @@ def _words(b, blocks: list) -> int | None:
 
 def _escapes(d, at: dict, new: dict) -> bool:
     """Whether d uses the address of a parameter for anything but reading or writing there, or moving it."""
-    above = {r for r, v in at.items() if v != _LOW and v >= 4 and r != _ESP}
+    above = {r for r, v in at.items() if _above(v) and r != _ESP}
     if not above or new and d.mnemonic in (_M.MOV, _M.LEA, _M.ADD, _M.SUB):
         return False
     return any(d.op_kind(k) == _K.REGISTER and _full(d.op_register(k)) in above
@@ -231,7 +255,7 @@ def _escapes(d, at: dict, new: dict) -> bool:
 
 def _in_register(b, ins, at: dict) -> bool:
     """Whether a call or a jump out may hand on the address of a parameter in a register. No import takes one there."""
-    return any(at.get(r, _LOW) != _LOW and at[r] >= 4 for r in IN_REGS) and _import(b, ins) is None
+    return any(_above(at.get(r)) for r in IN_REGS) and _import(b, ins) is None
 
 
 def _call_pops(b, ins, windows: bool) -> int | None:

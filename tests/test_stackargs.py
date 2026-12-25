@@ -140,6 +140,10 @@ def test_nothing_is_said_past_a_place_that_is_not_followed(tmp_path):
     "lea eax, [esp+8]; push eax; call other; pop eax; ret",  # the address of a parameter goes on
     "lea eax, [esp+4]; call other; ret",  # the same in a register, read at once by what it calls
     "lea eax, [esp+4]; jmp other",
+    "lea eax, [esp+4]; test ecx, ecx; jz 1f; jmp 2f\n1: add eax, 4\n2: mov eax, [eax]; ret",  # which word depends on the way
+    "mov eax, ebx; test ecx, ecx; jz 1f; lea eax, [esp+4]\n1: mov eax, [eax]; ret",
+    "lea eax, [esp+4]; mov eax, [ebx+eax]; ret",
+    "lea eax, [esp+4]; lea eax, [ebx+eax]; mov eax, [eax]; ret",
     "mov eax, [esp+eax*4+8]; ret",
     "mov esp, eax; mov eax, [esp+4]; ret",
     "mov eax, [esp+4]; jmp eax",
