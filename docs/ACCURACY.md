@@ -1194,11 +1194,11 @@ builds of bzip2, Lua, lz4, brotli and tinyxml2 (gcc, clang and MinGW, several le
 |---|---|---|
 | words and registers, by a second reading of the code (`bench/checks/stackcheck.py`, run by viewcheck) | 278,020 | 0 |
 | words listed that the function called does not take, by its debug information | 119,909 | 0 |
-| values against the registers and memory of 44 real runs under gdb, at 18,229 calls | 65,607 | 0 |
+| values against the registers and memory of 44 real runs under gdb, at 18,224 calls | 65,595 | 0 |
 
-A further 24,924 values in those runs could not be read back at the call, because what they were copied from had changed or was not
-kept. For the number of words a function takes, against debug information at -O2: gcc 785 equal, 354 fewer (parameters never read, or passed in
-registers), 71 not stated, 0 more; clang 822, 280, 42 and 0. In MinGW builds the number is mostly not known, so those notes use
+A further 24,922 values in those runs could not be read back at the call, because what they were copied from had changed or was not
+kept. For the number of words a function takes, against debug information at -O2: gcc 785 equal, 351 fewer (parameters never read, or passed in
+registers), 74 not stated, 0 more; clang 822, 280, 42 and 0. In MinGW builds the number is mostly not known, so those notes use
 the second wording.
 
 No model has been graded with these notes. 64-bit code reads as before.
