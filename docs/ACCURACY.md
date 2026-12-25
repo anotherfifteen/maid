@@ -1003,6 +1003,10 @@ next measurement so that no later result can pick its own definition.
 - **What is counted.** Every claim the model writes that ends up in the report, whatever its mark ("sure",
   unmarked or "unsure"), drawn at random. Rule-made claims are left out, as in iterations 11 and 12. A claim is
   true only if all of it is true as written.
+  With `--claims picked` a claim the model picked and code wrote counts too (the owner's decision, 2026-12-25,
+  made before any such run): the report is what a reader gets. Every result then gives the share true of the
+  claims the model wrote itself beside it, because picking more computed facts raises the first number
+  without the model reading code any better.
 - **On what.** Real open-source tools, stripped, that no earlier measurement or change has used ("unread"),
   with the default 9B and default settings. A tool's claims can be used once.
 - **Graded how.** Against source and disassembly, with the arm and the marks hidden, verdicts saved before the

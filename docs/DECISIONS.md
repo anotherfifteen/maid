@@ -1963,8 +1963,9 @@ loop and a call target. The computed values were already in the prompt for most 
 - **Proved, so not judged.** Review marks a picked claim as proved only when the record it names is an intact
   `facts.view` record holding that exact sentence. A model's reply cannot carry the mark: its items are cut down
   to the schema's own fields.
-- **How they count is open.** The target counts claims the model writes. A picked claim is written by code and
-  chosen by the model, so a measurement gives the model's own claims and the picked ones apart.
+- **They count toward the target, and the model's own share is shown beside it.** The owner decided this on
+  2026-12-25, before any model had run the switch. A picked claim is written by code and chosen by the model, so
+  counting it alone could hide a writer that reads no better; a measurement gives both numbers.
 - **Not done:** switch cases, loops, argument counts of the program's own functions, 32-bit code.
 
 ## The relay checks requests, and links are not followed (2026-12-25)
