@@ -66,6 +66,8 @@ def test_what_an_option_does_is_what_it_changes(built):
     assert run(exe, "-n", stdin="a\n")[1] == "1: a\n"
     n = option(o, "-n")
     assert any('"%d: "' in r.text and r.how.startswith("with") for r in n.decides), o.lines
+    # `die(...); break;` leaves a jump nothing runs, which is no way into the loop: getopt's result stays known
+    assert any(r.text.startswith("writes ") and r.text.endswith("= 1") for r in n.does), o.lines
     assert run(exe, "-u", stdin="ab\n")[1] == "AB\n"
     assert any("- 32" in r.text and r.how.startswith("with") for r in option(o, "-u").decides), o.lines
     assert "takes a value" in "\n".join(ln for ln in o.lines if ": -l" in ln) and option(o, "-l").value == "a value"

@@ -194,28 +194,46 @@ class Words:
                 quiet = True
         return f"({t})" if quiet and not bare.startswith("16 bytes[") else t
 
-    def width(self, x: X, seen: frozenset = frozenset()) -> int:
+    def width(self, x: X) -> int:
         """How many low bits of x can be anything but a copy of the sign or zero."""
-        if x.op in ("zext", "sext"):
-            return self.width(x.a[0], seen)
-        if x.op == "trunc":
-            return min(x.w, self.width(x.a[0], seen))
+        most = x.w
+        while x.op in ("zext", "sext", "trunc"):
+            most = min(most, x.w) if x.op == "trunc" else most
+            x = x.a[0]
         if x.op == "c":
             v = sx.signed(x.a[0], x.w) if x.w > 1 else x.a[0]
-            return 8 if -128 <= v < 256 else 16 if -32768 <= v < 65536 else x.w
+            return min(most, 8 if -128 <= v < 256 else 16 if -32768 <= v < 65536 else x.w)
         if x.op == "s" and x.a[0] in self.flow.meet:
-            n = x.a[0]
-            if n in seen:
-                return 1
-            if n not in self._widths:
-                k = self.bits(n, x.w)
-                rows = [self.width(lowest(y, k), seen | {n}) for _, y in self.flow.meet[n]]
-                w = min(k, max(rows, default=x.w))
-                if seen:
-                    return w
-                self._widths[n] = w
-            return self._widths[n]
-        return x.w
+            if x.a[0] not in self._widths:
+                self._meet_widths(x)
+            return min(most, self._widths[x.a[0]])
+        return min(most, x.w)
+
+    def _meet_widths(self, x: X) -> None:
+        """The widths of a meeting and of those that meet in it: each the widest that comes in, a value that
+        only goes round adding nothing, so they start at 1 and grow until they fit."""
+        rows: dict[str, tuple[int, list[X]]] = {}
+        todo = [x]
+        while todo:
+            y = todo.pop()
+            if y.a[0] in rows or y.a[0] in self._widths:
+                continue
+            k = self.bits(y.a[0], y.w)
+            memo: dict = {}
+            rows[y.a[0]] = k, [lowest(v, k, memo) for _, v in self.flow.meet[y.a[0]]]
+            for v in rows[y.a[0]][1]:
+                while v.op in ("zext", "sext", "trunc"):
+                    v = v.a[0]
+                if v.op == "s" and v.a[0] in self.flow.meet:
+                    todo.append(v)
+        self._widths.update({n: 1 for n in rows})
+        grew = True
+        while grew:
+            grew = False
+            for n, (k, vs) in rows.items():
+                w = min(k, max((self.width(v) for v in vs), default=k))
+                if w > self._widths[n]:
+                    self._widths[n], grew = w, True
 
     def _val(self, x: X, char: bool) -> str | None:
         op, a, w = x.op, x.a, x.w

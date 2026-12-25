@@ -329,7 +329,17 @@ def body(b, f, names, noreturn=frozenset(), parts: list[tuple[int, int]] = ()) -
         return post[::-1]
 
     out.order = walk(f.lo)
-    rest = [s for s in starts if s not in seen]
+    # What a compiler leaves after a call that never returns (the jump of `die(...); break;`) nothing runs: it is
+    # no way into the block it jumps to. It is only ruled out where no other way could hide.
+    plain = b.format.startswith("ELF") and not b.from_segments and not any(i.flow == "ijump" for i in insns) \
+        and not any(x.name == ".gcc_except_table" for x in b.sections)
+    prev = {i.addr: p for p, i in zip(insns, insns[1:])}
+
+    def dead(s: int) -> bool:
+        return plain and s not in foreign and s in prev and prev[s].end == s and prev[s].flow != "ret" \
+            and all(x.flow in ("jump", "cjump") for x in xr.get(s, ()))
+
+    rest = [s for s in starts if s not in seen and not dead(s)]
     for s in rest:
         if s in seen or all(i.pad for i in blocks[s].insns):
             continue
@@ -552,24 +562,30 @@ def spread(way: list[tuple[object, int]]) -> list[list[tuple[object, int]]]:
     return out
 
 
-def lowest(x: X, w: int) -> X:
+def lowest(x: X, w: int, memo: dict[X, X] | None = None) -> X:
     """The low w bits of x, without what never reaches them: a byte moved into the bottom of a register
-    leaves the register's old upper part in the expression."""
+    leaves the register's old upper part in the expression. memo: parts done already for this w; a hash
+    function's value holds the same parts many times over, and going through each again never ends."""
     if x.w <= w or x.op in ("s", "c"):
         return sx.trunc(x, w)
+    memo = {} if memo is None else memo
+    if x in memo:
+        return memo[x]
     a = x.a
     if x.op in ("zext", "sext"):
-        return lowest(a[0], w) if a[0].w >= w else sx.ext(x.op, a[0], w)
-    if x.op == "trunc":
-        return lowest(a[0], w)
-    if x.op in ("and", "or", "xor"):
-        return sx.bitop(x.op, lowest(a[0], w), lowest(a[1], w))
-    if x.op == "lin":
+        out = lowest(a[0], w, memo) if a[0].w >= w else sx.ext(x.op, a[0], w)
+    elif x.op == "trunc":
+        out = lowest(a[0], w, memo)
+    elif x.op in ("and", "or", "xor"):
+        out = sx.bitop(x.op, lowest(a[0], w, memo), lowest(a[1], w, memo))
+    elif x.op == "lin":
         out = sx.C(a[0], w)
         for t, k in a[1]:
-            out = sx.add(out, sx.mul(lowest(t, w), sx.C(k, w)))
-        return out
-    return sx.trunc(x, w)
+            out = sx.add(out, sx.mul(lowest(t, w, memo), sx.C(k, w)))
+    else:
+        out = sx.trunc(x, w)
+    memo[x] = out
+    return out
 
 
 def demand(flow: Flow, values) -> dict[str, int]:

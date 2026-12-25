@@ -139,7 +139,20 @@ def test_arguments_are_counted(lib):
                     "seven": 7}.items():
         assert cs[name].nargs == n and cs[name].known["inputs"], (name, cs[name].lines)
     assert "any number after" in cs["sum"].inputs[0] and "1 named argument" in cs["sum"].inputs[0]
-    assert "floating-point" in cs["half"].inputs[0]
+    assert "floating-point values in xmm0" in cs["half"].inputs[0]
+    assert "floating-point values in xmm0" in cs["square"].inputs[0]  # mulsd xmm0, xmm0 reads it, unlike pxor xmm0, xmm0
+
+
+@pytest.mark.parametrize("opt", ["-O0", "-O2"])
+def test_arguments_are_counted_in_avx_code(tmp_path, opt):
+    """vdivsd is divsd: Ubuntu's compiler for newer processors writes nothing else."""
+    if shutil.which(CC) is None:
+        pytest.skip("no C compiler")
+    out = str(tmp_path / "lib.so")
+    subprocess.run([CC, opt, "-mavx2", "-fPIC", "-shared", "-fno-inline", "-o", out, SRC], check=True)
+    cs = {c.name: c for c in contracts.compute(open_binary(out))[1]}
+    assert "floating-point values in xmm0" in cs["half"].inputs[0] and "floating-point values in xmm0" in cs["square"].inputs[0]
+    assert cs["clamp"].nargs == 3 and "floating-point" not in cs["clamp"].inputs[0]
 
 
 def test_writes_calls_and_endings_are_said(lib):

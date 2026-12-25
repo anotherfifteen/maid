@@ -54,3 +54,4 @@ struct item *push(int kind, long size) {
 }
 int swap(int *a, int *b) { int t = *a; *a = *b; *b = t; return t; }
 double half(double x) { return x / 2; }
+double square(double x) { return x * x; }

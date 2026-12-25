@@ -435,7 +435,17 @@ class Program:
 
 
 # -------------------------------------------------------------------------------- gathering
-_XMM = {getattr(ix.Register, f"XMM{k}"): k for k in range(8)}
+_XMM = {getattr(ix.Register, f"{w}MM{k}"): k for w in "XYZ" for k in range(8)}  # the registers that pass floating-point values
+
+
+def _constant(mn: str, code) -> bool:
+    """Does a vector instruction make a constant of a register (xorps xmm0, xmm0), whatever it held? Not so
+    mulsd xmm0, xmm0: that squares it."""
+    n, m = code.op_count, mn.removeprefix("v")
+    if m.startswith("pternlog"):
+        return code.immediate8 in (0, 0xFF)
+    return m.startswith(("pxor", "xorp", "psub", "pcmpeq", "pcmpgt", "pandn", "andnp")) and n >= 2 \
+        and code.op_kind(n - 1) == code.op_kind(n - 2) == ix.OpKind.REGISTER and code.op_register(n - 1) == code.op_register(n - 2)
 
 
 def _accesses(ex: Exec, s, code) -> list[tuple[X, int, bool, bool]]:
@@ -558,21 +568,14 @@ def gather(p: Program, flow: Flow) -> Facts:
                 fam = sx._REGNAME.get(full)
                 if fam in s.regs and u.access not in (ix.OpAccess.WRITE, ix.OpAccess.COND_WRITE, ix.OpAccess.NONE):
                     pend.append(s.regs[fam])
-        if ins.flow == "other" and code.op_count and (mn[:3] in ("mov", "cvt", "add", "sub", "mul", "div", "com", "uco", "pxo", "xor", "and", "sqr",
-                                                                 "uni", "unp", "min", "max", "shu", "por", "pan")):
+        if ins.flow == "other" and any(code.op_register(k) in _XMM for k in range(code.op_count)):
             wrote = xmm_written.setdefault(blk, set())
-            same = code.op_count == 2 and code.op0_kind == code.op1_kind == ix.OpKind.REGISTER and code.op0_register == code.op1_register
-            for u in factory.info(code).used_registers():
-                k = _XMM.get(u.register)
-                if k is None:
-                    k = {getattr(ix.Register, f"YMM{j}"): j for j in range(8)}.get(u.register)
-                if k is None:
-                    continue
-                if u.access in (ix.OpAccess.READ, ix.OpAccess.READ_WRITE, ix.OpAccess.COND_READ) and not same \
-                        and k not in wrote and not any(k in xmm_written.get(d, ()) for d in _doms(flow, blk)):
-                    if not (mn.startswith("mova") and x.variadic is not None):
-                        x.xmm.add(k)
-                if u.access in (ix.OpAccess.WRITE, ix.OpAccess.READ_WRITE):
+            uses = [(_XMM[u.register], u.access) for u in factory.info(code).used_registers() if u.register in _XMM]
+            if not _constant(mn, code) and not (mn.removeprefix("v").startswith("mova") and x.variadic is not None):
+                x.xmm |= {k for k, how in uses if how in (ix.OpAccess.READ, ix.OpAccess.READ_WRITE, ix.OpAccess.COND_READ)
+                          and k not in wrote and not any(k in xmm_written.get(d, ()) for d in _doms(flow, blk))}
+            for k, how in uses:  # after the reads: vdivsd xmm0, xmm0, xmm1 reads the old xmm0
+                if how in (ix.OpAccess.WRITE, ix.OpAccess.READ_WRITE):
                     wrote.add(k)
                     x.sets_xmm0 |= k == 0
         if mn == "test" and ins.text == "test al, al" and s.regs["rax"] is S("rax0"):
@@ -645,7 +648,6 @@ def _doms(flow: Flow, s: int):
 def _xmm_from_entry(p: Program, flow: Flow, k: int) -> bool:
     """Is xmm k read before any call or write, on some way from the entry?"""
     bd, factory = flow.bd, ix.InstructionInfoFactory()
-    reg = getattr(ix.Register, f"XMM{k}")
     seen, todo = set(), [bd.f.lo]
     while todo:
         s = todo.pop()
@@ -658,8 +660,8 @@ def _xmm_from_entry(p: Program, flow: Flow, k: int) -> bool:
             code = flow.ex.fetch(ins.addr)
             if code is None:
                 break
-            acc = [u.access for u in factory.info(code).used_registers() if u.register == reg]
-            same = code.op_count == 2 and code.op0_kind == code.op1_kind == ix.OpKind.REGISTER and code.op0_register == code.op1_register
+            acc = [u.access for u in factory.info(code).used_registers() if _XMM.get(u.register) == k]
+            same = _constant(ins.mnemonic, code)
             if any(a in (ix.OpAccess.READ, ix.OpAccess.READ_WRITE, ix.OpAccess.COND_READ) for a in acc) and not same:
                 return True
             if acc:

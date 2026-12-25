@@ -34,6 +34,14 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS specs(
     PRIMARY KEY(kind, addr)
 )"""
 _LINE = re.compile(r"^(0x[0-9a-f]+): (.*)$")
+_WORD = re.compile(r'"(?:[^"\\]|\\.)*"|(?<![\w`.@$-])[A-Za-z]+(?![\w.@$])')
+# the words of the lines themselves: a program may have a function of the same name
+_OURS = frozenset("""a about after also an and any argument arguments as asks at be branch by bytes call called calls capitals depends
+directly end ends environment error exit first for free from function gives has help if in into is it itself jump kernel leaves line
+lines main memory message more most named needs never no none not nothing of offsets on once only option or other output own pass
+passes past point pointer program qword dword word byte read reads register result results return returned returns same set sets some
+stack status stderr stdout tail takes test tests text than that the them then there they this through to too up used value values vary
+way ways what when where whether which while with without write writes""".split())
 
 
 def shorter(text: str, room: int) -> str:
@@ -54,25 +62,32 @@ def shorter(text: str, room: int) -> str:
     return f"{head}, only in some cases"
 
 
-def claim(ev: str, line: str, who: str = "", at: bool = True) -> dict | None:
+def claim(ev: str, line: str, who: str = "", at: bool = True, room: int = 400) -> dict | None:
     """One line of a record as a claim that cites it; None for a note without an address. at: whether the
     citation says the address too, which finds the record's first line for it (the quote finds any)."""
     m = _LINE.match(line)
     if m is None:
         return None
     who = f"{who}: " if who else ""
-    return {"claim": who + shorter(m[2], 400 - len(who)), "kind": "behavior", "confidence": "high",
+    return {"claim": who + shorter(m[2], room - len(who)), "kind": "behavior", "confidence": "high",
             "cites": [{"ev": ev, "quote": line[:300]} | ({"addr": m[1]} if at else {})]}
 
 
 class _Shown:
     """Passes on the lines the validator accepts, and keeps the others."""
 
-    def __init__(self, v: Validator):
+    def __init__(self, v: Validator, names: set[str] | frozenset = frozenset()):
         self.v, self.n, self.bad = v, 0, []
+        self.names = {n for n in names if n.isalpha()} - _OURS
+
+    def marked(self, text: str) -> str:
+        """The program's own names in backquotes: the validator would take a function called parser, or a
+        variable called filter, for what the claim says of the code. Names no word could be need none."""
+        return _WORD.sub(lambda m: f"`{m[0]}`" if m[0] in self.names else m[0], text)
 
     def __call__(self, ev: str, record: list[str], lines: list[str], c: Contract | None = None) -> list[str]:
-        out, who = [], c.name if c else ""
+        # by address: the validator takes a name such as parse_line for a claim about the function's role
+        out, who = [], f"sub_{c.lo:x}" if c else ""
         first = {ln.split(":", 1)[0]: ln for ln in reversed(record)}
         for line in lines:
             at = line.split(":", 1)[0]
@@ -82,7 +97,11 @@ class _Shown:
                 out.append(line)
                 continue
             self.n += 1
-            got = self.v.check(said)
+            put = self.marked(said["claim"])
+            if len(put) > 400:
+                said = claim(ev, line, who, bool("addr" in said["cites"][0]), 400 - (len(put) - len(said["claim"])))
+                put = self.marked(said["claim"])
+            got = self.v.check(said | {"claim": put})
             if got.ok:
                 out.append(f"{at}: {said['claim'][len(who) + 2 if who else 0:]}")
             else:
@@ -100,7 +119,7 @@ def build(con: sqlite3.Connection, b, seconds: float = SECONDS) -> dict:
     good = [c for c in cs if c.lo not in wrong]
     out = outside.compute(b, p, good)
     store = EvidenceStore(con, b.sha256)
-    shown = _Shown(Validator(store, b.known_names()))
+    shown = _Shown(Validator(store, b.known_names()), b.known_names())
     rows, count = [], Counter()
     for c in good:
         if c.lo in lib:
