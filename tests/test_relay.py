@@ -148,6 +148,25 @@ def test_the_limit_holds_before_the_request_is_sent():
     assert b.pending == 0 and b.calls == 4
 
 
+def test_a_call_still_under_way_when_the_run_ends_counts_at_the_most():
+    """maid frontier reads what a run spent as soon as it is over, and gives the next run the rest."""
+    b = Budget(1.0)
+    body = {**CLAUDE, "max_tokens": 40_000}
+    held = b.start(body, 100)
+    refused = threading.Event()
+
+    def waiting():
+        with pytest.raises(Refused):
+            b.start(body, 100)
+        refused.set()
+    threading.Thread(target=waiting, daemon=True).start()
+    assert not refused.wait(0.2)
+    b.close()
+    assert refused.wait(5) and b.spent == pytest.approx(held) and b.pending == 0
+    b.finish(held, body, _reply(output_tokens=1000))  # its answer comes too late to change the sum
+    assert b.spent == pytest.approx(held)
+
+
 def test_a_fallback_model_is_reserved_at_the_dearest_price():
     """The provider picks who answers a request it declines: $0.80 of Opus output can come back as $1.60."""
     b = Budget(1.0)

@@ -185,6 +185,7 @@ class Budget:
         self.pending = 0.0
         self.calls = 0
         self.refused = 0
+        self.closed = False
         self._cv = threading.Condition()
 
     @staticmethod
@@ -208,8 +209,10 @@ class Budget:
     def start(self, body: dict, size: int) -> float:
         worst = self._worst(body, size)
         with self._cv:
-            while self.pending and self.spent + self.pending + worst > self.max_usd >= self.spent + worst:
+            while not self.closed and self.pending and self.spent + self.pending + worst > self.max_usd >= self.spent + worst:
                 self._cv.wait(timeout=1800)
+            if self.closed:
+                raise Refused("this run is over", 410)
             if self.spent + self.pending + worst > self.max_usd:
                 self.refused += 1
                 raise Refused(f"this run's limit for hosted models is reached (${self.spent:,.2f} spent, the limit is "
@@ -222,8 +225,18 @@ class Budget:
         """held: what start returned. reply: the provider's answer, None when it did not take the request."""
         cost = 0.0 if reply is None else self.cost(body, reply)
         with self._cv:
+            if self.closed:
+                return
             self.pending = max(0.0, self.pending - held)
             self.spent += held if cost is None else cost  # an answer without readable usage counts as the most
+            self._cv.notify_all()
+
+    def close(self) -> None:
+        """The run is over: a call still under way (its process was killed) counts at the most it can cost, and
+        none starts after this. So `spent` no longer changes."""
+        with self._cv:
+            self.closed = True
+            self.spent, self.pending = self.spent + self.pending, 0.0
             self._cv.notify_all()
 
     def cost(self, body: dict, reply: bytes) -> float | None:

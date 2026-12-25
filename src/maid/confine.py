@@ -929,6 +929,8 @@ def launch(args, argv: list[str]) -> int:
             return 4
         return code
     finally:
+        if budget is not None:
+            budget.close()
         if budget is not None and budget.calls + budget.refused:
             print(f"maid: hosted models cost about ${budget.spent:,.2f} in this run ({budget.calls:,} calls at list "
                   "prices)" + (f"; the limit was reached: {budget.refused:,} requests were not sent, so part of the "
