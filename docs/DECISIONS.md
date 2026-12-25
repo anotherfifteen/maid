@@ -2017,3 +2017,20 @@ evidence the default model was measured with.
 - **An absent judge leaves a mark on each claim** (A4), not only on the task.
 - **The judge is asked last** (O2), after the checks that can send a task back, and **a score is kept** (O3) under
   the exact questions and the model file, in the run's own database. `maid accuracy replay` does not read it.
+
+## Four experiments removed (2026-12-25)
+
+The fourth review (O4) counted the ways to run maid that no measurement supports. Each one is another thing to keep working and to
+combine with every new default, so the ones below are gone. Their results stay in ACCURACY.md, and the last version with them is in git.
+
+| option | why |
+|---|---|
+| `--author-votes N`, vote.py | measured (ACCURACY.md, iteration 5): about 40% fewer claims for three times the time, and no larger share true |
+| `--judge-votes N` | a way to ask the first judge, which the whole-code judge replaced. On the 4B, two votes kept more true claims and more false ones |
+| `--judge-abstain on` | also a way to ask the first judge, never measured on the default model. "Unsure" now does its job: a doubted claim is marked, not struck |
+| `MAID_MAX_CLAIM_WORDS` | no change when replayed as a strike, never run live. `--claims plain` asks for short claims in the prompt and is being measured |
+
+- **Kept: `--agents multi`.** The ablation found it 38% faster with as many claims true (224 of 244 kept, against 219 of 242).
+- **Kept: `--decompiled`.** It lost on unstripped builds; the accuracy work is testing it on parts of long functions.
+- **Kept: `--judge-style cited`.** It is what a hosted model or a server without token probabilities falls back to.
+- The judge-family bench reads the whole-code judge's score where it read a share of three votes.

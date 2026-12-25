@@ -49,27 +49,7 @@ NUM_RE = re.compile(r"\b0x[0-9a-fA-F]+\b|\b\d{2,}\b")
 BASE = ("bias", "judge_supported", "judge_disputed", "check_proved", "check_unknown", "blind_supported",
         "blind_unknown", "role", "kind_relation", "kind_behavior", "kind_identity", "kind_hypothesis",
         "conf_high", "conf_low", "cites_verified", "cites_code", "numbers", "length", "hedged")
-OPTIONAL = ("agreement",)  # vote share across samples (self-consistency), when the run has it
-
-
-AGREE_RE = re.compile(r"self-consistency: made in (\d+) of (\d+)")
-
-
-def agreement_of(claim: dict) -> float | None:
-    """The share of the writer's samples that made this claim (vote.py, --author-votes), from the claim's
-    "agreement" field or the validator note the vote leaves; None when the step was not voted."""
-    a = claim.get("agreement")
-    if isinstance(a, (int, float)) and not isinstance(a, bool):
-        return float(a)
-    for note in claim.get("validator_notes") or []:
-        m = AGREE_RE.search(str(note))
-        if m and int(m.group(2)):
-            return int(m.group(1)) / int(m.group(2))
-    return None
-
-
-def signals(claim: dict, store: Any = None, judge: bool | None | str = "", check: str = "", blind: str = "",
-            agreement: float | None = None) -> dict:
+def signals(claim: dict, store: Any = None, judge: bool | None | str = "", check: str = "", blind: str = "") -> dict:
     """What the gate learned about one claim, in the form features() reads. judge: True supported, False
     disputed, None or "" not asked. check: the symbolic check's result. blind: blindcheck's result."""
     tools = []
@@ -77,37 +57,31 @@ def signals(claim: dict, store: Any = None, judge: bool | None | str = "", check
         rec = store.get(ci.get("ev")) if store is not None and isinstance(ci, dict) else None
         tools.append(rec["tool"] if rec else "?")
     from .purpose import said  # the roles the claim gives code (blind questions were removed: ABLATION.md)
-    out = {"judge": "supported" if judge is True else "disputed" if judge is False else "",
+    return {"judge": "supported" if judge is True else "disputed" if judge is False else "",
            "check": check or "", "blind": blind or "", "cite_tools": tools,
            "roles": sorted({r.id for r, _ in said(claim.get("claim", ""))})}
-    if agreement is not None:
-        out["agreement"] = float(agreement)
-    return out
 
 
 def features(claim: dict, sig: dict) -> dict[str, float]:
     text = claim.get("claim", "") or ""
     tools = set(sig.get("cite_tools") or [])
     kind, conf = claim.get("kind"), claim.get("confidence")
-    f = {"bias": 1.0,
-         "judge_supported": float(sig.get("judge") == "supported"),
-         "judge_disputed": float(sig.get("judge") == "disputed"),
-         "check_proved": float(sig.get("check") == "proved"),
-         "check_unknown": float(sig.get("check") == "unknown"),
-         "blind_supported": float(sig.get("blind") == "supported"),
-         "blind_unknown": float(sig.get("blind") == "unknown"),
-         "role": float(bool(sig.get("roles"))),
-         "kind_relation": float(kind == "relation"), "kind_behavior": float(kind == "behavior"),
-         "kind_identity": float(kind == "identity"), "kind_hypothesis": float(kind == "hypothesis"),
-         "conf_high": float(conf == "high"), "conf_low": float(conf == "low"),
-         "cites_verified": float(bool(tools & VERIFIED_TOOLS)),
-         "cites_code": float(bool(tools & CODE_TOOLS)),
-         "numbers": min(len(NUM_RE.findall(text)), 4) / 4,
-         "length": min(len(text.split()), 80) / 40,
-         "hedged": float(bool(HEDGE_RE.search(text)))}
-    if "agreement" in sig:
-        f["agreement"] = float(sig["agreement"])
-    return f
+    return {"bias": 1.0,
+            "judge_supported": float(sig.get("judge") == "supported"),
+            "judge_disputed": float(sig.get("judge") == "disputed"),
+            "check_proved": float(sig.get("check") == "proved"),
+            "check_unknown": float(sig.get("check") == "unknown"),
+            "blind_supported": float(sig.get("blind") == "supported"),
+            "blind_unknown": float(sig.get("blind") == "unknown"),
+            "role": float(bool(sig.get("roles"))),
+            "kind_relation": float(kind == "relation"), "kind_behavior": float(kind == "behavior"),
+            "kind_identity": float(kind == "identity"), "kind_hypothesis": float(kind == "hypothesis"),
+            "conf_high": float(conf == "high"), "conf_low": float(conf == "low"),
+            "cites_verified": float(bool(tools & VERIFIED_TOOLS)),
+            "cites_code": float(bool(tools & CODE_TOOLS)),
+            "numbers": min(len(NUM_RE.findall(text)), 4) / 4,
+            "length": min(len(text.split()), 80) / 40,
+            "hedged": float(bool(HEDGE_RE.search(text)))}
 
 
 # ---------------------------------------------------------------------------------------- the model
@@ -136,7 +110,7 @@ def fit(rows: list[dict], names: tuple[str, ...] | None = None, ridge: float = 8
     Returns {"names": [...], "weights": [...]}. The bias is not penalised."""
     xs = [features(r["claim"], r["signals"]) for r in rows]
     if names is None:
-        names = BASE + tuple(o for o in OPTIONAL if xs and all(o in x for x in xs))
+        names = BASE
     X = [[x.get(n, 0.0) for n in names] for x in xs]
     y = [1.0 if r["true"] else 0.0 for r in rows]
     d = len(names)

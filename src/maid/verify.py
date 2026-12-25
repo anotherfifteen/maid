@@ -18,7 +18,6 @@ Passing claims are written back as derived evidence (note.write) that later task
 
 from __future__ import annotations
 
-import copy
 from typing import Any
 
 from . import codejudge
@@ -212,12 +211,8 @@ def judge_claims(store: EvidenceStore, judge: Any, ask: list[dict],
     context: evidence IDs shown after the cited lines though no claim cites them, such as the task's
     rules.proven record: the code-derived facts (a djb2 signature, a call) a 4B judge otherwise
     argued against ("shl 5 is * 32, not * 33").
-    judge.judge_votes > 1: the judge is asked again, each time with the claims in another order and
-    another sampling seed (see _vote), and a claim is struck only when every answer disputes it; a
-    single 4B verdict disputed 28 of 72 true claims.
-    tally: a list to fill with [votes that support, votes that answered] per claim, in the order of
-    `ask` (a graded score for measuring a judge: `maid accuracy replay` stores it). The verdicts are
-    the same with or without it.
+    tally: a list to fill with [support, 1 if the judge answered] per claim, in the order of `ask` (a
+    score for measuring a judge: `maid accuracy replay` stores it). The verdicts are the same without it.
     task, scores: a judge that can say how sure it is reads the task's whole code instead (codejudge.py);
     scores is then filled with its codejudge.Answer per claim, and stays empty for any other judge.
     cache: a recheck.Cache for those scores. A replay passes none: it is there to ask again."""
@@ -252,22 +247,13 @@ def judge_claims(store: EvidenceStore, judge: Any, ask: list[dict],
     if hasattr(judge, "judge_explained"):  # one call, with a reason per verdict (M2.6)
         out = judge.judge_explained(ask, texts)
         verdicts, reasons = [v for v, _, _ in out], [(r, ln) for _, r, ln in out]
-        votes = [[v] for v in verdicts]
-        for k in range(1, max(1, int(getattr(judge, "judge_votes", 1) or 1))):
-            again = _vote(judge, ask, texts, k)
-            verdicts = [combine(v, w) for v, (w, _, _) in zip(verdicts, again)]
-            for vs, (w, _, _) in zip(votes, again):
-                vs.append(w)
-        if tally is not None:
-            tally[:] = [[sum(v is True for v in vs), sum(v is not None for v in vs)] for vs in votes]
-        return verdicts, reasons
-    if hasattr(judge, "judge_all"):
-        verdicts = judge.judge_all(ask, texts)
     else:
-        verdicts = [judge.judge(c, cited_lines(store, [c])) for c in ask]
+        reasons = [("", "")] * len(ask)
+        verdicts = (judge.judge_all(ask, texts) if hasattr(judge, "judge_all")
+                    else [judge.judge(c, cited_lines(store, [c])) for c in ask])
     if tally is not None:
         tally[:] = [[int(v is True), int(v is not None)] for v in verdicts]
-    return verdicts, [("", "")] * len(ask)
+    return verdicts, reasons
 
 
 MIN_RECORD_CHARS = 300  # a cited record's share of a crowded judge prompt is never cut below this
@@ -285,39 +271,6 @@ def judge_room(judge: Any, ask: list[dict]) -> int | None:
     except Exception:  # noqa: BLE001 - a judge that cannot say is treated as one that does not
         return None
 
-
-def combine(v: bool | None, w: bool | None) -> bool | None:
-    """Two votes on one claim: kept when either supports it, struck when one disputes it and none
-    supports it, no verdict only when neither answered. (It used to call one dispute plus one
-    non-answer "supported": a missing answer approved the claim. Review A2.)"""
-    if v is True or w is True:
-        return True
-    if v is False or w is False:
-        return False
-    return None
-
-
-def _vote(judge: Any, ask: list[dict], texts: list[str], k: int) -> list:
-    """Vote k (from 1) of judge_claims, in the order of `ask`: the claims reversed on odd votes and
-    rotated by k // 2, and the judge's seed moved by k, so no extra vote repeats an earlier request
-    (a seeded endpoint answers an identical request identically, which would add latency, not a check)."""
-    n = len(ask)
-    order = list(range(n))
-    r = (k // 2) % n
-    order = order[r:] + order[:r]
-    if k % 2:
-        order.reverse()
-    seed = getattr(judge, "seed", None)
-    if isinstance(seed, int):
-        # a copy with its own seed, sharing the session and the usage counters: the judge is one object
-        # for every verifier thread, and setting its seed here and back moved the other thread's too
-        judge = copy.copy(judge)
-        judge.seed = seed + k
-    out = judge.judge_explained([ask[i] for i in order], texts)
-    back = [None] * n
-    for pos, i in enumerate(order):
-        back[i] = out[pos] if pos < len(out) else (None, "", "")
-    return back
 
 def cited_lines(store: EvidenceStore, claims: list[dict], around: int = 3, limit: int = 3000,
                 whole: int = WHOLE_LINES) -> list[str]:

@@ -8,20 +8,19 @@ Rejected claims go back to the model once with the validator's errors, then are 
 from __future__ import annotations
 
 import json
-import os
 
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .authority import UNTRUSTED_NOTE, fence, injection
-from . import purpose, vote
+from . import purpose
 from .evidence import EvidenceStore
 from .limits import PIN_SHARE  # of the budget, at most, for the task's own pages; the newest records get the rest
 from .llm import ModelError, ModelUnavailable
 from .names import ALGORITHMS
 from .tools import TOOL_SPECS, ToolError, Tools
-from .validator import CONFIDENCE, KINDS, Validator, Verdict, norm
+from .validator import CONFIDENCE, KINDS, Validator, norm
 
 SYSTEM = (
     "You are a careful reverse-engineering analyst working on one small task.\n"
@@ -324,13 +323,6 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
         claims = out.get("claims") or []
         if getattr(model, "name", "") != "heuristic":  # the cap is for models; rules may write more
             claims = claims[:ctx.max_claims]
-        agreed: dict[int, str] = {}
-        n = vote.votes_of(model)
-        if n > 1 and claims and getattr(model, "name", "") != "heuristic":  # self-consistency (vote.py)
-            shown_ids = [ev for ev, _ in shown_evidence(ctx)[0]]
-            claims, outvoted, agreed = vote.consensus(
-                model, build_messages(ctx), batch_schema(shown_ids, ctx.kinds, ctx.max_claims), ctx, claims, n)
-            res.dropped += outvoted
         said = {c["claim"] for c in res.accepted}
         for claim in claims:
             if isinstance(claim, dict) and claim.get("claim") in said:
@@ -339,20 +331,12 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
             if gate:  # outside what this step may say: dropped without a repair round
                 res.dropped.append({"claim": claim, "errors": [gate]})
                 continue
-            claim_in = claim
             claim, moved = _repoint(ctx, claim)
             v = validator.check(claim)
             if v.ok and moved:
                 v.notes.extend(moved)
-            long = None if getattr(model, "name", "") == "heuristic" else too_long(claim)
-            if v.ok and long:  # an experiment, off unless MAID_MAX_CLAIM_WORDS is set (docs/ACCURACY.md)
-                v = Verdict(False, v.claim, [long])
-            if v.ok and id(claim_in) in agreed:
-                v.notes.append("self-consistency: made in " + agreed[id(claim_in)])
             if not v.ok:
                 v = _repair(ctx, model, validator, claim, v.errors)
-                if v.ok and long and too_long(v.claim):
-                    v = Verdict(False, v.claim, [too_long(v.claim)])
             if v.ok and v.claim["claim"] in said:
                 continue  # a repair that came back as a claim already made
             if v.ok:
@@ -447,22 +431,6 @@ def _repoint(ctx: TaskContext, claim: Any) -> tuple[Any, list[str]]:
             cites.append(c | {"ev": new})
             moved.append(f"cite {i} moved from {c['ev']} to {new}, where the quote is")
     return (claim | {"cites": cites}, moved) if moved else (claim, [])
-
-
-def too_long(claim: dict) -> str | None:
-    """With MAID_MAX_CLAIM_WORDS=N set, a model claim of more than N words is sent back once to be cut
-    to one fact. Off by default. Why: in every graded run long claims are the false ones (of the
-    4B's claims of 26 words or more, 27 of 44 were true; under 18 words, 14 of 16), and a claim is
-    false when any part of it is. Only the model's claims: the rules write long, exact ones."""
-    try:
-        limit = int(os.environ.get("MAID_MAX_CLAIM_WORDS", "0"))
-    except ValueError:
-        return None
-    text = claim.get("claim") if isinstance(claim, dict) else None
-    if limit <= 0 or not isinstance(text, str) or len(text.split()) <= limit:
-        return None
-    return (f"the claim has {len(text.split())} words; state one fact in at most {limit} words, the one the quote "
-            f"shows most directly, and leave the rest for another claim")
 
 
 def _repair(ctx: TaskContext, model: Any, validator: Validator, claim: dict, errors: list[str]):

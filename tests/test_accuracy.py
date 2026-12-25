@@ -167,55 +167,22 @@ def test_replay_and_sheet_on_the_committed_run():
     assert all(r["true"] is None for r in fresh)
 
 
-class _Votes:
-    """Disputes claim 0 always, claim 1 only when it is listed first."""
-    judge_votes = 2
-
-    def __init__(self):
-        self.seen = []
-
-    def judge_explained(self, claims, evidence):
-        self.seen.append(evidence)
-        return [(False if c["claim"] == "a" or (c["claim"] == "b" and k == 0) else True, "", "")
-                for k, c in enumerate(claims)]
-
-
-def test_votes_strike_only_what_every_answer_disputes(tmp_path):
+def test_the_first_judge_reads_the_proven_facts_after_the_cited_lines(tmp_path):
     from maid.verify import judge_claims
     store = EvidenceStore(connect(str(tmp_path / "v.db")), "sha")
     ev = _rec(store, "disasm.range", "0x1000: ret")
     proven = _rec(store, "rules.proven", "; claims proven by the rules for this task\nsub_1000 returns.")
-    j = _Votes()
-    claims = [{"claim": x, "kind": "behavior", "cites": [{"ev": ev, "quote": "0x1000: ret"}]} for x in "bac"]
-    verdicts, _ = judge_claims(store, j, claims, [proven])
-    assert verdicts == [True, False, True]  # "b" was disputed only when listed first
-    assert len(j.seen) == 2 and "sub_1000 returns." in j.seen[0][-1]
-
-
-def test_each_extra_vote_is_a_different_request(tmp_path):
-    from maid.verify import judge_claims
-    store = EvidenceStore(connect(str(tmp_path / "w.db")), "sha")
-    ev = _rec(store, "disasm.range", "0x1000: ret")
+    seen = []
 
     class J:
-        judge_votes, seed = 4, 1
-
-        def __init__(self):
-            self.asked = []
-
         def judge_explained(self, claims, evidence):
-            self.asked.append(([c["claim"] for c in claims], self.seed))
-            return [(c["claim"] != "b", "", "") for c in claims]
-
-    j = J()
+            seen.append(evidence)
+            return [({"a": True, "b": False, "c": None}[c["claim"]], "", "") for c in claims]
     claims = [{"claim": x, "kind": "behavior", "cites": [{"ev": ev, "quote": "0x1000: ret"}]} for x in "abc"]
-    verdicts, _ = judge_claims(store, j, claims)
-    assert verdicts == [True, False, True]  # mapped back to the claims' own order every time
-    assert len(set(map(tuple, (a for a, _ in j.asked)))) == 4 and [s for _, s in j.asked] == [1, 2, 3, 4]
-    assert j.seed == 1
-    one = J()
-    judge_claims(store, one, claims[:1])
-    assert len({s for _, s in one.asked}) == 4  # one claim has one order, so the seed tells the votes apart
+    tally: list = []
+    verdicts, _ = judge_claims(store, J(), claims, [proven], tally)
+    assert verdicts == [True, False, None] and tally == [[1, 1], [0, 1], [0, 0]]
+    assert len(seen) == 1 and "sub_1000 returns." in seen[0][-1]
 
 
 def test_call_lines_say_which_value_goes_in_which_argument():
@@ -259,24 +226,3 @@ def test_a_role_cites_what_shows_it(tmp_path):
     assert check("sub_1000 runs a command through system@plt at 0x1004 and prints nothing.").ok
     assert check("sub_1000 calls system@plt at 0x1004 without logging the command.").ok
     assert not check("sub_1000 calls system@plt at 0x1004 to exfiltrate data.").ok
-
-
-def test_the_vote_tally_counts_supports_without_changing_verdicts(tmp_path):
-    from maid.verify import judge_claims
-    store = EvidenceStore(connect(str(tmp_path / "w.db")), "sha")
-    ev = _rec(store, "disasm.range", "0x1000: ret")
-
-    class J:
-        judge_votes, seed = 3, 1
-
-        def judge_explained(self, claims, evidence):
-            s = self.seed
-            # "a" always supported, "b" never, "c" supported on the first vote only, "d" never answered
-            return [({"a": True, "b": False, "c": s == 1, "d": None}[c["claim"]], "", "") for c in claims]
-
-    claims = [{"claim": x, "kind": "behavior", "cites": [{"ev": ev, "quote": "0x1000: ret"}]} for x in "abcd"]
-    tally: list = []
-    verdicts, _ = judge_claims(store, J(), claims, None, tally)
-    assert verdicts == [True, False, True, None]
-    assert tally == [[3, 3], [0, 3], [1, 3], [0, 0]]
-    assert judge_claims(store, J(), claims)[0] == verdicts

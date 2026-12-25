@@ -91,15 +91,8 @@ def yes_share(reply: dict) -> float | None:
 
 
 def usable(judge: Any) -> bool:
-    """Whether review asks this judge about whole code. `--judge-style cited`, the abstaining judge and
-    repeated votes are ways of asking the first judge, so each selects it."""
-    return (callable(getattr(judge, "judge_sure", None)) and getattr(judge, "judge_style", "code") == "code"
-            and int(getattr(judge, "judge_votes", 1) or 1) == 1 and not _abstains(judge))
-
-
-def _abstains(judge: Any) -> bool:
-    from .llm import judge_abstains
-    return judge_abstains(judge)
+    """Whether review asks this judge about whole code. `--judge-style cited` is the first judge."""
+    return callable(getattr(judge, "judge_sure", None)) and getattr(judge, "judge_style", "code") == "code"
 
 
 def whole_code(store: Any, task: dict | None, claim: str) -> list[str]:

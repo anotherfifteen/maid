@@ -99,8 +99,7 @@ class ReplayModel(OpenAICompatModel):
         return got
 
     def _chat(self, messages: list[dict], schema: dict, max_tokens: int | None = None, retry: bool = True,
-              kind: str = "act", meta: dict | None = None, purpose: str = "author", seed: int | None = None,
-              temperature: float | None = None) -> dict:
+              kind: str = "act", meta: dict | None = None, purpose: str = "author") -> dict:
         out = self._answer(kind, messages, meta)
         if not isinstance(out, dict):
             raise ModelError("recorded reply is not a JSON object")

@@ -169,11 +169,8 @@ calls leave the schema and the model must submit claims (the stall breaker). Bef
 only narrate a single instruction, and moves a cite whose quote sits in a different record of
 the task's working set to that record.
 
-With `--author-votes N` (default 1), a step that answers with claims is asked N - 1 more times
-at temperature 0.7 with other seeds, and a behaviour, identity or hypothesis claim goes on to the
-validator only if at least half the answers make it (same roles about the same functions, or the
-same words and numbers); see vote.py. When a decompiler export was imported (`--decompiled`, made
-by `integrations/ghidra/maid_decompile.py`), a function task shows the function's pseudo-C first,
+When a decompiler export was imported (`--decompiled`, made by
+`integrations/ghidra/maid_decompile.py`), a function task shows the function's pseudo-C first,
 pinned with its disassembly pages (at most 5,000 characters of C), with a note that the C is for
 reading and the disassembly is for citing.
 
@@ -557,7 +554,6 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | frontier.py | maid frontier: hosted baseline and big-model pass on maid's own test programs, cost estimate and gate |
 | validator.py | citation rules |
 | purpose.py | rule 8: the fixed list of roles a claim may give code, the evidence each needs, and the same list for the prompt |
-| vote.py | self-consistency voting for the writer (`--author-votes N`): an interpretive claim stays only if most samples make it |
 | board.py | the kanban board |
 | flow.py | input sources followed to sinks across calls |
 | vm.py | bytecode interpreters and their handler tables |

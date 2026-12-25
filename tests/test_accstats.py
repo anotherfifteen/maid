@@ -6,7 +6,7 @@ import random
 
 from conftest import HERE
 
-from maid import accstats, accuracy, agent
+from maid import accstats, accuracy
 from maid.cli import main
 
 BANK = os.path.join(HERE, "..", "bench", "accuracy")
@@ -160,13 +160,3 @@ def test_cli_actions(tmp_path, capsys):
     assert main(["accuracy", "graders", SIZE_4B, "--other", str(tmp_path / "second.jsonl")]) == 0
     assert "other: " in capsys.readouterr().out  # a null reason prints as empty, it does not raise
     assert main(["accuracy", "score"]) == 2
-
-
-def test_claim_length_limit_is_off_unless_asked(monkeypatch):
-    long = {"claim": " ".join(["word"] * 31)}
-    monkeypatch.delenv("MAID_MAX_CLAIM_WORDS", raising=False)
-    assert agent.too_long(long) is None
-    monkeypatch.setenv("MAID_MAX_CLAIM_WORDS", "30")
-    assert "31 words" in agent.too_long(long) and agent.too_long({"claim": "short claim"}) is None
-    monkeypatch.setenv("MAID_MAX_CLAIM_WORDS", "many")
-    assert agent.too_long(long) is None

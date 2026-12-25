@@ -355,6 +355,8 @@ What follows from this:
 
 ### Experiment: a word limit on model claims
 
+**Removed 2026-12-25** (DECISIONS.md, "Four experiments removed").
+
 `MAID_MAX_CLAIM_WORDS=N` sends a model claim of more than N words back once to be cut to one
 fact (the rules' claims are exempt; off by default). As a strike on the graded 4B run, N = 30
 would keep 34/38 instead of 39/45: no measurable change, as expected of a filter on 45 claims.
@@ -496,9 +498,12 @@ automatically).** Each arm adds to the role list; "pre" is main before this bran
 The role list is the only change that helped: all the true claims struck in its arm were struck by
 the judge or critic, none by rule 8. Voting made about 40% fewer claims at three times the cost and
 kept no larger share true; pseudo-C did worst on unstripped builds. The samples are small, but
-nothing argues for turning either on: `--author-votes` stays 1 and `--decompiled` stays opt-in.
+nothing argues for turning either on: `--author-votes` stays 1 and `--decompiled` stays opt-in. (`--author-votes`
+and the `--judge-votes` of iteration 2 were removed on 2026-12-25: DECISIONS.md, "Four experiments removed".)
 
 ## Iteration 7: an abstaining judge (experimental, off)
+
+**Removed 2026-12-25** (DECISIONS.md, "Four experiments removed").
 
 Over 370 hand-graded 4B claims the judge's keep or strike separated true from false only weakly
 (AUROC 0.65), and the claims it struck were 53% true: most strikes said the claim "goes beyond the
