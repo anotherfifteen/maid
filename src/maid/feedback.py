@@ -38,6 +38,7 @@ import re
 import sqlite3
 import time
 import unicodedata
+from contextlib import nullcontext
 
 from .authority import Refused, Terminal, require_user
 from .db import from_db, get_meta, tx
@@ -221,11 +222,17 @@ def _record_text(r: dict, c: dict) -> str:
     return "\n".join(lines)
 
 
-def _kb_text(text: str, own: str | None) -> str:
+def kb_text(text: str, own: str | None) -> str:
     """The claim as a note for another binary: its own function's name means nothing there."""
     if own:
         text = re.sub(rf"`?(?<![\w$@.?]){re.escape(own)}(?![\w$@?])`?", "this function", text)
     return text
+
+
+def portable(text: str, own: str | None) -> str | None:
+    """kb_text without the addresses of its binary; None when it still speaks of a place there."""
+    text = re.sub(r",? (?:at|@) 0x[0-9a-fA-F]+", "", kb_text(text, own))
+    return None if re.search(r"\bsub_[0-9a-fA-F]+|\b0x[0-9a-fA-F]{5,}", text) else text
 
 
 def apply(con: sqlite3.Connection, ids: list[int], binary=None, kb_con: sqlite3.Connection | None = None,
@@ -234,7 +241,7 @@ def apply(con: sqlite3.Connection, ids: list[int], binary=None, kb_con: sqlite3.
     `binary` (the analysed file) and `kb_con` let func verdicts reach the knowledge base."""
     todo = rows(con, "pending", ids)
     if not todo:
-        return {"applied": 0, "kb": 0, "kb_skipped": 0}
+        return {"applied": 0, "kb": 0, "kb_skipped": 0, "kb_held": 0}
     sha = get_meta(con, "sha256") or ""
     if binary is not None and binary.sha256 != sha:
         raise BadVerdict("the binary is not the one this run analysed")
@@ -243,10 +250,19 @@ def apply(con: sqlite3.Connection, ids: list[int], binary=None, kb_con: sqlite3.
                                     f"{wrong} wrong, {len(todo) - wrong} right; claims "
                                     + ", ".join(r["claim_id"] for r in todo[:12]), terminal)
     from . import kb
+    from .kbhistory import refuse_held_out
     store = EvidenceStore(con, sha)
     cache = {c["id"]: c for c in claims(con)}
-    out = {"applied": 0, "kb": 0, "kb_skipped": 0}
-    with tx(con):
+    out = {"applied": 0, "kb": 0, "kb_skipped": 0, "kb_held": 0}
+    if kb_con is not None and binary is not None:
+        try:
+            refuse_held_out(kb_con, binary)
+        except kb.HeldOut:  # its claims are graded to measure maid: the next run must not be told the grades
+            kb_con, out["kb_held"] = None, sum(r["claim_id"] in cache and cache[r["claim_id"]]["task_kind"] == "func"
+                                               for r in todo)
+    learning = kb.revision(kb_con, "feedback", sha256=sha, run=get_meta(con, "model")) if kb_con is not None \
+        else nullcontext()
+    with learning, tx(con):
         for r in todo:
             c = cache.get(r["claim_id"])
             if c is None:  # the run changed under the verdict (a resume redid the task)
@@ -263,23 +279,21 @@ def apply(con: sqlite3.Connection, ids: list[int], binary=None, kb_con: sqlite3.
                     names = set(re.findall(r"`([^`]+)`", r["claim"]))
                     if r["name"]:  # the name the analyst gave is never refused; with "right" it lifts a refusal
                         names = names | {r["name"]} if r["verdict"] == "right" else names - {r["name"]}
-                    kb.add_verdict(kb_con, desc, r["verdict"], _kb_text(r["claim"], c["func"]), r["why"],
+                    kb.add_verdict(kb_con, desc, r["verdict"], kb_text(r["claim"], c["func"]), r["why"],
                                    sorted(names), prov)
                     if r["name"] and r["verdict"] == "wrong":  # lift an earlier refusal of the given name
                         kb.add_verdict(kb_con, desc, "right", f"this function is `{r['name']}`", "", [r["name"]], prov)
                     if r["correction"]:
-                        kb.add_verdict(kb_con, desc, "note", _kb_text(r["correction"], c["func"]), "", [], prov)
+                        kb.add_verdict(kb_con, desc, "note", kb_text(r["correction"], c["func"]), "", [], prov)
                     if r["name"]:
                         kb.add(kb_con, r["name"], desc, None, None, "analyst", prov)
                     learned = "learned"
                     out["kb"] += 1
-            if learned is None and c["task_kind"] == "func":
+            if learned is None and c["task_kind"] == "func" and not out["kb_held"]:
                 out["kb_skipped"] += 1
             con.execute("UPDATE verdicts SET status = 'applied', ev_id = ?, kb = ?, decided = ? WHERE id = ?",
                         (ev, learned, time.time(), r["id"]))
             out["applied"] += 1
-    if kb_con is not None:
-        kb_con.commit()
     return out
 
 

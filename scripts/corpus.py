@@ -48,7 +48,7 @@ def main() -> None:
         subprocess.run(["strip", stripped], check=True)
         t = time.time()
         out = os.path.join(a.out, tag + ".run")
-        cli(["run", stripped, "--out", out, "--quiet"])
+        cli(["run", stripped, "--out", out, "--quiet", "--kb", "off"])
         s = score(connect(os.path.join(out, "maid.db")), full)
         ex = f"{s.exact_ranges:.3f}" if s.exact_ranges is not None else "-"
         print(f"{tag:<22} {s.functions_true:>6} {s.boundary_precision:>6.3f} {s.boundary_recall:>6.3f} {ex:>6} "

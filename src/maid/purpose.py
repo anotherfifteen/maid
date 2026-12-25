@@ -220,6 +220,8 @@ _CFG_LOOP = re.compile(r"(?i)\bloop\b|\bback ?edge\b|goto B(\d+)")
 # records whose whole text is a verified conclusion: a ground anywhere in them counts
 CONCLUSIONS = ("sig.match", "kb.match", "crypto.keys", "crypto.try", "config.extract", "rules.proven", "note.write",
                "payload.scan", "decode.emulate", "hash.identify", "vm.handlers", "flow.trace")
+# what of a knowledge-base record (tools.kb_match) is a conclusion: what is on record for the same code
+_KB_SAYS = re.compile(r"match |analyst marked RIGHT on the same code|analyst wrote, about the same code")
 CODE = ("disasm.range", "cfg.view", "func.decompile")
 # roles that a call shows: an API or C function named inside a message ("cannot open %s", or the notes LLM-written
 # payloads leave in plain text, "[*] WriteProcessMemory ok") is a word there, not a call. A string that is only
@@ -271,6 +273,30 @@ def _peb_settled(lines: list[str], k: int) -> bool:
         if word.fullmatch(dest):
             return True
     return False
+
+
+def lead(claim: dict) -> bool:
+    """A guess that rests on a name the knowledge base has for similar code, or one this file contradicts, or
+    on another such guess. The validator marks it, since only it sees the lines the claim quotes."""
+    return claim.get("lead") is True
+
+
+def leads(recs: list[dict]) -> set[str]:
+    """The lines of knowledge-base records and notes that establish nothing (conclusion)."""
+    return {ln for r in recs if r["tool"] in ("kb.match", "note.write") for ln in r["text"].splitlines()} - {
+        ln for r in recs for ln in conclusion(r).splitlines()}
+
+
+def conclusion(rec: dict) -> str:
+    """What a CONCLUSIONS record establishes. Of a knowledge-base record: not the names of similar code, a
+    name this file contradicts, or a claim the analyst marked WRONG; nor a note that guesses from these."""
+    if rec["tool"] == "note.write" and isinstance(rec.get("result"), dict) and lead(rec["result"]):
+        return ""
+    if rec["tool"] != "kb.match":
+        return rec["text"]
+    lines = rec["text"].splitlines()
+    against = any(ln.startswith("conflict: ") for ln in lines)
+    return "\n".join(ln for ln in lines if _KB_SAYS.match(ln) and not (against and ln.startswith("match ")))
 
 
 def _norm(s: str) -> str:
@@ -397,8 +423,10 @@ def check(claim: dict, recs: list[dict]) -> list[str]:
     text = claim.get("claim") or ""
     by_id = {r["ev_id"]: r for r in recs}
     lines = quoted_lines(claim, by_id)
+    nothing = leads(recs)
+    lines = [ln for ln in lines if ln not in nothing]
     quoted = "\n".join(lines)
-    concl = "\n".join(r["text"] for r in recs if r["tool"] in CONCLUSIONS)
+    concl = "\n".join(conclusion(r) for r in recs if r["tool"] in CONCLUSIONS)
     concl_words = re.sub(r"\[kind=\w+; cites [^\]]*\]", "", concl)
     code_recs = [r for r in recs if r["tool"] in CODE]
     t = plain(text)

@@ -65,7 +65,7 @@ def test_kb_names_library_functions_in_a_stripped_app(builds, tmp_path):
     named = [x for x in claims if "in the knowledge base" in x]
     assert any("`lib_checksum` from testlib 1.0" in x for x in named), claims
     assert any("`lib_parse` from testlib 1.0" in x for x in named), claims
-    assert not any("main" in x.split(" matches ")[1] for x in named)  # main/other are not in the KB
+    assert not any("main" in x.split(" is the same code as ")[1] for x in named)  # main/other are not in the KB
 
 
 def test_kb_abstains_below_threshold(builds):
@@ -101,7 +101,8 @@ def test_kb_learns_verified_identities_from_a_run(tmp_path):
     assert cli(["kb", "learn", exe, "--run", str(out / "maid.db")]) == 0
     con = kb.connect()
     rows = con.execute("SELECT label, source FROM entries").fetchall()
-    assert rows and all(r["source"] == "analysis" and r["label"].startswith("as ") for r in rows)
+    assert rows and all(r["source"] == "analysis" and r["label"].startswith("this function ") for r in rows)
+    assert not any("0x" in r["label"] for r in rows)  # an address means nothing in another program
     assert cli(["kb", "learn", str(builds_dummy(tmp_path)), "--run", str(out / "maid.db")]) == 2  # wrong binary
 
 

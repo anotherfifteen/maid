@@ -26,9 +26,10 @@ import datetime as _dt
 import json
 import random
 import sqlite3
+import sys
 from typing import Any
 
-from .db import get_meta
+from .db import from_db, get_meta
 from .evidence import EvidenceStore
 from .validator import INTERPRETIVE, Validator, norm
 
@@ -77,8 +78,16 @@ def save(path: str, rows: list[dict]) -> None:
 
 
 def sheet(con: sqlite3.Connection, n: int = 100, seed: int = 1, known: list[dict] | None = None) -> list[dict]:
-    """A random sample to grade. A claim a bank already graded carries its verdict and reason."""
+    """A random sample to grade. A claim a bank already graded carries its verdict and reason. Left out:
+    the claims about a function the knowledge base had an earlier finding or an analyst's word on."""
+    from .kbhistory import told
+    known_to_kb = told(con)[1]
     claims = bank(con)
+    if known_to_kb:
+        tasks = {r[0] for r in con.execute("SELECT id, lo FROM tasks WHERE lo IS NOT NULL") if from_db(r[1]) in known_to_kb}
+        n_all, claims = len(claims), [c for c in claims if c["task"] not in tasks]
+        print(f"{n_all - len(claims)} claims left out: an earlier run or the analyst had told the knowledge base about "
+              "their functions", file=sys.stderr)
     random.Random(seed).shuffle(claims)
     graded = {_key(r["claim"]["claim"]): r for r in known or [] if r.get("true") is not None}
     from .feedback import grades

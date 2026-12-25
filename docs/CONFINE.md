@@ -142,7 +142,9 @@ for files you trust, or inside a disposable VM.
   for that reason.
 - Knowledge-base poisoning through `maid kb` and `maid feedback accept`. A run only reads the knowledge base,
   but these two write it, and what they learn comes from a run's database, which a compromised run could have
-  filled with wrong names.
+  filled with wrong names. `maid kb learn` checks each finding again on the file and stores it as an earlier
+  finding, which never names a function by itself; `maid kb log` shows what came from where, and `maid kb forget` and
+  `undo` take it back.
 - Exfiltration through the model. A compromised analysis can send what it can read (the sample, the
   output folder) to the model server as prompt text, and with a hosted provider that leaves the machine,
   and it can spend up to the run's limit. It cannot read your other files.

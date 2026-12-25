@@ -122,7 +122,8 @@ def _slots(b, starts: set[int]) -> dict[int, list[int]]:
 TABLE = 512  # how far a slot may sit past the address code refers to its table by
 
 
-def find(b, funcs: list[tuple[int, int, str]], kb_con=None, trace: dict | None = None) -> dict[int, str]:
+def find(b, funcs: list[tuple[int, int, str]], kb_con=None, kb_at: int | None = None,
+         trace: dict | None = None) -> dict[int, str]:
     """address -> why, for the functions [(lo, hi, name)] that are library code. trace, when
     given, receives who refers to each function (-1: a referrer not known to be code)."""
     out: dict[int, str] = {}
@@ -134,7 +135,7 @@ def find(b, funcs: list[tuple[int, int, str]], kb_con=None, trace: dict | None =
         from . import kb
         for lo, hi, name in funcs:
             if lo not in out and name.startswith("sub_"):
-                m = kb.library_match(kb_con, b, lo, hi)
+                m = kb.library_match(kb_con, b, lo, hi, kb.HEAD if kb_at is None else kb_at)
                 if m:
                     out[lo] = f"kb: {m}"
     starts = sorted(lo for lo, _, _ in funcs)

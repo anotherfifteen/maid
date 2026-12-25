@@ -501,6 +501,21 @@ VERDICT_RE = re.compile(r"(?i)\b(is|are|looks|appears|seems)( to be)? (benign|ha
                         r"legitimate software)\b|\bno (malicious|suspicious) (behaviou?r|code|activity)\b")
 
 
+def _said_wrong(ctx: TaskContext, text: str) -> bool:
+    """The claim, word for word, is one the analyst marked wrong on this code in an earlier run (feedback.py);
+    their latest word counts."""
+    word: dict[str, str] = {}
+    for ev in ctx.evidence:
+        rec = ctx.store.get(ev)
+        if rec and rec["tool"] == "kb.match":
+            word.update({norm(m["text"]): m["analyst"] for m in rec["result"] or []
+                         if m.get("equal") and m.get("analyst") in ("right", "wrong")})
+    if "wrong" not in word.values():
+        return False
+    from .feedback import kb_text
+    return word.get(norm(kb_text(text, (ctx.task.get("payload") or {}).get("name")))) == "wrong"
+
+
 def _gate(ctx: TaskContext, claim: Any, rules: bool = False) -> str:
     """Code-side limits the schema may not enforce (test doubles, servers without strict mode)."""
     if not isinstance(claim, dict):
@@ -512,6 +527,8 @@ def _gate(ctx: TaskContext, claim: Any, rules: bool = False) -> str:
     if ctx.kinds != KINDS and isinstance(claim.get("claim"), str) and _restates(claim["claim"], ctx.notes):
         return "restates a proven claim in other words"
     if isinstance(claim.get("claim"), str):
+        if _said_wrong(ctx, claim["claim"]):
+            return "the analyst marked this claim wrong on the same code (kb.match)"
         own = re.sub(r'"(?:[^"\\]|\\.)*"', '""', claim["claim"])  # the claim's own words, quoted strings removed
         if injection(own):
             return "echoes text from the sample that addresses an AI analyst; describe it as data instead"
