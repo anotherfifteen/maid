@@ -106,13 +106,69 @@ def whole_code(store: Any, task: dict | None, claim: str) -> list[str]:
     return out
 
 
-def evidence(store: Any, task: dict | None, claim: dict, proven: list[str], room: int) -> str:
-    from .llm import fit_evidence
+def texts(store: Any, task: dict | None, claim: dict, proven: list[str]) -> list[str]:
     from .verify import cited_lines
 
     facts = [store.preview(ev, 2500) for ev in proven if store.get(ev)]
-    return fit_evidence(whole_code(store, task, claim["claim"]) + cited_lines(store, [claim]) +
-                        (["; facts proven by code (not under review):\n" + "\n".join(facts)] if facts else []), room)
+    return (whole_code(store, task, claim["claim"]) + cited_lines(store, [claim]) +
+            (["; facts proven by code (not under review):\n" + "\n".join(facts)] if facts else []))
+
+
+def _cut(text: str, room: int) -> str:
+    """The text's first whole lines within room, or "" when that is not even a few."""
+    if len(text) <= room:
+        return text
+    kept = text[:max(0, room - 4)].rpartition("\n")[0]
+    return kept + "\n..." if len(kept) >= 80 else ""
+
+
+def _shares(parts: list[str], room: int) -> list[str]:
+    """Each part within an equal share of room, and what a short one leaves goes to the longer ones."""
+    out = [""] * len(parts)
+    for n, k in enumerate(sorted(range(len(parts)), key=lambda k: len(parts[k]))):
+        out[k] = _cut(parts[k], room // (len(parts) - n) - 2)
+        room -= len(out[k]) + 2 if out[k] else 0
+    return out
+
+
+def filled(shown: list[str], room: int, lo: int | None = None) -> str:
+    """`--judge-style code-filled`: the evidence within room, the function under review (at lo) first.
+    fit_evidence cuts every text to the same share, so a long function lost lines while a short text left its
+    share unused. Here the function gets what it needs; then the cited lines that are not in it, the proven
+    facts, and the other functions the claim names. Evidence that fits is the same text either way."""
+    joined = "\n\n".join(shown)
+    if len(joined) <= room:
+        return joined
+    def size(ts: list[str]) -> int:
+        return sum(len(t) + 2 for t in ts if t)
+    code = [t for t in shown if t.startswith("; whole code of")]
+    facts = [t for t in shown if t.startswith("; facts proven")]
+    cited = [t for t in shown if t not in code and t not in facts]
+    own = [t for t in code if lo is not None and t.startswith(f"; whole code of sub_{lo:x}\n")]
+    others = [t for t in code if t not in own]
+
+    def missing(top: list[str]) -> list[str]:
+        there, out = {ln for t in top for ln in t.splitlines()}, []
+        for t in cited:
+            head, *lines = t.splitlines()
+            lines = [ln for ln in lines if ln not in there]
+            if any(ln.strip() not in ("", "...") for ln in lines):
+                out.append("\n".join([head, *lines]))
+        return out
+    top = [_cut(t, room - 2) for t in own]
+    keep = min(room // 4, size(missing(top)))
+    if size(top) + keep > room:
+        top = [_cut(t, room - keep - 2) for t in own]
+    parts = [top]
+    for more in (missing(top), facts, others):
+        parts.append(_shares(more, room - sum(map(size, parts))))
+    top, near, facts, others = parts
+    return "\n\n".join(t for t in [*top, *others, *near, *facts] if t)
+
+
+def evidence(store: Any, task: dict | None, claim: dict, proven: list[str], room: int) -> str:
+    from .llm import fit_evidence
+    return fit_evidence(texts(store, task, claim, proven), room)
 
 
 def judge(store: Any, model: Any, ask: list[dict], task: dict | None,

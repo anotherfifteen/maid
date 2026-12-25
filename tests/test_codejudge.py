@@ -176,3 +176,31 @@ def test_a_long_claim_that_passed_on_whole_code_is_stated():
     long = {"claim": "word " * 40, "kind": "behavior", "by": "model"}
     assert unsure.reason(long) and unsure.reason(dict(long, sure=0.8)) is None
     assert marks([dict(long, sure=0.8)])[long["claim"]] == {"sure": 0.8}
+
+
+def _code(lo, n, pad=60):
+    return f"; whole code of sub_{lo:x}\n" + "\n".join(f"{lo + 4 * i:#x}: mov eax, {i}  ; {'x' * pad}" for i in range(n))
+
+
+def test_the_function_under_review_gets_the_room_first():
+    """Review 4, A1: a 128-instruction part was sent as 46 instructions with room left over."""
+    from maid.llm import fit_evidence
+    own, callee = _code(0x1000, 128), _code(0x9000, 40)
+    cited = "[ev:1] disasm.range\n" + "\n".join(own.splitlines()[5:12] + ["0x8000: call rax  ; elsewhere"])
+    facts = "; facts proven by code (not under review):\n" + "it calls puts\n" * 30
+    shown = [own, callee, cited, facts]
+    room = len(own) + 1500
+    equal, got = fit_evidence(shown, room), codejudge.filled(shown, room, 0x1000)
+    assert equal.count("0x1") < 80 and own in got and len(got) <= room
+    assert "0x8000: call rax" in got and got.count(own.splitlines()[6]) == 1  # a cited line it already holds is not repeated
+    assert facts.strip() in got and "sub_9000" in got and "\n..." in got  # the callee gets what is left
+    assert codejudge.filled(shown, 10 ** 6, 0x1000) == fit_evidence(shown, 10 ** 6)
+
+
+@pytest.mark.parametrize("room", [300, 900, 3000, 9000, 14000])
+@pytest.mark.parametrize("lo", [0x1000, None])
+def test_filled_evidence_never_passes_its_room_and_keeps_the_cited_lines(room, lo):
+    own = _code(0x1000, 300)
+    cited = "[ev:1] disasm.range\n" + own.splitlines()[290]
+    got = codejudge.filled([own, _code(0x9000, 300), cited, "; facts proven by code\nf"], room, lo)
+    assert len(got) <= room and (room < 900 or cited.splitlines()[1] in got)
