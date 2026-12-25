@@ -748,7 +748,7 @@ resampled). The scores are in [paper/data/rebuild/](paper/data/rebuild/), as `re
 - `digest()` shortens a report to 26,000 characters. In these rounds it took the summary as one line, so one of more than 2,580
   characters was left out whole (it is cut at a line since). Counted on 25 December (`report.md` of each run): 3 of the twelve reports of
   16 December (bracket, huffman, roman) and 6 of the twelve of 21 December (bigfact, dates, huffman, ledger, maze, roman), whose lists stand in the summary.
-- The fall from the older to the newer reports is all in those 6: 61 of 240 runs before, in both rounds, and 32 after. The other 6 programs: 64 and 55 before,
+- The fall from the older to the newer reports is nearly all in those 6: 61 of 240 runs before, in both rounds, and 32 after. The other 6 programs: 64 and 55 before,
   57 after. One program, dates, is 22 of the 29 runs lost (25 of 40, then 3), and huffman and roman had lost their summary in both versions. This was looked
   at after the scores were known and one rewrite was made of each report, so it does not show that the summary was the cause, only that the 19% is no
   evidence against the lists. `job-rebuild-v4-sonnet.sh` therefore compares the computed description with the reports of 21 December as they should have

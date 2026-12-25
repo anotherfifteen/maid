@@ -131,7 +131,7 @@ program that is explained.
 
 **What it shows so far.** The reports carry too little: from the source code the same model gets every run right. They
 do hold more than the bare 9B gets out of Ghidra's C code: 19 points more (95% interval 9 to 32). The changes of 21
-December did not help. The score is 7 points lower than before, and the interval, -18 to 4, includes no change.
+December showed no gain. The score is 7 points lower than before, and the interval, -18 to 4, includes no change.
 
 **What is not measured yet.** Since 25 December a report also says what each function takes, returns and changes, and
 what each command-line option does (x86-64 programs, not Go). Plain code works this out, not a model. The test with
@@ -141,11 +141,12 @@ From the reports of 16 December Sonnet got 104 and 100 of the same 320. We score
 same 311, but the rebuilding was done once, by a model that had read a one-line summary of each program. It is a good
 sign and not yet a result.
 
-**What is weak about it.** Twelve small programs make the intervals wide. When a report was shortened for these rounds, a
-summary of more than 2,580 characters was left out whole. That hit 3 of the twelve reports of 16 December and 6 of the
-twelve of 21 December, whose new lists stand in the summary. The whole fall from 25% to 19% is in those 6 programs, most
-of it in one of them, so the 19% says little about the lists. The next round shows those reports with their summary. We tried five real tools too, and there the test says nothing: they are too
-long to write again in one answer, and a report did about as well as the program's name alone.
+**What is weak about it.** Twelve small programs make the intervals wide. When a report was shortened for these rounds,
+a summary of more than 2,580 characters was left out whole. That hit 3 of the twelve reports of 16 December and 6 of the
+twelve of 21 December, whose new lists stand in the summary. Nearly all of the fall from 25% to 19% is in those 6
+programs, and most of it in one of them, so the 19% says little about the lists. The next round shows those reports with
+their summary. We tried five real tools too, and there the test says nothing: they are too long to write again in one
+answer, and a report did about as well as the program's name alone.
 
 **To add a point:** copy the scores into [docs/paper/data/rebuild/](docs/paper/data/rebuild/), append a row to
 [coverage-history.csv](docs/paper/data/coverage-history.csv) and run `python scripts/coverage_chart.py`.
