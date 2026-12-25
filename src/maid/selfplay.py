@@ -34,6 +34,7 @@ import re
 import sqlite3
 from dataclasses import dataclass, field
 
+from . import callees
 from .binary import Binary
 
 # ------------------------------------------------------------------------------------ vocabulary
@@ -295,6 +296,8 @@ class Truth:
             for r in ins.refs:
                 if r in self.bin.got_names:
                     return self.bin.got_names[r]
+            c = callees.at(self.bin, ins.addr)  # `mov rax, [slot]; call rax`, or a pointer dlsym gave
+            return c.name if c else None
         return None
 
     def func_at(self, addr: int) -> Func | None:

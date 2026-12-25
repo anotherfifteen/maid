@@ -252,7 +252,7 @@ def flow_values(binary, f, blocks: list, starts=()) -> tuple[dict[int, dict[str,
             arrive[ins.addr] = {r: v for r, v in s.regs.items() if v is not S(r + "0") and not v.opaque}
         if ins.flow not in ("call", "icall"):
             return
-        name = ex.name(ins.target) if ins.target is not None else None
+        name = ex.name(ins.target) if ins.target is not None else ex.indirect(ins.addr)
         takes = arity(name) if name else None
         parts = []
         for k, r in enumerate(regs[:4][:takes]):

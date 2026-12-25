@@ -32,7 +32,9 @@ Rules, in order (from the design doc):
     is never stated as "does not".
  7. Readings code can check: fs:[0x28] is named as the stack canary, not program data; "is not called"
     cites an xrefs.to record with no references (data pointers count); "makes no calls" cites no call;
-    "0x258 (400 seconds)" fails: a hex number and its decimal must agree.
+    "0x258 (400 seconds)" fails: a hex number and its decimal must agree. A Windows text conversion goes
+    the way its function goes, an A or W function takes the text its letter says, and "calls X" fails
+    when the cited code only has X's name in a string (GetProcAddress looked it up; nothing called it).
 """
 
 from __future__ import annotations
@@ -43,7 +45,7 @@ from dataclasses import dataclass, field
 from . import purpose, sigs
 from .capabilities import CAPABILITIES
 from .evidence import EvidenceStore
-from .glosses import CANARY_RE
+from .glosses import CANARY_RE, text_form
 from .names import ALGORITHMS
 
 KINDS = ("identity", "behavior", "data", "relation", "hypothesis")
@@ -59,8 +61,10 @@ HEX_RE = re.compile(r"\b0x[0-9a-fA-F]+\b")
 SUB_RE = re.compile(r"\bsub_([0-9a-fA-F]+)\b")
 STR_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 TICK_RE = re.compile(r"`([^`]+)`")
-AT_RE = re.compile(r"\b([A-Za-z_][\w.]*@(?:plt|got|iat|stub|reloc))\b")
-_ENTITY = r'(`[^`]+`|"(?:[^"\\]|\\.)*"|\b[A-Za-z_][\w.]*@(?:plt|got|iat|stub|reloc)\b|\bsub_[0-9a-fA-F]+\b)'
+# an import's name; Microsoft C++ names are "?name@class@@codes", with @ and ? inside
+_AT = r"(?:(?<![\w?@$])\?[\w?$@]+@|(?<![?@$])\b[A-Za-z_][\w.]*@)(?:plt|got|iat|stub|reloc)\b"
+AT_RE = re.compile(f"({_AT})")
+_ENTITY = r'(`[^`]+`|"(?:[^"\\]|\\.)*"|' + _AT + r'|\bsub_[0-9a-fA-F]+\b)'
 BIND_RE = re.compile(_ENTITY + r" at (0x[0-9a-fA-F]+)\b")
 CALLS_RE = re.compile(r"\bcalls " + _ENTITY)
 # "goes to 0x1189, which calls sub_11c0": the callee belongs to that block (rule 6c). Every name could be a
@@ -115,6 +119,18 @@ ARG_ORDINAL_RE = re.compile(r"(?i)\b(first|1st|second|2nd|third|3rd|fourth|4th|f
 _ORDINAL_N = {"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4,
               "fifth": 5, "5th": 5, "sixth": 6, "6th": 6}
 _REG_ORDINALS = {"di": {1}, "si": {2}, "dx": {3, 2}, "cx": {4, 1}, "r8": {5, 3}, "r9": {6, 4}}
+
+
+# Windows text: MultiByteToWideChar makes UTF-16, WideCharToMultiByte makes 8-bit text. The two names are easy
+# to swap (LLM-written malware converts back and forth for no reason, smelly_vx 2026-12-25)
+_WIDE = r"(?:UTF-?16(?:-?LE)?|wide(?:[- ]char(?:acter)?s?)?|WCHARs?)"
+_NARROW = r"(?:UTF-?8|multi-?byte|8-bit|ANSI|ASCII|narrow)"
+_CONVERTS = {"MultiByteToWideChar": (_WIDE, _NARROW, "8-bit text to UTF-16"),
+             "WideCharToMultiByte": (_NARROW, _WIDE, "UTF-16 text to 8-bit text")}
+CONVERT_NAME_RE = re.compile(r"\b(MultiByteToWideChar|WideCharToMultiByte)\b")
+_INTO = r"(?i)\b(?:in)?to\s+(?:an?\s+|the\s+|its\s+)?"
+API_WORD_RE = re.compile(r"\b([A-Z][A-Za-z0-9]{3,}[AW])\b")
+CALLED_NAME_RE = re.compile(r"(?i)\b(?:calls|calling|invokes|invoking)\s+(?:the\s+)?`?([A-Za-z_]\w{3,})\b")
 
 
 INDIRECT_CALL_RE = re.compile(r"^0x[0-9a-fA-F]+: call (?:(?:qword |dword )?(?:ptr )?\[|[re]?[a-z]{2}\b|r\d+\b)")
@@ -492,6 +508,33 @@ class Validator:
             if want and _ORDINAL_N[word.lower()] not in want:
                 errors.append(f"{reg} is not the {word} argument: arguments go in rdi, rsi, rdx, rcx, r8, r9 "
                               f"(Windows x64: rcx, rdx, r8, r9); the {{args: ...}} note on a call line names them")
+        conv = set(CONVERT_NAME_RE.findall(text))
+        if len(conv) == 1:
+            name = conv.pop()
+            into, other, does = _CONVERTS[name]
+            if re.search(r"(?i)\b(?:convert|translat|transform|encod|chang|turn)\w*\b[^.;]{0,80}?" + _INTO[4:] + other + r"\b", text) and not re.search(_INTO + into + r"\b", text):
+                errors.append(f"{name} converts {does}, not the other way round")
+        forms = {n for n in API_WORD_RE.findall(text) if text_form(n)}
+        if len(forms) == 1 and not CONVERT_NAME_RE.search(text):
+            name = forms.pop()
+            wrong = _WIDE if name[-1] == "A" else r"(?:8-bit|ANSI|narrow)"
+            api, kind = re.escape(name) + r"(?:@iat)?`?", r"[\s-]+(?:version|variant|form)\b"
+            # only the text the function is given, or the letter itself: what an opened file holds is its own matter
+            m = re.search(r"(?i)" + api + r"(?: at 0x[0-9a-f]+)?,? (?:with|on|for|given|takes|taking|passing|using) (?:an? |the |its )?"
+                          + wrong + r"[\s-]+(?:\w+ )?(?:string|path|(?:file ?)?name|argument|parameter)s?\b|"
+                          + wrong + kind + r",? (?:of )?`?" + api + "|" + api + r",? (?:is )?(?:the|an?) " + wrong + kind, text)
+            if m and not re.search(r"(?i)\b(?:not|than|instead|converted|converts)\b", text):
+                errors.append(f"{name} takes {'8-bit (ANSI)' if name[-1] == 'A' else 'UTF-16'} text, as its last letter "
+                              f"says, not \"{m[0]}\"")
+        code = [structural(ln, r["tool"]) for r in recs if r["tool"] in CODE_TOOLS for ln in r["text"].splitlines()]
+        for name in set(CALLED_NAME_RE.findall(STR_RE.sub('""', text))):
+            named = re.compile(r"(?<!\w)" + re.escape(name) + r"(?!\w)")
+            if not code or any(named.search(ln) for ln in code):
+                continue
+            if any(name == s for r in recs for s in STR_RE.findall(r["text"])) and not any(
+                    INDIRECT_CALL_RE.match(ln) and not re.search(r"<|\{calls ", ln) for ln in code):
+                errors.append(f"the cited code holds {name} only as a string: it looks the function up or passes its "
+                              "name on, and no call to it is cited")
         own = STR_RE.sub('""', text)  # "is not used" inside a quoted message is the program's sentence
         if NOT_CALLED_RE.search(own) and not any(
                 r["tool"] == "xrefs.to" and "total references=0" in r["text"] for r in recs):

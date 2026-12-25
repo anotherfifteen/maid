@@ -525,6 +525,7 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | sigs.py, capabilities.py, runtime.py | constant signatures, import capabilities, C runtime stubs |
 | names.py | one spelling table for imports: `__X_chk`, `_s`, `64`, `_unlocked`, A/W, `@N`, `__imp_` |
 | tools.py | evidence tools |
+| callees.py | what a call through a register or a variable calls: an import loaded first, or a pointer GetProcAddress or dlsym gave for a fixed name |
 | glosses.py | notes on disassembly lines: the stack canary, what an import does, arithmetic idioms |
 | evidence.py | the evidence store |
 | db.py | SQLite schema, transactions, metadata |

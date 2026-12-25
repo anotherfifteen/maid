@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from . import callees
 from .binary import Binary, Insn
 from .glosses import CANARY_RE
 
@@ -115,7 +116,7 @@ def build(b: Binary, lo: int, hi: int, names=None, max_blocks: int | None = MAX_
             leaders.add(ins.target)
         if ins.flow == "ijump" and ins.addr in tables:
             leaders.update(t for t in tables[ins.addr][1] if t in at)
-        if ins.flow in ("jump", "cjump", "ijump", "ret") or _noreturn_call(ins, names):
+        if ins.flow in ("jump", "cjump", "ijump", "ret") or _noreturn_call(ins, names, b):
             if i + 1 < len(insns):
                 leaders.add(insns[i + 1].addr)
     blocks: list[Block] = []
@@ -139,7 +140,7 @@ def build(b: Binary, lo: int, hi: int, names=None, max_blocks: int | None = MAX_
             bl.succs.append(last.target)
         if last.flow == "ijump" and last.addr in tables:
             bl.succs += [t for t in dict.fromkeys(tables[last.addr][1]) if t in starts]
-        if last.flow not in ("jump", "ijump", "ret") and not _noreturn_call(last, names) and nxt is not None:
+        if last.flow not in ("jump", "ijump", "ret") and not _noreturn_call(last, names, b) and nxt is not None:
             if last.flow != "jump":
                 bl.succs.append(nxt)
     index = {bl.start: bl for bl in blocks}
@@ -170,10 +171,18 @@ def _chk_fail_block(blocks: list[Block], start: int, names) -> Block | None:
     return None
 
 
-def _noreturn_call(ins: Insn, names) -> bool:
-    if ins.flow != "call" or ins.target is None:
+def _callee(b: Binary, ins: Insn) -> callees.Callee | None:
+    return callees.at(b, ins.addr) if ins.flow == "icall" else None
+
+
+def _noreturn_call(ins: Insn, names, b: Binary) -> bool:
+    if ins.flow == "icall":  # ExitProcess through its import slot
+        c = _callee(b, ins)
+        n = c.name if c else ""
+    elif ins.flow != "call" or ins.target is None:
         return False
-    n = names(ins.target) or ""
+    else:
+        n = names(ins.target) or ""
     return n.split("@")[0].lstrip("_") in {x.lstrip("_") for x in NORETURN}
 
 
@@ -202,10 +211,13 @@ def render(b: Binary, lo: int, hi: int, label: str, names, strings, render_ins,
             if ins.flow in ("call", "icall"):
                 callee = names(ins.target) if ins.target is not None else None
                 what = callee or (f"{ins.target:#x}" if ins.target is not None else ins.text.split(None, 1)[-1])
+                c = _callee(b, ins)
+                if c is not None:
+                    what = c.label(b) if c.how != "looked up" else f"{what} {c.note()}"
                 line = f"{ins.addr:#x}: call {what}"
                 if pending:
                     line += " after loading " + ", ".join(dict.fromkeys(lit for _, lit in pending))
-                if _noreturn_call(ins, names):
+                if _noreturn_call(ins, names, b):
                     line += " (does not return)"
                 out.append(line)
                 pending, setter = [], None

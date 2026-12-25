@@ -22,6 +22,7 @@ TABLE_RE = re.compile(r"\{table: ([^}]+)\}")
 VIRTUAL_RE = re.compile(r"\{virtual slot (\d+): ([^}]+)\}")
 APIHASH_RE = re.compile(r"\{api hash ([\w-]+): ([\w.]+)\}")
 STACK_RE = re.compile(r'\{stack string "((?:[^"\\]|\\.)*)"\}')
+LOOKED_RE = re.compile(r"\{calls (\w+): the pointer looked up by that name at (0x[0-9a-f]+)\}")
 CALL_TARGET_RE = re.compile(r"^call 0x[0-9a-f]+$")
 HEADER_RE = re.compile(r"^; (function|region) (.+?) \[(0x[0-9a-f]+), (0x[0-9a-f]+)\)")
 MAX_CLAIMS = 24
@@ -471,7 +472,7 @@ class HeuristicModel:
     def _code_claims(self, task, recs):
         """Shared by func and region tasks: read disassembly pages and xrefs."""
         out, calls, lits, mnemonics, stacks, hashes = [], {}, {}, [], {}, {}
-        tables, indirect, virtual, unnamed = {}, [], [], {}
+        tables, indirect, virtual, unnamed, looked = {}, [], [], {}, {}
         header = None
         for r in recs:
             if r["tool"] != "disasm.range":
@@ -501,6 +502,10 @@ class HeuristicModel:
                     lits.setdefault(lit, (r["ev_id"], quote, addr))
                 if tm:
                     tables.setdefault(addr, (r["ev_id"], quote, tm[1].split(", ")))
+                lk = LOOKED_RE.search(note)
+                if lk:
+                    looked.setdefault(lk[1], (r["ev_id"], quote, addr, lk[0], lk[2]))
+                    continue
                 vm = VIRTUAL_RE.search(note)
                 if vm:
                     virtual.append((r["ev_id"], quote, addr, vm[1], vm[2].split(", ")))
@@ -524,6 +529,9 @@ class HeuristicModel:
                 text = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
                 cites = [x for c, (cev, q, a) in group for x in (_cite(cev, q, a), _cite(cev, f"<{c}>"))]
                 out.append(_claim(f"{disp} calls {text}.", "relation", cites))
+            for c, (cev, q, a, noted, via) in list(looked.items())[:8]:
+                out.append(_claim(f"{disp} calls `{c}` at {a}, through a pointer looked up by name at {via}.", "relation",
+                                  [_cite(cev, q, a), _cite(cev, noted)]))
             pairs = []  # each table with the first indirect call at or after the load
             for ta, (tev, tq, names) in tables.items():
                 nxt = next((c for c in indirect if int(c[2], 16) >= int(ta, 16)), None)

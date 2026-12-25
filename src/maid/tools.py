@@ -10,7 +10,7 @@ import json
 import re
 import time
 
-from . import __version__, apihash, cfg, cipherref, configx, emulate, flow, glosses, golib, payload, stackstr, vm
+from . import __version__, anti, apihash, callees, cfg, cipherref, configx, emulate, flow, glosses, golib, payload, stackstr, vm
 from . import binary as _binary
 from .binary import Binary, entropy, escape
 from .evidence import EvidenceStore
@@ -514,15 +514,28 @@ class Tools:
         # hashes from the extended API list, only when the range holds two of the same algorithm
         ext = apihash.corroborated(v for i in insns for v in i.imms if v not in i.refs and 0 <= v <= 0xFFFFFFFF)
         ids = []
+        windows = self.b.format.startswith("PE") or self.b.format == "COFF"
+        peb = {}
+        if windows and any("gs:[0x" in i.text or "fs:[0x" in i.text or i.flow in ("call", "icall") for i in insns):
+            peb = anti.peb_notes([(i.addr, i.text, self._peb_note(i)) for i in insns], self.b.bitness)
 
         def extra(k: int) -> str | None:
             notes = [self._virtual_note(insns, k)] + [f'{{stack string "{escape(t)}"}}'
                                                        for t in built.get(insns[k].addr, [])]
             notes += [f"{{api hash {ext[v][0]}: {ext[v][1]}}}" for v in dict.fromkeys(insns[k].imms) if v in ext]
+            notes.append(peb.get(insns[k].addr))
+            if windows and insns[k].mnemonic == "syscall":
+                notes.append(glosses.syscall_note(insns, k))
+            c = callees.at(self.b, insns[k].addr) if insns[k].flow in ("icall", "ijump") else None
+            if c is not None and c.how != "slot":  # render() names an import's own slot
+                notes.append(f"<{c.label(self.b)}>" if c.how == "register" else c.note())
+                notes.append(glosses.import_note(c.name + self.b.slot_suffix))
             return " ".join(n for n in notes if n) or None
 
         def args(k: int) -> str | None:  # 32-bit code passes arguments on the stack
-            return glosses.call_args(insns, k, self.b.format == "PE32+") if self.b.bitness == 64 else None
+            if self.b.bitness != 64 or insns[k].flow == "icall" and callees.at(self.b, insns[k].addr) is None:
+                return None
+            return glosses.call_args(insns, k, self.b.format == "PE32+")
         for n, page in enumerate(pages):
             lines = [f"; {label} [{start:#x}, {end:#x}) page {n + 1}/{len(pages)}"]
             lines += [self.render(i, extra(n * PAGE_INSNS + j), args(n * PAGE_INSNS + j)) for j, i in enumerate(page)]
@@ -1148,6 +1161,13 @@ class Tools:
         if notes:
             line += "  ; " + " ".join(dict.fromkeys(notes))
         return line
+
+    def _peb_note(self, ins) -> str:
+        """The note anti.py reads on a call that returns the PEB: a helper here, or ntdll's own getter."""
+        if ins.flow == "call" and ins.target is not None and self._peb_getter(ins.target):
+            return f"{{returns the {self._peb_getter(ins.target)}-bit PEB}}"
+        c = callees.at(self.b, ins.addr) if ins.flow == "icall" else None
+        return f"<{c.name}@iat>" if c else ""
 
     def _peb_getter(self, addr: int) -> int | None:
         """64 or 32 when the code at addr is a PEB getter (`mov rax, gs:[0x60]; ret`, or the 32-bit

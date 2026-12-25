@@ -50,12 +50,12 @@ def _sites(exe):
     return b, callgraph.classify(b)
 
 
-def test_dynamic_api_and_register_calls_are_unresolved(tmp_path):
+def test_dynamic_api_calls_are_named_and_tables_stay_candidates(tmp_path):
     exe = _build(tmp_path, DLSYM_C, "dyn", extra=("-ldl",))
     b, sites = _sites(exe)
     via = next(a for a, (n, _) in b.symbols.items() if n == "via_dlsym")
-    in_via = [s for s in sites if s.func == via and s.status != "resolved"]
-    assert in_via and all(s.kind == "dynamic api" and s.status == "unresolved" for s in in_via), in_via
+    in_via = [s for s in sites if s.func == via and s.kind == "dynamic api"]  # f = dlsym(h, "puts"); f(s)
+    assert len(in_via) == 1 and in_via[0].status == "resolved" and in_via[0].detail.startswith("puts, looked up"), in_via
     disp = next(a for a, (n, _) in b.symbols.items() if n == "dispatch")
     d = [s for s in sites if s.func == disp and s.status != "resolved"]
     # handlers[k](x): a table of code pointers maid can read, so candidates, never "resolved"
