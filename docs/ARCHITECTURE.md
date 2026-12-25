@@ -370,7 +370,7 @@ package maid never imports), only inside a memory budget, under a hard cap. See
 | Failure | What happens |
 |---|---|
 | Model server down or restarting | Retried for about 15 s, then the task is given back without using an attempt, and workers wait. A fallback server answers if configured. After `--model-wait` seconds the run goes on with the rules alone, marks those tasks as degraded, and probes the model every 30 s. |
-| Judge unreachable | The review goes back to the queue. It is never approved unjudged while the outage is young. Once degraded, it is reviewed without the judge and marked. |
+| Judge unreachable | The review goes back to the queue; the scores it already had are kept and not asked again. It is never approved unjudged while the outage is young. Once degraded, it is reviewed without the judge, and each claim the judge would have read is marked unjudged. |
 | Bad model reply (invalid JSON, cut off) | A cut-off reply is asked again with twice the token budget. Otherwise the step counts as a tool error and the task goes on. |
 | The machine sleeps (laptop lid) | The coordinator sees more time pass between two turns than its polling explains and extends every lease by the gap, so nothing is reaped on wake. A lease that expires while its worker is still alive gives the task its attempt back. |
 | A bug in an optional post-sweep step (junk clusters, modules, flow sites, interpreters, data objects) | That step is skipped with a comment on the sweep task; the run goes on without it, and `--resume` no longer hits it again. |

@@ -14,7 +14,9 @@ The key is a sha256 over all of these. Review (verify.py) looks a claim up befor
 stores what it found; `maid recheck` walks a finished run's claims with today's code and re-checks
 only the claims whose key is new, then records what changed on the board (docs/USAGE.md).
 
-The judge is a model, not code: its labels are not cached and `maid recheck` does not re-ask it.
+The judge is a model, not code, and `maid recheck` does not re-ask it. Review keeps the whole-code judge's
+scores in the same table, under the exact questions and the model file (codejudge._ask), so a review
+repeated after an outage or a rework does not ask them again.
 """
 
 from __future__ import annotations
@@ -35,7 +37,8 @@ VERSION = "recheck-1"
 ROOTS = ("validator", "claimcheck", "tracecheck", "recheck")
 LEAVES = ("verify",)
 BOUNDARY = ("binary", "trace", "unsafe", "recheck")
-MARKS = ("check", "judge", "judge_reason", "judge_line", "sure")
+JUDGE_MARKS = ("judge", "judge_reason", "sure", "sure_by", "swayed")  # what the judge's step adds to a claim
+MARKS = ("check", "judge_line", *JUDGE_MARKS)
 FIELDS = MARKS + ("kind", "confidence")  # what a recheck may change on a kept claim (the validator downgrades)
 # made when first used, not by db.connect: a schema bump would rewrite every run database a reader
 # opens (the committed bench databases among them)
@@ -231,7 +234,7 @@ def _state(board: Any, task: dict) -> tuple[list[dict], set[str], dict[str, dict
             struck[b["claim"]["claim"]] = b
         elif m["kind"] == "restored":
             struck.pop(b["claim"]["claim"], None)
-            keep = {k: v for k, v in marks.get(b["claim"]["claim"], {}).items() if k in ("judge", "judge_reason", "sure")}
+            keep = {k: v for k, v in marks.get(b["claim"]["claim"], {}).items() if k in JUDGE_MARKS}
             marks[b["claim"]["claim"]] = {**keep, **{k: b["claim"][k] for k in ("check", "kind", "confidence")
                                                      if k in b["claim"]}}
         elif m["kind"] == "recheck":

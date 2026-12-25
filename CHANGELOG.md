@@ -29,6 +29,17 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 - `MAID_MEMORY_SAFE_STATE` left in the environment no longer turns memory safety off without a question.
 - `maid mcp` connects to the address it checked when a client names a model server by host name.
 
+### Changed
+
+- **sure** is given only when the server says it runs the model file the 0.85 cut was measured on (Qwen3.5-9B Q4_K_M).
+  A report by another model counts its high scores in one line.
+- A claim whose judge score depends on a string or name in the program that speaks to the judge gets the lower of two
+  scores, and no **sure** when they differ by more than 0.15.
+- A model that answers the judge's question with neither yes nor no gives no verdict, where a trace of either counted.
+- Claims reviewed while the judge was away are marked unjudged, each one.
+- The judge is asked after the checks that can send a task back, and its scores are kept for a repeated review.
+- A damaged line in a program's trace is skipped and counted; it ended the run before.
+
 ### Added
 
 - `--facts more` (experimental, off): computed notes beside the code the writer reads: the meaning of C-library

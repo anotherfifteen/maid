@@ -544,3 +544,38 @@ def test_a_judge_dispute_labels_the_claim_and_never_fails_the_task(probe):
     ok, reasons, kept, disputed = review(task, thread, store, V, No(), "interpretive", None)
     assert ok, reasons
     assert not kept and [d["claim"] for d in disputed] == [claim["claim"]]
+
+
+def test_the_judge_is_asked_last_and_its_absence_shows_on_the_claim(probe):
+    """Review 4, O2 and A4: a task sent back for rework had its claims judged first, and a claim reviewed
+    while the judge was away was stated with no mark."""
+    b, store, tools, V, funcs = probe
+    f = funcs["tally"]
+    ev = _disasm(tools, f)
+    line = _lines(store, ev)[1]
+    cite = [{"ev": ev, "addr": line.split(":")[0], "quote": line.split(":", 1)[1].split(";")[0].strip()}]
+    claims = [{"claim": "tally adds up the integers of an array.", "kind": "behavior", "confidence": "high", "cites": cite},
+              {"claim": "tally counts its loop down.", "kind": "behavior", "confidence": "high", "cites": cite}]
+    task = {"id": 7, "kind": "func", "lo": f.lo, "hi": f.hi, "attempts": 1, "payload": {}}
+
+    def thread(seen):
+        return [{"kind": "evidence", "body": {"attempt": 1, "ev": seen}},
+                {"kind": "claim", "body": {"attempt": 1, "claim": claims[0], "by": "model"}},
+                {"kind": "claim", "body": {"attempt": 1, "claim": claims[1], "by": "rules"}}]
+    asked = []
+
+    class Judge:
+        def judge(self, claim, evidence):
+            asked.append(claim["claim"])
+            return True
+
+    ok, reasons, *_ = review(task, thread([]), store, V, Judge(), "interpretive")
+    assert not ok and "does not cover" in reasons[0] and not asked
+    assert review(task, thread([ev]), store, V, Judge(), "interpretive")[0] and asked == [claims[0]["claim"]]
+    ok, _, kept, disputed = review(task, thread([ev]), store, V, None, "interpretive", absent=True)
+    assert ok and not disputed
+    assert [(c.get("judge"), c.get("judge_reason")) for c in kept] == [("unjudged", "the judge did not answer"), (None, None)]
+    from maid import unsure
+    assert unsure.reason(kept[0]) and not unsure.reason(dict(kept[1], by="rules"))
+    assert "judge" not in review(task, thread([ev]), store, V, None, "interpretive")[2][0]  # no judge in this run
+
