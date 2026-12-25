@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import bottomup, callgraph, chunks, flow, pin, procs, vm
+from . import bottomup, callgraph, chunks, flow, kb, pin, procs, vm
 from .binary import Binary
 from .board import Board
 from .coverage import Coverage, compute
@@ -91,6 +91,7 @@ class Coordinator:
 
     def seed(self) -> None:
         self.binary.sweep()  # outside the transaction: a large sweep must not hold the write lock
+        kb.pin(self.con, self.binary)  # every worker reads this revision of the knowledge base
         with tx(self.con):
             set_meta(self.con, "sha256", self.binary.sha256)
             set_meta(self.con, "path", self.binary.path)
@@ -99,6 +100,7 @@ class Coordinator:
             set_meta(self.con, "exec_bytes", str(exec_bytes(self.binary)))
             set_meta(self.con, "sweep_cut", str(sum(e - c for c, e in self.binary.sweep_cut.values())))
             set_meta(self.con, "model", getattr(self.model, "name", "?"))
+            set_meta(self.con, "code", json.dumps(pin.code()))
             pins = {"author": pin.describe(self.model)}
             if self.judge_model is not None:
                 pins["judge"] = pin.describe(self.judge_model)
@@ -202,7 +204,7 @@ class Coordinator:
             def library():
                 native: dict[int, str] = {}
                 if not getattr(self.binary, "go_library", None):  # Rust std, libstdc++, glibc (libcode.py)
-                    native = native_library(self.binary, items)
+                    native = native_library(self.binary, items, self.con)
                     self.binary.library = native
                     if native:
                         set_meta(self.con, "library", json.dumps({f"{a:#x}": w for a, w in sorted(native.items())}))
@@ -503,17 +505,17 @@ def record_usage(con, by_model: dict) -> None:
     set_meta(con, "usage", json.dumps(total))
 
 
-def native_library(binary: Binary, items: list[dict]) -> dict[int, str]:
+def native_library(binary: Binary, items: list[dict], run=None) -> dict[int, str]:
     """The toolchain library functions of a non-Go binary (libcode.py), with why each one is;
     empty unless there are at least libcode.MIN_GROUP of them."""
-    from . import kb, libcode
+    from . import libcode
     funcs = [(it["lo"], it["hi"], it["name"]) for it in items if it["kind"] == "func"]
-    con = kb.connect()
+    known = kb.for_run(run) if run is not None else None
     try:
-        found = libcode.find(binary, funcs, con)
+        found = libcode.find(binary, funcs, *(known or ()))
     finally:
-        if con is not None:
-            con.close()
+        if known is not None:
+            known[0].close()
     return found if len(found) >= libcode.MIN_GROUP else {}
 
 

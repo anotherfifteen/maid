@@ -185,7 +185,7 @@ validator.py checks each claim:
 | 2 | a cited address is inside the record's range |
 | 3 | the quote is in the record, and on the line for that address; a quote under 12 characters is a whole line or holds a name or a string, not only `mov` or `0x1` |
 | 4 | every address, `sub_XXXX`, quoted string, `name` and `name@plt` in the claim text appears in the cited records; so does a bare known symbol or capability API (`CreateRemoteThread`, `my_helper`), and any known name after "calls", "imports" or "via" |
-| 5 | an `identity` claim needs a signature or knowledge-base match (or cites a verified identity note), or it becomes a `hypothesis`; a claim that cites notes and no code is capped at the weakest note's confidence, and at `hypothesis` if a note is one |
+| 5 | an `identity` claim needs a signature, or a knowledge-base match on the same code whose name it gives (or cites a verified identity note), or it becomes a `hypothesis`; so does a `behavior` or `relation` claim that rests only on similar code; a claim that cites notes and no code is capped at the weakest note's confidence, and at `hypothesis` if a note is one |
 | 6 | bindings: "X at 0xADDR" needs X on the cited line for 0xADDR, and "calls X" needs a cited call or jump line naming X |
 | 7 | readings: a claim naming fs:[0x28] calls it the stack canary; "is not called" cites an `xrefs.to` with no references (pointers in data count); "makes no calls" cites code without calls; "the first argument (rsi)" names an ordinal its register can have |
 | 8 | roles (purpose.py): a claim of any kind but `data` that gives code a role names one from a fixed list of 27 (printer, network, cipher, hash, check, dispatcher, wrapper, launcher, anti-debug, ...) and cites what that role needs, on a line it quotes, in the cited code of the function the role is about, or in a signature, proven fact or verified note; cipher and hash work also needs a loop; a purpose phrase outside the list ("a status mechanism") and intent ("defensive programming", "malicious") are refused |
@@ -304,9 +304,10 @@ An applied verdict is stored as an `analyst.verdict` evidence record (the claim,
 reason, the correction, the name, one per line), so a correction is a claim citing what the
 analyst wrote. "Wrong" moves the claim to the struck claims of the report; "right" lifts the
 judge's "disputed" label from a claim. For a func task, when the analysed file is at hand, the knowledge base keeps
-the verdict against the function's two fingerprints: a later run on a matching function sees it
-in its `kb.match` record, a name the analyst gave becomes a KB entry (source `analyst`), and a
-wrong verdict on a claim naming `x` stops the KB offering `x` there. The verdicts are also
+the verdict against the function's fingerprints: a later run on the same or similar code sees it
+in its `kb.match` record, a name the analyst gave becomes a KB entry (source `analyst`), a
+wrong verdict on a claim naming `x` stops the KB offering `x` for that code, and the claim itself is not made
+again on the same code. Nothing is stored about a held-out program (`maid kb holdout`). The verdicts are also
 accuracy grades: `maid accuracy sheet` uses them, and `maid feedback export` writes them as a
 bank.
 
@@ -569,7 +570,9 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | hashfn.py | the computed API-hash check behind `hash.identify` (emulation on only): runs a function on probe names to name its algorithm, then over the export list to resolve its callers' constants |
 | stackstr.py | stack strings: text built by immediate stores into the stack frame, shown in the disassembly |
 | pin.py | model pinning: server build, sampling, GGUF sha256 and quantisation per model |
-| kb.py | the local knowledge base: two-view MinHash fingerprints, banded lookup, abstention |
+| kb.py | the local knowledge base: "same code" against "similar code", where each fact came from, numbered revisions |
+| samecode.py | one digest per function, equal only when its code and everything it calls are the same |
+| kbhistory.py | what a run may teach the knowledge base, its history (log, verify, undo, forget), conflicts, held-out programs |
 | feedback.py | analyst verdicts on claims: claim IDs, the pending queue, applying a batch the user confirmed |
 | bottomup.py | call edges, modules and note ranking for the summaries of large programs |
 | roles.py | roles, task kinds, evidence per kind |

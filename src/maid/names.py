@@ -138,3 +138,24 @@ _SPLITTERS = frozenset("\r\x0b\x0c\x1c\x1d\x1e") | _LINE_BREAKS
 # Algorithm names a claim may state; a claim that swaps one for another states a different fact.
 ALGORITHMS = ("AES", "RC4", "ChaCha20", "Salsa20", "XTEA", "TEA", "Blowfish", "DES", "SHA-256", "SHA-1", "MD5",
               "CRC-32", "djb2", "sdbm", "FNV-1a", "MurmurHash3", "Base64", "SipHash", "Adler-32")
+
+_SPELLED = tuple((a, re.compile(r"(?i)(?<![A-Za-z0-9])" + "[-_ ]?".join(map(re.escape, re.split("[-_ ]", a)))
+                                + r"(?![A-Za-z0-9])")) for a in ALGORITHMS)
+
+
+def algorithms(text: str) -> set[str]:
+    """The ALGORITHMS a text names, however it spells them: CRC-32, CRC32, crc_32."""
+    return {a for a, pat in _SPELLED if pat.search(text)}
+
+
+def says(text: str, name: str) -> bool:
+    """The text gives this symbol's name, and not only the algorithm it spells: aes_decrypt is not "AES"."""
+    return bool(re.search(r"(?<![A-Za-z0-9_])_*" + re.escape(name) + r"(?![A-Za-z0-9_])", text))
+
+
+_ADDED = re.compile(r"\.(?:part|constprop|isra|cold|lto_priv|localalias|llvm)\b.*$")
+
+
+def base_name(name: str) -> str:
+    """A symbol without what the compiler and the platform add: foo.constprop.0, foo@@V1 and __foo are foo."""
+    return _ADDED.sub("", name.split("@")[0]).lstrip("_") or name

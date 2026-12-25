@@ -95,9 +95,9 @@ def test_a_later_run_on_a_matching_function_sees_the_verdict(run, user, tmp_path
     con = connect(os.path.join(again, "maid.db"))
     texts = [r[0] for r in con.execute("SELECT text FROM evidence WHERE tool = 'kb.match'")]
     assert any("match known_routine" in t and "source=analyst" in t for t in texts), texts
-    assert any("analyst marked RIGHT on a matching function" in t for t in texts)
+    assert any("analyst marked RIGHT on the same code" in t for t in texts)
     named = [r[0] for r in con.execute("SELECT json_extract(body, '$.claim.claim') FROM thread WHERE kind='claim'")]
-    assert any("`known_routine`, the name the analyst gave a matching function" in (x or "") for x in named)
+    assert any("the same code as a function the analyst named `known_routine`" in (x or "") for x in named)
 
 
 def test_wrong_on_a_kb_name_stops_the_kb_offering_it(run, user):
@@ -106,8 +106,8 @@ def test_wrong_on_a_kb_name_stops_the_kb_offering_it(run, user):
     b = Binary(binary)
     desc = kb.describe(b, c["lo"], c["hi"])
     k = kb.connect(create=True)
-    kb.add(k, "bogus_name", desc, "somelib", None, "symbols", {})
-    k.commit()
+    with kb.revision(k, "test"):
+        kb.add(k, "bogus_name", desc, "somelib", None, "symbols", {})
     assert [m["label"] for m in kb.lookup(k, desc)[0]] == ["bogus_name"]
     con = connect(db)
     con.execute("UPDATE thread SET body = json_set(body, '$.claim.claim', ?) WHERE task_id = ? AND kind = 'claim' "
@@ -264,10 +264,10 @@ def test_kb_refusal_follows_the_latest_verdict(run, user):
     c = _func_claim(db, binary)
     desc = kb.describe(Binary(binary), c["lo"], c["hi"])
     k = kb.connect(create=True)
-    kb.add(k, "maybe_name", desc, "lib", None, "symbols", {})
-    for n in range(9):  # more history than a kb.match record shows
-        kb.add_verdict(k, desc, "right", f"old note {n}", "", [], {"n": n})
-    k.commit()
+    with kb.revision(k, "test"):
+        kb.add(k, "maybe_name", desc, "lib", None, "symbols", {})
+        for n in range(9):  # more history than a kb.match record shows
+            kb.add_verdict(k, desc, "right", f"old note {n}", "", [], {"n": n})
     con = connect(db)
     con.execute("UPDATE thread SET body = json_set(body, '$.claim.claim', ?) WHERE task_id = ? AND kind = 'claim' "
                 "AND json_extract(body, '$.claim.claim') = ?",

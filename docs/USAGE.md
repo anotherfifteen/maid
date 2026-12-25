@@ -517,7 +517,11 @@ The local knowledge base of functions maid has seen before:
 maid kb add /usr/lib/libz.so.1 --library zlib --lib-version 1.3.1   # every named function
 maid kb learn SAMPLE --run maid-out/maid.db                         # a finished run's verified identities
 maid kb pack                                                        # library packs: rust, cxx, c (or all)
-maid kb stats
+maid kb stats                                                       # what is in it, the revision, held-out programs
+maid kb log | verify | conflicts                                    # its history; is it intact; where it disagrees
+maid kb undo r12                                                    # take one change back
+maid kb forget SHA256                                               # everything read in one file
+maid kb holdout PROGRAM                                             # never learn from a program used to test maid
 maid kb add ... --kb FILE                                           # another KB file
 ```
 
@@ -528,16 +532,45 @@ build: Rust std, libstdc++, glibc. In a run, functions that match a pack become 
 Rust probe goes from 573 function tasks to 38, a static C++ binary from 4,694 to 103 (and its
 rules-only run from 11 minutes to 38 seconds). Library code differs between toolchain versions,
 so a pack matches binaries of your toolchain best; for others, `maid kb add` a build with
-symbols of the right version. MSVC's static runtime has no pack (no MSVC here): add an MSVC
+symbols of the right version (one with its full symbol table: most installed libraries are stripped of
+it, and then a function that uses a table is only similar). MSVC's static runtime has no pack (no MSVC here): add an MSVC
 build with symbols. Nothing of the sample is compiled or run.
 
 The KB lives at `~/.local/share/maid/kb.sqlite` (or `$MAID_KB`). Every func task looks its
-function up; a match needs two independent views to agree (the normalised code and what the
-function touches: imports, constants, strings), each at 0.75 or more. Then the rules state
-"`sub_x` matches `crc32_z` from zlib" as an identity, citing the `kb.match` record. Anything
-weaker is an abstention, and the model sees nothing. Only this command adds entries: not a
-model, not MCP, not a run on its own, so a sample cannot plant entries for the next one. Your verdicts on claims reach it through
-`maid feedback` (below), which asks for your confirmation.
+function up. There are two kinds of match, because code that looks alike often does something else
+(`encrypt` and `decrypt`):
+
+- **same**: every instruction, constant, string and table is equal, and so is everything the function
+  calls, and the symbols of the known build confirm where its tables end. The rules then state "`sub_x` is the same code as `crc32_z` from zlib in the knowledge base" as
+  an identity. When several names share the code, the claim gives them all.
+- **similar**: the normalised code and what the function touches (imports, constants, strings) are each
+  0.75 or more alike. This is a lead: "may be a version of `crc32_z`", a hypothesis that backs nothing.
+
+Anything weaker is not shown. A match backs nothing either when the file contradicts it (its own symbol, or
+the constants of another algorithm), when you marked the name wrong on that code, when more than three names
+share the code, or when the entry does not say where it came from. What a finished run found
+(`kb learn`) is shown to a later run as an earlier finding and never names a function by itself.
+
+Only this command adds entries: not a model, not MCP, not a run on its own, so a sample cannot plant
+entries for the next one. Your verdicts on claims reach it through `maid feedback` (below), which asks for
+your confirmation.
+
+**Where a fact came from.** Each one records the file it was read in (sha256, address), the command,
+maid's version and commit, a hash of the code that checked it, and for `kb learn` the run, its models and a hash of
+each piece of evidence. Each change is a numbered revision. A run reads one revision from start to end and the report
+names it, so what you teach the KB meanwhile does not change a run under way. `kb verify` finds an accidental or
+partial edit of the file; someone who can write the file can also write a new history.
+
+`kb learn` leaves out what the run took from the KB, what you marked wrong, what is not found again in the
+file, and what disagrees with a stored fact; it says how many of each.
+
+**Measuring maid.** `maid bench`, `maid eval` and `maid compare-agents` read no KB unless you name one with
+`--kb FILE`, and do not grade a run whose KB held the program under test or another build of it. `maid accuracy sheet`
+leaves out claims about functions the KB had earlier findings on. `maid run --kb off` runs without it.
+`kb holdout` retires what is known of a program and refuses it, and other builds of it, from then on.
+
+An older KB file is read as it is: its entries count as similar until you run the same `maid kb add` or
+`maid kb pack` again, which replaces them.
 
 ## maid feedback
 
@@ -565,8 +598,9 @@ claims; a right one that the judge disputed comes back; `--correct`
 becomes a claim of its own, citing an `analyst.verdict` record with what you wrote; `--name`
 gives the function its real name. With the analysed file at hand (`--binary`, or the path the
 run recorded if the file there is unchanged), verdicts on functions also go to the knowledge
-base (`--kb`, default `~/.local/share/maid/kb.sqlite`): a later run of any binary with a
-matching function sees them, and the name you gave. `maid accuracy sheet` takes your verdicts as
+base (`--kb`, default `~/.local/share/maid/kb.sqlite`), unless the program is held out: a later run
+of any binary with the same or similar code sees them, and the name you gave. On the same code a claim you
+marked wrong is not made again. `maid accuracy sheet` takes your verdicts as
 grades. In Ghidra, Tools > maid > Mark claim writes the verdict file
 ([integrations/ghidra/README.md](../integrations/ghidra/README.md)).
 

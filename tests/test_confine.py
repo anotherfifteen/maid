@@ -850,7 +850,8 @@ def test_a_confined_run_reads_the_knowledge_base(tmp_path, elf_pair, home, monke
     con = kb.connect(str(p), create=True)
     lo = next(f.lo for f in __import__("maid.inventory", fromlist=["inventory"]).inventory(b) if f.name == "checksum")
     hi = next(f.hi for f in __import__("maid.inventory", fromlist=["inventory"]).inventory(b) if f.lo == lo)
-    kb.add(con, "known_checksum", kb.describe(b, lo, hi), "libx", "1", "test", {})
+    with kb.revision(con, "test"):
+        kb.add(con, "known_checksum", kb.describe(b, lo, hi), "libx", "1", "symbols", {})
     con.execute("DROP TABLE analyst_bands")  # as an older maid would have left it
     con.commit()
     con.close()

@@ -35,7 +35,7 @@ Records written by maid itself, not callable by a model:
 | `rules.proven` | worker | the claims the rules proved for a task, so the model can cite what it builds on |
 | `note.write` | verifier | a task's approved claims, cited by callers and the rollup |
 | `func.decompile` | `--decompiled` | a decompiler's C for one function (Ghidra export) |
-| `kb.match` | func gather, when a knowledge base exists | knowledge-base entries this function matches, with both similarity scores; written only when both views reach 0.75 (an abstention writes nothing). Also lists the analyst's verdicts on matching functions (`analyst marked WRONG on a matching function in <sha>: ...`, `maid feedback`); a claim naming a KB label the analyst marked wrong there is not offered. A record with only verdict lines does not back an identity claim |
+| `kb.match` | func gather, when a knowledge base exists | what the knowledge base knows of this code: `match X from LIB` (the same code, may back an identity), `similar X from LIB code=0.98 profile=1.00` (a lead only), `match, an earlier run on <sha> found: ...`, `conflict: ...` (this file contradicts the name, so it backs nothing) and the analyst's verdicts (`analyst marked WRONG on the same code in <sha>: ...`, `maid feedback`). Written only when there is something at 0.75 or more in both views. The `kb` argument is the revision read |
 
 ## Magic values in file.layout
 

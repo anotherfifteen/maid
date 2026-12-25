@@ -31,6 +31,7 @@ def _utf8_text(b: bytes) -> bool:
 PAGE_INSNS = 64
 PAGE_STRINGS = 200
 MAX_DATA = 256
+MAX_VERDICTS = 8  # of the analyst, shown in one kb.match record
 MAX_SPAN = 64 * 1024  # bytes one disasm.range or junk.view call may cover (docs/REVIEW.md S5)
 MAX_LIB = 400  # functions one lib.view lists (the coordinator makes library tasks no larger)
 
@@ -706,39 +707,56 @@ class Tools:
                                for r, a, sec in hits])
 
     def kb_match(self, lo: int, hi: int) -> str | None:
-        """Knowledge-base matches for the function at [lo, hi): only those where both views agree
-        (kb.py). An abstention returns None, so the model never sees a weak match."""
-        from . import kb
-        con = getattr(self, "_kb", None)
-        if con is None:
-            con = self._kb = kb.connect() or False
-        if not con:
+        """What the knowledge base knows of the function at [lo, hi) (kb.py): `match` lines for the same code,
+        else `similar` lines, which name a lead and prove nothing. An abstention returns None, so the
+        model never sees a weak match."""
+        from . import kb, kbhistory
+        known = getattr(self, "_kb", None)
+        if known is None:
+            known = self._kb = kb.for_run(self.store.con) or False
+        if not known:
             return None
+        con, at = known
         desc = kb.describe(self.b, lo, hi)
         if desc is None:
             return None
-        found, _best = kb.lookup(con, desc)
-        notes = kb.verdicts(con, desc)  # what the analyst said about a matching function (feedback.py)
+        found, _best = kb.lookup(con, desc, at=at)
+        notes = kb.verdicts(con, desc, at=at)  # what the analyst said about a matching function (feedback.py)
         if not found and not notes:
             return None
-        n = con.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
-        lines = [f"; knowledge base: {len(found)} match(es) for [{lo:#x}, {hi:#x}), both views >= {kb.THRESHOLD}"]
+        rev = kb.head(con)[0] if at == kb.HEAD else at
+        same = any(m["grade"] == "same" for m in found)
+        lines = [f"; knowledge base r{rev}: " + (f"the same code as [{lo:#x}, {hi:#x})" if same else
+                                                  f"no function with the same code as [{lo:#x}, {hi:#x})"
+                                                  + ("; similar code follows, which often does something else" if found else ""))]
+        against = kbhistory.contradictions(self.b, lo, hi, found[0]["names"]) if same and found[0]["names"] else []
         for m in found:
+            m["grounds"] = m["grounds"] and not against
             # labels can be learned from an earlier sample's claims or come from another analyst's
             # knowledge base: one line each, so none can add a line of tool output to this record
-            lib = one_line(" ".join(x for x in (m["library"], m["version"]) if x))
-            lines.append(f"match {one_line(m['label'])}" + (f" from {lib}" if lib else "")
-                         + f" code={m['code']:.2f} profile={m['profile']:.2f} source={one_line(m['source'])}")
-        for v in notes:
+            lib = one_line(" or ".join(m["from"][:3]))
+            if m["source"] == "analysis":
+                lines.append(("match" if same else "similar code") + ", an earlier run on "
+                             + one_line(str(m["origin"].get("sha256", ""))[:12]) + f" found: {one_line(m['label'])}")
+                continue
+            lines.append(f"{'match' if same else 'similar'} {one_line(m['label'])}" + (f" from {lib}" if lib else "")
+                         + ("" if same else f" code={m['code']:.2f} profile={m['profile']:.2f}")
+                         + f" source={one_line(m['source'])}")
+        lines += [f"conflict: {one_line(x)}" for x in against]
+        newest = sorted(range(len(notes)), key=lambda k: (not notes[k]["equal"], -k))[:MAX_VERDICTS]
+        for v in (notes[k] for k in sorted(newest)):  # all of them are in the record's result
             why = f" (why: {one_line(v['why'])})" if v["why"] else ""
             sha = one_line(str(v["provenance"].get("sha256", ""))[:12])
-            where = f"a matching function in {sha or 'another binary'}"
+            what = {"same": "the same code", "similar": "similar code"}.get(v["grade"], "code much like this")
+            where = f"{what} in {sha or 'another binary'}"
             text = one_line(v["text"])
             lines.append(f"analyst wrote, about {where}: {text}" if v["verdict"] == "note" else
                          f"analyst marked {one_line(v['verdict']).upper()} on {where}: {text}{why}")
-        return self.store.put("kb.match", VERSION, {"start": f"{lo:#x}", "end": f"{hi:#x}", "kb_entries": n},
-                              "\n".join(lines), found + [{"analyst": v["verdict"], "text": v["text"]} for v in notes],
-                              lo, hi)
+        said = [{"analyst": v["verdict"], "text": v["text"], "grade": v["grade"], "equal": v["equal"],
+                 "shas": [v["provenance"].get("sha256")]}
+                for v in notes]
+        return self.store.put("kb.match", VERSION, {"start": f"{lo:#x}", "end": f"{hi:#x}", "kb": f"r{rev}"},
+                              "\n".join(lines), found + said + [{"conflict": x} for x in against], lo, hi)
 
     def data_read(self, addr: int, size: int) -> str:
         buf = self.b.read(addr, min(size, MAX_DATA))

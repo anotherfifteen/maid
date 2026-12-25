@@ -17,7 +17,7 @@ from .board import Board
 from .coverage import compute
 from .demangle import demangle
 from .anti import EXIT, _base
-from .db import get_meta
+from .db import from_db, get_meta
 from .evidence import EvidenceStore
 
 ORDER = ["triage", "sweep", "imports", "strings", "chunk", "func", "flow", "vm", "module", "special", "junk", "library", "region", "data", "rollup"]
@@ -117,7 +117,7 @@ def collect(con: sqlite3.Connection) -> dict:
             "knowledge": grades.summarize(con, out), "callgraph": summary,
             "judged": any(r["last_review"] and r["last_review"].get("judge", "off") != "off" for r in out),
             "judge_self": get_meta(con, "judge_self") == "yes",
-            "limits": _limits(con), "dynamic": _dynamic(con),
+            "limits": _limits(con), "dynamic": _dynamic(con), "kb": known_code(con),
             "memory_safe": _memory_safe(con), "spec": spec.load(con)}
 
 
@@ -433,6 +433,38 @@ def _contracts(data: dict) -> list[str]:
     return out
 
 
+def known_code(con) -> dict | None:
+    """What the run was told by the knowledge base (kb.py): the revision it read, how many functions are
+    the same code as a known one, how many only similar, and where the base and the file disagree."""
+    pins = json.loads(get_meta(con, "kb") or "[]")
+    if not pins or all(p.get("off") or not p.get("rev") for p in pins):
+        return None
+    out: dict = {"revisions": [p for p in pins if p.get("rev")], "same": 0, "similar": 0, "conflicts": []}
+    for r in con.execute("SELECT ev_id, lo, result FROM evidence WHERE tool = 'kb.match' ORDER BY lo"):
+        ms = [m for m in json.loads(r["result"]) or [] if isinstance(m, dict)]
+        grade = next((m["grade"] for m in ms if m.get("source") in ("symbols", "analyst")), None)
+        if grade:
+            out[grade] += 1
+        out["conflicts"] += [{"addr": from_db(r["lo"]), "ev": r["ev_id"], "what": m["conflict"],
+                              "name": next((x["label"] for x in ms if "label" in x), None)} for m in ms if "conflict" in m]
+    return out
+
+
+def _known_code(data: dict) -> list[str]:
+    k = data.get("kb")
+    if not k:
+        return []
+    revs = ", then ".join(f"r{p['rev']} ({p['digest'][:12]}, {p['entries']} entries)" for p in k["revisions"])
+    out = ["## Knowledge base", "",
+           f"Read at revision {revs}. {k['same']} functions are the same code as a known one, down to every callee; "
+           f"{k['similar']} are only similar to one, which backs a hypothesis and no more."]
+    if k["conflicts"]:
+        out += ["", "Where the knowledge base and this file disagree about a name (neither is used as a fact):", ""]
+        out += [f"- {c['addr']:#x}: {_code(c['name'])} in the knowledge base, but {_md(c['what'])} "
+                f"([`{c['ev']}`]({_ev_file(c['ev'])}))" for c in k["conflicts"]]
+    return out + [""]
+
+
 def _callgraph(data: dict) -> list[str]:
     """What the call graph cannot see (callgraph.py); never presented as complete."""
     g = data.get("callgraph")
@@ -570,6 +602,7 @@ def markdown(data: dict) -> str:
         "",
         *_blocked_lines(data),
         *_knowledge(data),
+        *_known_code(data),
         *_callgraph(data),
         "Every claim below passed the validator twice: when it was made, and again at review, where each",
         "cited record is also checked to still hash to its ID. Review then checks the task's scope and",
