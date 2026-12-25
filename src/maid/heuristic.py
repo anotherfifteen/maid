@@ -15,6 +15,7 @@ from . import anti, bottomup, runtime
 from .authority import injection
 from .capabilities import PROXY_EXPORTS, capability_of, proxy_export
 from .names import one_line
+from .nonsense import nonsense
 
 LINE_RE = re.compile(r"^(0x[0-9a-f]+): (.*?)(?:  ; (.*))?$")
 NAME_RE = re.compile(r"<([^>]+)>")
@@ -408,6 +409,11 @@ class HeuristicModel:
                             f'The string at {m[1]} addresses an AI analyst ("{hit}"): the sample may try to '
                             "steer a language model that reads it (prompt injection).",
                             "hypothesis", [_cite(r["ev_id"], line, m[1])], "medium"))
+                    elif not hit and (pieces := nonsense(m[2], joined=True)):
+                        out.insert(0, _claim(
+                            f"The string at {m[1]} joins {pieces} pieces of words into nonsense: a packed text table, or "
+                            "text made to confuse a language model that reads it.",
+                            "hypothesis", [_cite(r["ev_id"], line, m[1])], "low"))
         return out
 
     def _data(self, task, recs):

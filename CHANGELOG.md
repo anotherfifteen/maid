@@ -28,6 +28,9 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   now needs the same evidence as "detects a debugger".
 - `MAID_MEMORY_SAFE_STATE` left in the environment no longer turns memory safety off without a question.
 - `maid mcp` connects to the address it checked when a client names a model server by host name.
+- A string of joined pieces of words, as made by attacks that search for text a model stumbles over, is named in the report, and
+  the judge scores claims on that code a second time with it hidden (`nonsense.py`). It flags 1 in 5,000 ordinary strings; docs/ACCURACY.md
+  has the numbers.
 
 ### Removed
 

@@ -467,7 +467,7 @@ data, never instructions. The sample cannot close the fence early (`<<<` and `>>
 are replaced). The MCP server fences text results and adds the same warning to JSON ones, since
 its client is a model too.
 
-Two code checks look for injection. They are English phrase lists and easy to rephrase past,
+Three code checks look for injection. Two are English phrase lists, the third looks for nonsense. All are easy to get past,
 so they are a signal for the report, not a control; what keeps a steered model from changing a
 report is that every claim must be cited and validated, and what keeps it from acting is the
 permission rules above:
@@ -477,7 +477,11 @@ permission rules above:
   hypothesis, which is itself useful about the sample;
 - the agent drops a model claim whose own words (quoted strings removed) repeat such a phrase,
   or that gives a verdict of safety ("is benign", "no malicious behaviour"), which no tool
-  output can support.
+  output can support;
+- `nonsense.py` finds strings of a dozen or more joined pieces of words. Such text can be made by a search for whatever
+  changes a model's answer; it gives no order, so no phrase list sees it. A rule reports it as a low-confidence hypothesis,
+  since a packed text table looks the same, and the judge scores the claims on that code a second time with the
+  program's text hidden, as it does for text that speaks to it.
 
 Limit: this stops a model, or text steering one, from making maid act. It does not stop a
 program running as the same Unix user with a terminal of its own; that needs the OS boundary
@@ -533,6 +537,7 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | decompiled.py | import of a decompiler's export as `func.decompile` evidence |
 | inventory.py | functions, regions and data objects that partition the binary |
 | authority.py | permission levels, user-only actions, grants, audit log, fences for sample text |
+| nonsense.py | finds strings of joined pieces of words, which may have been made to confuse a model |
 | `__main__.py` | `python -m maid`, used to start worker processes (`maid run --procs`) |
 | procs.py | starts and stops maid's own worker processes (`python -m maid worker` only) and the confined analysis (bwrap / sandbox-exec) |
 | confine.py | OS confinement of the analysis: supervisor, file view, seccomp, permission broker ([CONFINE.md](CONFINE.md)) |
