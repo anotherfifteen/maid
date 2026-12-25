@@ -94,6 +94,61 @@ The rules' own facts (calls, strings, branches, boundaries) need no model and ar
 see [Results](#results). Every measurement so far, with its interval and data, is in
 [docs/ACCURACY.md](docs/ACCURACY.md).
 
+## How much of a program it covers, and how that is changing
+
+<!-- coverage:start, written by scripts/coverage_chart.py -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/fig/coverage-dark.svg">
+  <img src="docs/fig/coverage-light.svg" width="760" alt="Chart of how much of a program can be rebuilt from maid's report. 16 Dec 2026 (commit 6982c3c): 25%, 95% interval 12 to 42%, 960 runs; 21 Dec 2026 (commit 722e0ba): 19%, 95% interval 9 to 31%, 480 runs; 25 Dec 2026 (commit b056276): not measured yet. Twelve programs, rebuilt by Claude Sonnet 5.5. Given only the program&#x27;s name it reaches 5%, given the source code 100%. Apart from these, an outside check on 8 C programs, rebuilt once by another model from computed facts only: 97%.">
+</picture>
+
+| maid's reports as of | new in them | rebuilt by | programs | runs that match the original | 95% interval |
+|---|---|---|---|---|---|
+| 16 Dec 2026, `6982c3c` | the model's claims and a summary | Claude Sonnet 5.5 | 12 | 241 of 960 (**25%**) | 12 to 42% |
+| 21 Dec 2026, `722e0ba` | lists of options and effects, and always a whole-program part | Claude Sonnet 5.5 | 12 | 89 of 480 (**19%**) | 9 to 31% |
+| 25 Dec 2026, `b056276` | a computed description: what each function takes, returns and changes, what each option does | Claude Sonnet 5.5 | 12 | not measured yet | |
+| outside check, `b056276` | computed facts only: that description, and for five programs the file's strings | the model that reviewed maid | 8 in C | 311 of 320 (97%) | not comparable |
+
+What Claude Sonnet 5.5 rebuilt from other material, in one round on the same twelve programs:
+
+| it was given | runs that match the original | 95% interval |
+|---|---|---|
+| only its name | 25 of 480 (5%) | 0 to 12% |
+| what the bare 9B says about Ghidra's C code | 32 of 480 (7%) | 2 to 14% |
+| Ghidra's C code | 89 of 480 (19%) | 5 to 37% |
+| **maid's report** (`6982c3c`) | 125 of 480 (26%) | 13 to 42% |
+| maid's report and Ghidra's C code | 165 of 480 (34%) | 14 to 57% |
+| its source code | 480 of 480 (100%) |  |
+<!-- coverage:end -->
+
+**What was measured.** Whether a report holds enough to write the program again. The twelve programs in
+[`bench/rebuild/`](bench/rebuild/) (eight in C, two in C++, one in Rust, one in Go) are small, stripped, and nothing in
+maid was tuned on them. maid reads each with the local 9B. Claude Sonnet 5.5, a hosted model that is shown only the
+program's name and maid's report, shortened to 26,000 characters, writes it again. The rewrite is run on the same 40
+inputs as the original, and a run counts only when the output and the exit status are exactly the same. So nobody grades
+anything, and one wrong detail can fail many runs: read the score as a way to compare reports, not as the share of a
+program that is explained.
+
+**What it shows so far.** The reports carry too little: from the source code the same model gets every run right. They
+do hold more than the bare 9B gets out of Ghidra's C code: 19 points more (95% interval 9 to 32). The changes of 21
+December did not help. The score is 7 points lower than before, and the interval, -18 to 4, includes no change.
+
+**What is not measured yet.** Since 25 December a report also says what each function takes, returns and changes, and
+what each command-line option does (x86-64 programs, not Go). Plain code works this out, not a model. The test with
+Sonnet has not been run on those reports. The one number there is comes from an outside review: another model rebuilt
+the eight C programs from that description, and for five of them the strings in the file, and 311 of 320 runs matched.
+From the reports of 16 December Sonnet got 104 and 100 of the same 320. We scored the review's rebuilds again and got the
+same 311, but the rebuilding was done once, by a model that had read a one-line summary of each program. It is a good
+sign and not yet a result.
+
+**What is weak about it.** Twelve small programs make the intervals wide. When a report was shortened for these rounds, a
+summary of more than about 2,600 characters was left out whole, and the lists of 21 December stand in the summary, so
+that version may score lower than it should. We tried five real tools too, and there the test says nothing: they are too
+long to write again in one answer, and a report did about as well as the program's name alone.
+
+**To add a point:** copy the scores into [docs/paper/data/rebuild/](docs/paper/data/rebuild/), append a row to
+[coverage-history.csv](docs/paper/data/coverage-history.csv) and run `python scripts/coverage_chart.py`.
+
 ## What a report looks like
 
 An excerpt from a real run of the 9B on `rle`, a 13-function run-length coder in
@@ -188,8 +243,8 @@ Data: [docs/paper/data/frontier/](docs/paper/data/frontier/).
   20 to 120 functions each, built for Linux; the four test programs are smaller still. Nothing here says how maid
   does on large, C++, Windows or obfuscated code. The hosted model has only been measured on the four.
 - **Kept-true is not coverage.** A report that says less scores higher on "kept claims true".
-  How much of each program the claims actually explain is the other half of the measure, and the
-  new benchmark scores it alongside truth.
+  How much of a program a report holds is the other half, and it is still low: see
+  [the rebuild test](#how-much-of-a-program-it-covers-and-how-that-is-changing).
 - **The graders are Claude models**, the same family as the hosted writer, and a claim's style
   can hint at which model or version wrote it. One person checked 30 of the 9B's claims on the four small
   programs; no person has checked the hosted claims or those on the real tools yet.

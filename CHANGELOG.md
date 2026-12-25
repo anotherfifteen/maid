@@ -70,13 +70,16 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 - The README charts how many of maid's claims are true on real programs, by version of its defaults:
   `scripts/accuracy_chart.py` counts the graded claims named in `docs/paper/data/accuracy-history.csv`, and a test fails
   when chart and claims disagree. The technical report has a new section on the fifteen real tools and the goal of 90%.
+- The README charts how much of a program can be rebuilt from maid's report, by version: `scripts/coverage_chart.py` counts the
+  scores in `docs/paper/data/rebuild/` that `docs/paper/data/coverage-history.csv` names. First results of the rebuild test
+  in docs/ACCURACY.md: 25% of runs match the original with the reports of 16 December, 19% with those of 21 December, no
+  clear difference; reports with the computed description are not measured yet.
 - `--claims picked` (experimental, off): `--claims plain`, and for the kinds of claim code can compute the writer no
   longer writes the sentence. Each function, and each part of a long one, gets a `facts.view` record (`facts.py`): one
   line per call with the values it receives and the branch outcome every path to it takes, and one per constant
   returned on a branch outcome. The writer names lines by address and code writes those claims from the lines. Half
   the false claims on unread tools were conditions, call arguments and return values the 9B misread although the
   computed values were in its prompt. Not measured on a model yet.
-
 - Every fact in the knowledge base records its file, command, maid version and commit, run and evidence; every change is a numbered
   revision. `maid kb log`, `verify`, `conflicts`, `undo`, `forget` and `holdout`; `--kb FILE|off` on `run` and `worker`. The report says
   which revision a run read and what it took from it.
