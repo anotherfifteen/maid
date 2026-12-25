@@ -139,7 +139,10 @@ def test_a_function_that_always_exits_never_returns(prog):
     p = morefacts.program(prog.b, prog.tools.name)
     assert prog.f("die").lo in p.noreturn
     assert prog.f("xmalloc").lo not in p.noreturn and prog.f("main").lo not in p.noreturn
-    assert "never returns: every path in it exits or aborts" in prog.line("xmalloc", "<die>")
+    assert "never returns: no path in it reaches a return" in prog.line("xmalloc", "<die>")
+    # a function that only loops forever never returns, and the note does not say that it exits
+    assert prog.f("spin").lo in p.noreturn
+    assert "never returns: no path" in prog.line("serve", "<spin>") and "exit" not in prog.line("serve", "<spin>")
 
 
 def test_tail_call(prog):
@@ -168,9 +171,21 @@ def test_fixed_addresses(prog):
     name = prog.line("first_of_name", "<name>")
     assert "holds a pointer, used as an address at" in name
     limit = prog.line("get_limit", "<limit>")
-    assert "never stored to directly: initial value 0x1000" in limit
+    assert "never stored to directly: initial value 0x75bcd15" in limit
     verbose = prog.line("straight", "<verbose>")
     assert "1-byte value, not a pointer" in verbose
+
+
+def test_a_call_or_a_division_through_an_address_is_not_a_store(prog):
+    """`call [hook]` and `idiv dword ptr [divisor]` name the address first and only read it."""
+    p = morefacts.program(prog.b, prog.tools.name)
+    text = prog.text("through_hook")
+    assert "hook" in text
+    data = {n: addr for addr, (n, _) in prog.b.data_symbols.items()}
+    for sym in ("hook", "divisor"):
+        note = p.globals.get(data[sym], "")
+        assert "stored to at" not in note and "changed in place" not in note, (sym, note)
+    assert "changed in place" in p.globals.get(data["counter"], "")  # counter++ does write
 
 
 def test_open_flags():

@@ -15,7 +15,8 @@
 int counter;
 char *name;
 char verbose;
-long limit = 4096;
+long limit = 123456789;  /* not a value that could be read as a code address */
+int divisor = 7;
 static volatile int got_signal;
 
 NOINLINE void die(const char *msg) { fputs(msg, stderr); exit(2); }
@@ -36,6 +37,10 @@ NOINLINE int open_log(const char *path) { return open(path, O_WRONLY | O_CREAT |
 NOINLINE int straight(int a) { if (a > 3) return a + verbose; return a - 1; }
 NOINLINE int first_of_name(void) { return name ? name[0] : 0; }
 NOINLINE long get_limit(void) { return limit; }
+int (*hook)(int, int) = two;
+NOINLINE void spin(void) { for (;;) counter++; }
+NOINLINE void serve(int n) { if (n) spin(); }
+NOINLINE int through_hook(int a) { return hook(a, 2) + counter / divisor; }
 static NOINLINE void bump(void) { counter++; }
 NOINLINE int after_call(int x) { bump(); return x + 1; }
 NOINLINE int depth(int n) { return n <= 0 ? 0 : 1 + depth(n - 1) + counter; }
@@ -49,7 +54,7 @@ int main(int argc, char **argv) {
     char *buf = xmalloc(64);
     int n = no_args() + tail(argc) + three(buf, "x", 3) + interrupted() + would_block() + is_dir(".")
         + count_spaces(argv[0]) + is_quote(argv[0]) + straight(argc) + first_of_name() + (int)get_limit()
-        + after_call(argc) + depth(argc) + ignores(5, 7) + first_only(argc, 9);
+        + through_hook(argc) + after_call(argc) + depth(argc) + ignores(5, 7) + first_only(argc, 9);
     stop_child(getpid());
     n += open_log("/dev/null");
     if (got_signal) die("signal\n");

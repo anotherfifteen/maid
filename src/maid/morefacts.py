@@ -471,7 +471,6 @@ def _arity(b, p: Program, f, name, depth: int = 0) -> int | None:
 _PTR = re.compile(r"(byte|word|dword|qword|xmmword|ymmword) ptr ")
 _WIDTH = {"byte": 1, "word": 2, "dword": 4, "qword": 8, "xmmword": 16, "ymmword": 32}
 _IN_PLACE = ("add", "sub", "inc", "dec")
-_KEEPS = ("cmp", "test", "push", "bt")
 
 
 def _reg_width(reg: str) -> int | None:
@@ -505,6 +504,18 @@ class _Glob:
     deref: int | None = None  # where the loaded value is used as an address
     taken: bool = False  # its address goes somewhere (lea, an immediate): it may be written through a pointer
     indexed: bool = False  # used as the base of an array access
+
+
+def _stores(b, ins) -> bool:
+    """Whether the instruction writes its memory operand. Asked of the decoder, not read off the operand
+    order: `call [0x4000]`, `jmp [0x4000]` and `div dword ptr [0x4000]` name the address first and only read it."""
+    try:
+        dec = ix.Decoder(64 if b.bitness == 64 else 32, b.read(ins.addr, ins.length), ip=ins.addr)
+        stack = (ix.Register.RSP, ix.Register.ESP, ix.Register.SP)  # a call or push also writes the stack
+        return any(m.access in _ANY_WRITE and m.base not in stack
+                   for m in ix.InstructionInfoFactory().info(dec.decode()).used_memory())
+    except Exception:  # noqa: BLE001 - not decodable here: say nothing was stored
+        return False
 
 
 def _globals(b, name) -> dict[int, str]:
@@ -541,7 +552,7 @@ def _globals(b, name) -> dict[int, str]:
                 w = _WIDTH[m[1]] if m else (_SSE_WIDTH.get(mn) or _reg_width(other))
                 if w:
                     st.widths.add(w)
-                if first and mn not in _KEEPS and len(ops) >= 1:
+                if _stores(b, ins):
                     st.writes.append(ins.addr)
                     if mn in _IN_PLACE:
                         st.in_place.append(ins.addr)
@@ -574,7 +585,8 @@ def _globals(b, name) -> dict[int, str]:
         if st.in_place:
             parts.append(f"changed in place at {st.in_place[0]:#x}")
         if only:
-            parts.append("only " + ", ".join(str(c) for c in only) + " stored")
+            top = 1 << (8 * w) if w <= 8 else 0  # 0xffffffff in a 4-byte variable is also -1: show both
+            parts.append("only " + ", ".join(f"{c:#x} ({c - top})" if top and c >= top >> 1 else str(c) for c in only) + " stored")
         elif not st.writes and not st.taken:
             if sec(a).name == ".data":
                 raw = b.read(a, w) if w <= 8 else b""
@@ -846,7 +858,8 @@ def notes(b, f, insns: list, name, linux: bool = True) -> dict[int, list[str]]:
                                   for i in _insns(b, p, g).values()):
                     continue  # a split-off part of this function that jumps back in: not a call
                 if g.lo in p.noreturn:
-                    add(ins.addr, "never returns: every path in it exits or aborts")
+                    # not "exits": a function that only loops forever never returns either
+                    add(ins.addr, "never returns: no path in it reaches a return")
                 n = arity(b, g, name)
                 if n is not None:
                     add(ins.addr, "reads no argument registers" if n == 0 else f"reads only {', '.join(_ARG_NAMES[:n])}")

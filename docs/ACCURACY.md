@@ -970,7 +970,7 @@ the model was guessing (`morefacts.py`):
 - a note for about 75 more glibc imports that had none, and "address of X taken, not called here" where a
   function is passed as a handler;
 - how many argument registers a function of the program reads before it writes them, that a function never
-  returns because every path in it exits, and that a jump out of a function is a tail call;
+  returns (no path in it reaches a return), and that a jump out of a function is a tail call;
 - on a call line, `{args: ...}` names only the registers the callee reads. The blind repeat run had three
   false claims that passed "the first argument (rdi)" to a function that takes none: a compiler that knows the
   callee leaves rdi alone loads it early, for the call after;
