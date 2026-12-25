@@ -640,6 +640,8 @@ class Spend:
         self.path, self.cap, self.price = path, cap, _price(model)
         if cap is not None and self.price is None:
             raise SystemExit(f"no price known for {model!r}: a cap cannot be kept (maid.hosted.PRICES)")
+        if cap is not None and not path:
+            raise SystemExit("--max-dollars needs --spend-file: without it nothing spent is remembered")
 
     def spent(self) -> float:
         if not self.path or not os.path.exists(self.path):
@@ -670,6 +672,14 @@ class Spend:
         with open(tmp, "w") as f:
             json.dump(d, f)
         os.replace(tmp, self.path)
+
+
+def dollars(text: str) -> float:
+    """A cap: nan and inf would never stop anything."""
+    x = float(text)
+    if not 0 < x < float("inf"):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a cap in dollars")
+    return x
 
 
 class BudgetReached(Exception):
@@ -744,8 +754,15 @@ def one_rebuild(a, p: str, d: str, ctx: int) -> None:
         spend = getattr(a, "spend", None)
         if spend:
             spend.check(sum(counter(a.endpoint, m["content"]) + 8 for m in msgs), mt)
-        reply, tin, tout = chat(a.endpoint, msgs, model=a.model_name, max_tokens=mt, timeout=a.timeout,
-                                key_env=a.key_env, seed=a.seed, api=api)
+        try:
+            reply, tin, tout = chat(a.endpoint, msgs, model=a.model_name, max_tokens=mt, timeout=a.timeout,
+                                    key_env=a.key_env, seed=a.seed, api=api)
+        except urllib.error.HTTPError:
+            raise  # refused: nothing was written, nothing is billed
+        except (Exception, KeyboardInterrupt):
+            if spend:  # sent, and the answer lost: it may be billed in full, so it counts as the worst case
+                spend.add(sum(counter(a.endpoint, m["content"]) + 8 for m in msgs), mt)
+            raise
         if spend:
             spend.add(tin, tout)
         log.append({"round": rnd, "reply": reply, "material_chars": len(msgs[1]["content"]), "max_tokens": mt,
@@ -810,11 +827,14 @@ def run_rebuilt(d: str, case: dict) -> dict:
 def compare_one(d: str, cs: list[dict]) -> dict:
     src = next((os.path.join(d, n) for n in ("main.c", "main.py") if os.path.exists(os.path.join(d, n))), None)
     res = {"code": bool(src), "compiled": False, "cases": len(cs), "pass": 0, "by_kind": {}, "fails": []}
-    if not os.path.exists(os.path.join(d, "done.json")) and os.path.exists(os.path.join(d, "error.json")):
-        # the harness or the server failed (a missing report, a refused request): not the model's
-        # score, so no rate; score lists the program as missing
-        with open(os.path.join(d, "error.json")) as f:
-            return {"harness_error": json.load(f).get("error", "?"), "cases": len(cs)}
+    if not os.path.exists(os.path.join(d, "done.json")):
+        # the harness or the server failed (a missing report, a refused request), or the cap stopped the run
+        # here: not the model's score, so no rate; score lists the program as missing
+        if os.path.exists(os.path.join(d, "error.json")):
+            with open(os.path.join(d, "error.json")) as f:
+                return {"harness_error": json.load(f).get("error", "?"), "cases": len(cs)}
+        if not src:
+            return {"harness_error": "not run", "cases": len(cs)}
     if not src:
         res["rate"] = 0.0
         return res
@@ -1005,7 +1025,7 @@ def main(argv=None) -> None:
     rb.add_argument("--allow-remote", action="store_true")
     rb.add_argument("--api", choices=["openai", "anthropic"], default="openai",
                     help="openai: a local llama-server (default); anthropic: the Messages API (paid)")
-    rb.add_argument("--max-dollars", type=float, help="stop before a call could take the run's spend past this")
+    rb.add_argument("--max-dollars", type=dollars, help="stop before a call could take the run's spend past this")
     rb.add_argument("--spend-file", help="where the run's spend is kept, shared by every arm and program")
     cp = sub.add_parser("compare"); cp.add_argument("--rebuilt", required=True)
     cp.add_argument("--cases", default=os.path.join(HERE, "build", "cases"))

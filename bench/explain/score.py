@@ -1,8 +1,9 @@
 """Scores the explain test (PLAN.md; written before any run).
 usage: score.py OUT VERDICTS.jsonl      OUT holds sheet.json and the key (extract.py)
-verdicts: one JSON object a line: {"id": "g12", "true": true|false|null, "effect": true|false, "why": "...", "record": true if the
+verdicts: one JSON object a line: {"id": "4f0c1a-12", "true": true|false|null, "effect": true|false, "why": "...", "record": true if the
 computed record itself is wrong}. true null: it cannot be settled, which counts as false. effect: for a sentence about an option.
-Opens the key: run it only after every verdict is saved."""
+An id begins with a hash of its sheet, so verdicts on another sheet are refused. Opens the key: run it only after every
+verdict is saved."""
 import json
 import os
 import random
@@ -40,13 +41,15 @@ def main(out: str, vfile: str) -> None:
         key = json.load(f)
     with open(vfile) as f:
         verdicts = {v["id"]: v for v in map(json.loads, filter(str.strip, f))}
+    if other := [i for i in verdicts if i not in key["rows"]]:
+        sys.exit(f"{len(other)} verdicts are on another sheet than this key's: {other[:5]}")
     if missing := [i for i in key["rows"] if i not in verdicts]:
         sys.exit(f"{len(missing)} sentences have no verdict yet: {missing[:5]}")
     x = result(key, verdicts)
     names = {"option": "option paths, shown", "program": "program report, shown", "held": "held back by the judge", "rollup": "the run's own rollup claims"}
     for s, rs in x["of"].items():
-        print(f"{names[s]:28s} {sum(r['true'] for r in rs)}/{len(rs)} true = {share(rs):.1%}; not settled {sum(r['open'] for r in rs)}, "
-              f"the record was wrong {sum(r['record'] and not r['true'] for r in rs)}")
+        print(f"{names[s]:28s} {sum(r['true'] for r in rs)}/{len(rs)} true = {share(rs):.1%}; not settled {sum(r['open'] for r in rs)} "
+              f"({sum(r['true'] or r['open'] for r in rs) / max(1, len(rs)):.1%} true if those are), the record was wrong {sum(r['record'] and not r['true'] for r in rs)}")
     print(f"options with a true sentence on their effect: {x['explained']:.0%} of {x['options']} drawn")
     print(f"both shown parts, tools resampled: {x['interval'][0]:.1%} to {x['interval'][1]:.1%}")
     for part, v in x["verdict"].items():

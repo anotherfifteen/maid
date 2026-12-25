@@ -44,15 +44,19 @@ stack status stderr stdout tail takes test tests text than that the them then th
 way ways what when where whether which while with without write writes""".split())
 
 
+_STRING = r'"(?:[^"\\]|\\.)*"'  # skipped: a program's text may say ", only when " too
+
+
 def shorter(text: str, room: int) -> str:
     """The line with fewer of its conditions: each is needed, so what is left still holds."""
-    head, sep, when = text.partition(", only when ")
     if len(text) <= room:
         return text
-    if not sep:
+    at = next((m.start() for m in re.finditer(_STRING + "|, only when ", text) if m[0][0] == ","), None)
+    if at is None:
         return re.sub(r"^(v\d+ is ).*", r"\1a value too long to write out", text)
+    head, sep, when = text[:at], ", only when ", text[at + len(", only when "):]
     depth, cuts = 0, []
-    for m in re.finditer(r"[()]| and ", when):
+    for m in re.finditer(_STRING + r"|[()]| and ", when):
         depth += {"(": 1, ")": -1}.get(m[0], 0)
         if m[0] == " and " and depth == 0:
             cuts.append(m.start())

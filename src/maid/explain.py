@@ -9,13 +9,15 @@ lines, and notes review marked sure.
 Nothing here changes a claim of the run: it comes after the analysis and after spec.py, and is kept in a table
 of its own. A sentence is shown when it passes
 
-1. the validator every claim passes, with exact quotes from the records it cites;
+1. the validator every claim passes, with exact quotes from the records it cites, held to the rules for a
+   claim about behaviour whatever kind the model calls it; a guess (a hypothesis) is not shown;
 2. for an option, two checks of its own: the claim names the option and cites its path, and a line that runs
-   only without the option is not told as what the option does;
-3. the judge, asked about the records the writer read: how sure it is that every part is right must reach KEEP,
-   the bar for a claim marked sure (unsure.py).
+   only without the option is told as that, or as what the option stops;
+3. the judge, asked about the records the writer read, with every line the sentence cites in view: how sure it
+   is that every part is right must reach KEEP, the bar for a claim marked sure (unsure.py). A judge that
+   should give a score and does not passes nothing. One that never gives any (a hosted model) says yes or no.
 
-What fails is kept in the table with its score and counted in the report, not shown.
+What fails is kept in the table with its score and the reason, and counted in the report, not shown.
 """
 
 from __future__ import annotations
@@ -31,14 +33,16 @@ from typing import Any
 
 from . import bottomup, codejudge, libsigs
 from .agent import TaskContext, run_agent
+from .binary import escape
 from .db import connect, from_db, get_meta, set_meta, tx
 from .evidence import EvidenceStore
 from .limits import TOKENS_PER_CLAIM, load as load_limits
-from .llm import ModelError, ModelUnavailable, fit_evidence
+from .llm import ModelError, ModelUnavailable, fit_evidence, usage_of
 from .outside import PURE, Option, Row
 from .spec import shorter
 from .unsure import SURE
 from .validator import Validator, Verdict, norm
+from .verify import cited_lines
 
 VERSION = "1"
 KEEP = SURE
@@ -47,6 +51,9 @@ SECONDS = 3600.0  # for both; what is left over is counted
 RECORD = 3800  # characters: a record is shown to the writer up to 4,000
 MAX_OPTIONS, MAX_STEPS = 60, 8
 CONTRACTS = 3  # contracts shown beside an option's path
+SPELLINGS = 6  # of one option, in its record and its task
+# How an option may be spelled where the task names it: outside the fence around the sample's own text.
+_NAME = re.compile(r"""--?[^\s"'`<>\\\x00-\x20\x7f-\U0010ffff]{1,60}|the word "[\w-]{1,60}(?:\.\.\.)?\"""", re.A)
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS explained(
     part TEXT NOT NULL CHECK(part IN ('option', 'program')),
@@ -63,8 +70,8 @@ OPTION_CARD = (
     "Explain the command-line option {who} for someone who must write a program that behaves the same. Say what giving it "
     "changes in what the program reads, does, writes, prints or returns: follow the option.path record from where the "
     "option is read, through the variable it sets, to the lines that depend on that variable. " + READING +
-    "\"with {first}\" marks what runs only if the option was given, \"not with {first}\" what runs only if it was not. Name "
-    "the option in every claim, cite the option.path line each claim rests on, and leave out what the lines do not show. "
+    "\"with {first}\" marks what runs only if the option was given, \"not with {first}\" what runs only if it was not: say "
+    "of such a line what {first} stops, or what happens without {first}. Name the option in every claim, cite the option.path line each claim rests on, and leave out what the lines do not show. "
     "The help text says what is meant; to say that something is printed, written or opened, cite the call line too.")
 PART_CARD = ("Explain one part of this program for someone who must write a program that behaves the same: {ask} " + READING +
              "Say it in the order it happens, with the exact texts, numbers and conditions the records give. Leave out "
@@ -85,34 +92,108 @@ class _NoTools:
     plain = False
 
 
-class OptionCheck:
-    """The validator, and for an option the two mistakes code can see in a claim about its path."""
+class Check:
+    """The validator, holding a claim of any kind to the rules for one about behaviour."""
 
-    def __init__(self, v: Validator, ev: str, names: list[str]):
-        self.v, self.ev, self.names = v, ev, names
+    def __init__(self, v: Validator):
+        self.v = v
 
     def check(self, claim: object) -> Verdict:
         got = self.v.check(claim)
+        if got.ok and got.claim["kind"] not in ("behavior", "hypothesis"):
+            strict = self.v.check({**got.claim, "kind": "behavior"})
+            if not strict.ok:
+                return strict
+            if strict.claim["kind"] == "hypothesis":
+                got.claim["kind"] = "hypothesis"
+        return got
+
+
+# A claim's own words are read with its quotes taken out and the option written as GIVEN.
+GIVEN = "\x01"
+_KIND = r"(?:\s+(?:option|flag|switch|argument|word|command|subcommand|mode))?"
+_BE = r"(?:is|was|are|were|be|has\s+been|have\s+been|had\s+been)"
+_ABSENT = re.compile(  # the option was not given
+    rf"(?i)\b(?:without|unless|omitting|lacking|no|neither|(?:in\s+the\s+)?absence\s+of|not\s+(?:giving|using|passing|setting|given|passed|with))\s+"
+    rf"(?:(?:the|an?|any|giving|using|passing|setting|command[- ]line|long|short)\s+)*(?:(?:option|flag|switch|argument|word|command|subcommand|mode)\s+)?{GIVEN}"
+    rf"|{GIVEN}{_KIND}\s+(?:{_BE}\s*(?:n't|not|never|absent|omitted|missing|left\s+out|unset|off)\b|not\s+(?:given|set|used|passed|present|specified))")
+_ELSE = re.compile(r"(?i)\b(?:otherwise|by\s+default|normally)\b")  # the same, in a clause that does not name the option
+_STOPS = re.compile(  # what is said not to happen
+    r"(?i)\b(?:do(?:es)?|did|will|would|is|are|was|were|be|can|could)\s*(?:n't|not|never|no\s+longer)\b|\b(?:cannot|never|no\s+longer)\b|"
+    r"\b(?:suppress(?:es|ing)?|disabl(?:es?|ing)|prevent(?:s|ing)?|skip(?:s|ping)?|omit(?:s|ting)?|avoid(?:s|ing)?|silenc(?:es|ing)|bypass(?:es|ing)?|"
+    r"inhibit(?:s|ing)?|stop(?:s|ping)?|hid(?:es?|ing))\b|\b(?:turn|switch)(?:s|es|ing)?\s+off\b|\bleav(?:es?|ing)\s+out\b|"
+    r"\b(?:is|are|was|were|be|being|been|gets?)\s+(?:\w+ly\s+)?(?:suppressed|disabled|prevented|skipped|omitted|avoided|silenced|bypassed|inhibited|"
+    r"stopped|hidden|dropped|left\s+out|turned\s+off|switched\s+off)\b")
+_ASIDE = re.compile(rf"(?i)\b(?:when|if|while|until|because|since|after|before|once|where|which|that|who|whose|as\s+long\s+as|instead\s+of|rather\s+than)\b"
+                    rf"(?:(?!{GIVEN})[^,.;:])*(?=[,.;:]|$)")
+_HOW = re.compile(r"0x[0-9a-f]+: (not with|with|depends on) ")
+
+
+def _spelled(names: list[str]) -> re.Pattern:
+    """An option as a sentence may write it: --file= is also --file and --file=NAME, a word may stand in quotes."""
+    dashed, words = [], []
+    for n in sorted(names, key=len, reverse=True):
+        if n.startswith("-"):
+            some = n.endswith("...")
+            n = n.removesuffix("...")
+            dashed.append(re.escape(n.rstrip("=") or n) + (r"[\w-]*(?:\.\.\.)?" if some else "") + (r"(?:=(?:<[^<>]*>|[\w.-]*\w)?)?" if n.endswith("=") else ""))
+        else:
+            words.append(re.escape(n.split('"')[1].removesuffix("...")))
+    said = [rf"(?<![\w-])(?:{'|'.join(dashed)})(?![\w-])"] if dashed else []
+    if words:
+        w, kind = "|".join(words), "word|command|subcommand|mode|action|argument|option|keyword"
+        said += [rf"\b(?:{kind})\s+[\"'`]?(?:{w})[\"'`]?(?![\w-])", rf"(?<![(\w,])(?<!, )[\"'`](?:{w})[\"'`]", rf"(?<![\w-])(?:{w})(?=\s+(?:{kind})\b)"]
+    return re.compile("|".join(said))
+
+
+class OptionCheck(Check):
+    """And for an option, the two mistakes code can see in a claim about its path."""
+
+    def __init__(self, v: Validator, ev: str, names: list[str]):
+        super().__init__(v)
+        self.ev, self.names, self.spelled = ev, names, _spelled(names)
+
+    def check(self, claim: object) -> Verdict:
+        got = super().check(claim)
         if got.ok and (why := self._wrong(got.claim)):
             return Verdict(False, got.claim, [why])
         return got
 
+    def _cited(self, c: dict) -> tuple[bool, set[str]]:
+        """Whether the claim cites the option's path, and how the lines it cites hang on the option. A line of another
+        record at an address on the path hangs on it in the same way."""
+        rec, on, how = self.v.store.get(self.ev), False, set()
+        far = {int(a): h for a, h in (rec["result"] or {}).get("how", {}).items()} if isinstance(rec["result"], dict) else {}
+        for ci in c["cites"]:
+            of = self.v.store.get(ci["ev"])
+            for ln in of["text"].splitlines():
+                if norm(ci["quote"]) not in norm(ln):
+                    continue
+                if ci["ev"] == self.ev:
+                    on = True
+                    how |= {m[1]} if (m := _HOW.match(ln)) else set()
+                elif m := re.match(r"(0x[0-9a-f]+): ", ln):
+                    how |= {far[int(m[1], 16)]} & {"with", "not with", "depends on"} if int(m[1], 16) in far else set()
+        return on, how
+
     def _wrong(self, c: dict) -> str | None:
-        text, who = c["claim"], "|".join(re.escape(n) for n in sorted(self.names, key=len, reverse=True))
-        if not re.search(rf"(?<![\w-])(?:{who})(?![\w-])", text):
-            return f"name the option ({self.names[0]}) in the claim"
-        rec = self.v.store.get(self.ev)
-        rows = [ln for ln in rec["text"].splitlines() if any(ci["ev"] == self.ev and norm(ci["quote"]) in norm(ln) for ci in c["cites"])]
-        if not rows:
+        first = self.names[0]
+        own = self.spelled.sub(GIVEN, c["claim"])
+        own = re.sub(rf"[\"'`]{GIVEN}[\"'`]", GIVEN, own)
+        own = re.sub(r'"(?:[^"\\]|\\.)*"|`[^`]*`', '""', own)
+        if GIVEN not in own:
+            return f"name the option ({first}) in the claim"
+        on, how = self._cited(c)
+        if not on:
             return f"cite the line of {self.ev} (the option's path) that the claim rests on"
-        without = re.search(r"(?i)\b(?:without|unless|omit\w*|absent|lacks?|lacking|leav\w+ out|(?:is|was|are) (?:not|n't)|isn't|wasn't|not (?:given|set|used|passed|specified)|"
-                            r"no|not|never|disabl\w*|suppress\w*|skip\w*|prevent\w*|avoid\w*|stops?|instead|turns? off|otherwise|by default)\b", text)
-        how = {m[1] for ln in rows if (m := re.match(r"0x[0-9a-f]+: (with|not with|depends on) -", ln))}
-        plain = any(not re.match(r"0x[0-9a-f]+: (?:with|not with|depends on|help for) -", ln) for ln in rows)
-        if how == {"not with"} and not plain and not without:
-            return f"the lines cited run only when {self.names[0]} was NOT given: say what the program does without it, or what the option stops"
-        if "not with" not in how and (m := re.search(rf"(?i)\b(?:without|unless|if not)\s+(?:the\s+)?(?:option\s+)?[`'\"]?(?:{who})(?![\w-])", text)) and how == {"with"}:
-            return f"the lines cited run only when {self.names[0]} was given, and the claim says \"{m[0]}\""
+        absent = bool(_ABSENT.search(own)) or any(_ELSE.search(x) and GIVEN not in x for x in re.split(r"[,.;:]| and | but ", own))
+        if "not with" in how and not absent:
+            main = _ASIDE.sub(" ", own)  # "when no line is left" says nothing of the option
+            if not any(GIVEN in x and _STOPS.search(x) for x in re.split(r"[.;]", main)):
+                return (f"a line cited runs only when {first} was NOT given (\"not with {first}\"): say what the program does without {first}, "
+                        f"or what {first} stops; cite the whole line if you meant another one")
+        if absent and how == {"with"}:
+            return f"the lines cited run only when {first} was given, and the claim is about what happens without it"
         return None
 
 
@@ -170,6 +251,10 @@ class Maker:
     def _lib(self, text: str) -> str:
         return re.sub(r"\bcall (\w+)\(", lambda m: f"call {self.plt.get(m[1], m[1])}(", text)
 
+    def fit(self, x: Option) -> list[str]:
+        """The option's spellings a task may name: none that is several words, or that speaks to a judge."""
+        return [n for n in x.names if _NAME.fullmatch(n) and not codejudge.addressed([f"<{re.sub('[-=._:]+', ' ', n)}>"])]
+
     def _row(self, r: Row, lead: str = "") -> str:
         return shorter(self._lib(f"{r.at:#x}: {lead}{r.text}{r.when}"), 420) + f" [in {r.func}]"
 
@@ -189,20 +274,25 @@ class Maker:
         return sorted(n, key=lambda lo: (lo == self.main, -n[lo], lo))
 
     def option(self, x: Option) -> Job | None:
-        does, later = sorted(x.does, key=lambda r: r.rank), sorted(x.decides, key=lambda r: r.rank)
-        if not does and not later:
+        does, later, names = sorted(x.does, key=lambda r: r.rank), sorted(x.decides, key=lambda r: r.rank), self.fit(x)
+        if not names or not does and not later:
             return None
-        who, first = ", ".join(x.names) + (f" (takes {x.value})" if x.value else ""), x.names[0]
+        who, first = ", ".join(names[:SPELLINGS]) + (f" and {len(names) - SPELLINGS} more spellings" if len(names) > SPELLINGS else ""), names[0]
+        who += f" (takes {x.value})" if x.value else ""
         on = self._on_path(does + later)
         ways = [w for lo in on[:8] if (w := self._way(lo))]
         text = _fit([f"; the path of option {who} through the code"], [
-            ("what the help text says about it", [f'{r.at:#x}: help for {first}: "{r.text.strip()[:240]}"' for r in {r.text: r for r in x.help}.values()][:4]),
+            ("what the help text says about it", [f'{r.at:#x}: help for {first}: "{escape(r.text.strip()[:240])}"' for r in {r.text: r for r in x.help}.values()][:4]),
             ("what the program does on reading it", [self._row(r, f"{first}: ") for r in does[:24]]),
             ("what depends on it later", [self._row(r, r.how.format(first) + ": ") for r in later[:30]]),
             ("how main gets to the functions named", [f"; {w}" for w in ways])])
-        ev = self.store.put(PATH, VERSION, {"option": first}, text, {"names": x.names, "functions": on[:12]})
+        how: dict[int, str] = {}  # how the code at an address hangs on the option, for a claim that cites it in another record
+        for r in later:
+            h = m[1] if (m := re.match(r"(not with|with|depends on) ", r.how)) else ""
+            how[r.at] = h if how.get(r.at, h) == h else "depends on"
+        ev = self.store.put(PATH, VERSION, {"option": first}, text, {"names": names, "functions": on[:12], "how": {str(a): h for a, h in how.items()}})
         contracts = [self.contract[lo] for lo in on if lo in self.contract and lo != self.main][:CONTRACTS]
-        return Job("option", who, OPTION_CARD.format(who=who, first=first), [*reversed(contracts), ev], list(x.names), 4)
+        return Job("option", who, OPTION_CARD.format(who=who, first=first), [*reversed(contracts), ev], names, 4)
 
     def _part(self, name: str, groups: list[tuple[str, list[str]]]) -> str | None:
         text = _fit([f"; {name}"], groups)
@@ -240,9 +330,9 @@ class Maker:
 
         opts = []
         for x in o.options:
-            r = next(iter(x.help or sorted(x.does, key=lambda r: r.rank)), None)
-            if r is not None:
-                opts.append(f'{r.at:#x}: option {", ".join(x.names)}: ' + (f'"{r.text.strip()[:160]}"' if x.help else shorter(self._lib(r.text + r.when), 160)))
+            r, names = next(iter(x.help or sorted(x.does, key=lambda r: r.rank)), None), self.fit(x)
+            if r is not None and names:
+                opts.append(f'{r.at:#x}: option {", ".join(names[:SPELLINGS])}: ' + (f'"{escape(r.text.strip()[:160])}"' if x.help else shorter(self._lib(r.text + r.when), 160)))
         add("What it is for and how it is called", "what the program is for, the arguments it expects, and what happens when they are "
             "missing or wrong.", [self._part("how the program is called", [*self._group("Help text"), ("its options", opts)])])
         add("What it reads", "which files, streams and environment variables it reads, and the format it expects.",
@@ -263,39 +353,87 @@ class Maker:
 
 
 # ---------------------------------------------------------------- asking
-def _judge(store: EvidenceStore, model: Any, claims: list[dict], evs: list[str]) -> list[tuple[bool | None, dict]]:
-    """(passes, the score and whose it is) per claim. The records the writer read are the evidence, the one the
-    job is about first. As in codejudge.judge, what the program's own text says for a claim does not count for it."""
-    texts = [store.preview(e, 4000) for e in reversed(evs)]
-    if codejudge.usable(model):
-        room = min(codejudge.CODE_CHARS, int(model.judge_chars(64, 400))) if hasattr(model, "judge_chars") else codejudge.CODE_CHARS
-        views = [texts, [codejudge.hidden(x) for x in texts]] if codejudge.addressed(texts) else [texts]
+def _view(store: EvidenceStore, c: dict, texts: list[str], room: int, plain=lambda t: t) -> tuple[str, bool]:
+    """(the records for the judge within the room, whether every line the claim cites is whole in them). When cutting each
+    to its share loses one, the lines cited go first."""
+    cited = [ln for ci in c["cites"] for ln in (store.get(ci["ev"]) or {"text": ""})["text"].splitlines() if norm(ci["quote"]) in norm(ln)]
+    out = ""
+    for first in ([], cited_lines(store, [c], around=1)):
+        out = fit_evidence([plain(t) for t in [*first, *texts]], room)
+        if all(plain(ln) in out for ln in cited):
+            return out, True
+    return out, False
+
+
+def _judge(store: EvidenceStore, model: Any, claims: list[dict], evs: list[str], loud: list[str] = []) -> list[tuple[bool, dict]]:
+    """(shown, its score or why not) per claim. The records the writer read are the evidence, the one the job is about
+    first. As in codejudge.judge, what the program's own text says for a claim does not count for it; loud: names in
+    the program that speak to a judge, which stand in these records without the marks a string has."""
+    texts, scored = [store.preview(e, 4000) for e in reversed(evs)], codejudge.usable(model)
+    room = min(codejudge.CODE_CHARS, int(model.judge_chars(64, 400))) if hasattr(model, "judge_chars") else codejudge.CODE_CHARS
+    heard = [n for n in loud if any(n in t for t in texts)]
+
+    def bare(t: str) -> str:
+        for n in heard:
+            t = t.replace(n, "(name hidden)")
+        return codejudge.hidden(t)
+
+    views = [lambda t: t, bare] if heard or codejudge.addressed(texts) else [lambda t: t]
+    out: list[tuple[bool, dict]] = []
+    for c in claims:
+        if c.get("kind") == "hypothesis":
+            out.append((False, {"held": "a guess, not something the code shows"}))
+            continue
+        whole, got = True, []
+
+        def shown(share: int, plain) -> str:
+            nonlocal whole
+            text, ok = _view(store, c, texts, room // share, plain)
+            whole = ok
+            return text
+
         try:
-            out: list[tuple[bool | None, dict]] = []
-            for c in claims:
-                got = [model.judge_sure(c["claim"], lambda share, v=v: fit_evidence(v, room // share)) for v in views]
-                if any(s is None for s, _ in got):
-                    out.append((None, {}))
-                    continue
-                s, by = min(got)
-                swayed = max(got)[0] - s > codejudge.SWAY or len({m for _, m in got}) > 1
-                out.append((s >= KEEP and not swayed, {"sure": round(s, 4), "sure_by": by, **({"swayed": True} if swayed else {})}))
-            return out
+            for plain in views:
+                if scored:
+                    got.append(model.judge_sure(c["claim"], lambda share, plain=plain: shown(share, plain)))
+                else:
+                    got.append((model.judge_all([c], [shown(1, plain)])[0], ""))
+                if not whole:
+                    break
         except codejudge.NoProbabilities:
-            pass
-    return [(v, {}) for v in model.judge_all(claims, texts)]
+            out.append((False, {"held": "the judge gave no score"}))
+            continue
+        if not whole:
+            out.append((False, {"held": "the lines it cites did not fit in the judge's question"}))
+        elif any(s is None for s, _ in got):
+            out.append((False, {"held": "the judge gave no verdict"}))
+        elif not scored:
+            ok = all(s is True for s, _ in got)
+            out.append((ok, {"agreed": True} if ok else {"held": "the judge said no"}))
+        else:
+            s, by = min(got)
+            swayed = max(got)[0] - s > codejudge.SWAY or len({m for _, m in got}) > 1
+            why = "the judge's score rested on what the program's own text says" if swayed else "the judge was not sure enough"
+            ok = s >= KEEP and not swayed
+            out.append((ok, {"sure": round(s, 4), "sure_by": by, **({"swayed": True} if swayed else {}), **({} if ok else {"held": why})}))
+    return out
 
 
-def ask(store: EvidenceStore, known: set[str], model: Any, judge: Any, job: Job, budget: int) -> dict:
+def _loud(known: set[str]) -> list[str]:
+    """The names in the program that speak to a judge or an AI, the longest first."""
+    return sorted((n for n in known if codejudge.addressed([f"<{n}>"])), key=len, reverse=True)
+
+
+def ask(store: EvidenceStore, known: set[str], model: Any, judge: Any, job: Job, budget: int, loud: list[str] = []) -> dict:
     """One job: the claims that passed the validator, each with the judge's score and whether it is shown."""
     ev = job.evidence[-1]
     ctx = TaskContext(task={"id": None, "kind": job.part, "lo": None, "hi": None, "attempts": 1, "payload": {}}, card=job.card, store=store,
                       tools=_NoTools(), evidence=list(job.evidence), allowed_tools=[], max_claims=job.most, budget=budget)  # type: ignore[arg-type]
     v = Validator(store, known)
-    res = run_agent(ctx, model, OptionCheck(v, ev, job.names) if job.part == "option" else v, max_steps=2)  # type: ignore[arg-type]
-    claims = res.accepted[:job.most]
-    got = _judge(store, judge, claims, job.evidence) if claims else []
-    return {"claims": [dict(c, shown=ok is True, **score) for c, (ok, score) in zip(claims, got)],
+    res = run_agent(ctx, model, OptionCheck(v, ev, job.names) if job.part == "option" else Check(v), max_steps=2)  # type: ignore[arg-type]
+    claims = res.accepted
+    got = _judge(store, judge, claims, job.evidence, loud) if claims else []
+    return {"claims": [dict(c, shown=ok, **score) for c, (ok, score) in zip(claims, got)],
             "rejected": [{"claim": str((r.get("claim") or {}).get("claim", ""))[:400], "errors": r["errors"][:2]} for r in res.rejected + res.dropped
                          if isinstance(r.get("claim"), dict)][:12],
             "errors": res.tool_errors[:2]}
@@ -316,46 +454,100 @@ def _sure_notes(con: sqlite3.Connection, sha: str) -> dict[int, list[str]]:
     return out
 
 
+class _Until:
+    """A model that takes no further call once stop() says why not."""
+
+    def __init__(self, model: Any, stop):
+        self._model, self._stop = model, stop
+
+    def __getattr__(self, name: str) -> Any:
+        got = getattr(self._model, name)
+        if name not in ("act", "judge_sure", "judge_all"):
+            return got
+
+        def call(*a, **kw):
+            if why := self._stop():
+                raise _Stopped(why)
+            return got(*a, **kw)
+        return call
+
+
+class _Stopped(Exception):
+    pass
+
+
+def _spent(*models: Any) -> Counter:
+    """What these models' calls have cost so far, over every purpose."""
+    out: Counter = Counter()
+    for m in {id(m): m for m in models}.values():
+        for u in usage_of(m).values():
+            out.update({k: v for k, v in u.items() if isinstance(v, (int, float))})
+    return out
+
+
 def run(con: sqlite3.Connection, b, described: tuple, model: Any, judge: Any = None, options: bool = True, program: bool = True,
         seconds: float = SECONDS, log=lambda *_: None) -> dict:
-    """Explains the options, the program, or both; described is what spec.describe returned. Stores and returns the counts."""
+    """Explains the options, the program, or both; described is what spec.describe returned. Stores and returns the counts.
+    When the time is up, the model's server is gone or the user interrupts, no further call is made, and what is done is kept."""
     t0, judge = time.monotonic(), judge or model
+    models = (model, judge)
     mk = Maker(con, b, described, _sure_notes(con, b.sha256) if program else None)
-    jobs = [j for x in mk.out.options[:MAX_OPTIONS] if (j := mk.option(x))] if options else []
-    jobs += mk.program() if program else []
+    found = mk.out.options if options else []
+    made = [(x, mk.option(x)) for x in found]
+    opts = [j for _, j in made if j]
+    jobs = opts[:MAX_OPTIONS] + (mk.program() if program else [])
     budget, known, path = load_limits(con).prompt_chars, b.known_names(), _file_of(con)
+    loud, before = _loud(known), _spent(*models)
     n = min(4, (model.slots() if hasattr(model, "slots") else None) or 1) if path else 1
     if isinstance(getattr(model, "max_tokens", None), int):
         model.max_tokens = max(model.max_tokens, 6 * TOKENS_PER_CLAIM)
     gone: list[str] = []
+    got: list[dict | None] = [None] * len(jobs)
 
-    def one(job: Job) -> dict | None:
-        if gone or time.monotonic() - t0 > seconds:
-            return None
+    def stop() -> str:
+        return gone[0] if gone else "out of time" if time.monotonic() - t0 > seconds else ""
+
+    writer, judge = _Until(model, stop), _Until(judge, stop)
+
+    def one(k: int) -> None:
+        if stop():
+            return
         own = connect(path) if n > 1 else con
         try:
-            return ask(EvidenceStore(own, b.sha256), known, model, judge, job, budget)
+            got[k] = ask(EvidenceStore(own, b.sha256), known, writer, judge, jobs[k], budget, loud)
+        except _Stopped:
+            pass
         except ModelUnavailable as e:
             gone.append(str(e))
         except ModelError as e:
-            return {"claims": [], "rejected": [], "errors": [str(e)[:200]]}
+            got[k] = {"claims": [], "rejected": [], "errors": [str(e)[:200]]}
         finally:
             if own is not con:
                 own.close()
-        return None
 
-    if n > 1:
-        with ThreadPoolExecutor(n) as pool:
-            got = list(pool.map(one, jobs))
-    else:
-        got = [one(j) for j in jobs]
-    s: dict = {"model": getattr(model, "name", "?"), "keep": KEEP, "unread": sum(1 for g in got if g is None)}
+    try:
+        if n > 1:
+            with ThreadPoolExecutor(n) as pool:
+                try:
+                    list(pool.map(one, range(len(jobs))))
+                except KeyboardInterrupt:
+                    gone.insert(0, "interrupted")  # before the pool waits for the calls that are out
+                    raise
+        else:
+            for k in range(len(jobs)):
+                one(k)
+    except KeyboardInterrupt:
+        gone.insert(0, "interrupted")
+    s: dict = {"model": getattr(model, "name", "?"), "keep": KEEP, "unread": sum(1 for g in got if g is None),
+               "usage": {k: round(v, 6) for k, v in (_spent(*models) - before).items()}}
     for part in ("option", "program"):
         rows = [g for j, g in zip(jobs, got) if j.part == part and g]
         s[part] = {"jobs": sum(1 for j in jobs if j.part == part), "with": sum(1 for g in rows if any(c["shown"] for c in g["claims"])),
                    "shown": sum(c["shown"] for g in rows for c in g["claims"]), "held": sum(not c["shown"] for g in rows for c in g["claims"]),
-                   "rejected": sum(len(g["rejected"]) for g in rows)}
-    s["stopped"], s["seconds"] = (gone or [""])[0][:200], round(time.monotonic() - t0, 1)
+                   "rejected": sum(len(g["rejected"]) for g in rows), "failed": sum(1 for g in rows if g["errors"] and not g["claims"])}
+    s["option"] |= {"found": len(found), "over": len(opts) - len(opts[:MAX_OPTIONS]), "odd": sum(1 for x, j in made if j is None and not mk.fit(x)),
+                    "bare": sum(1 for x, j in made if j is None and mk.fit(x))}
+    s["stopped"], s["seconds"] = gone[0][:200] if gone else "", round(time.monotonic() - t0, 1)
     with tx(con):
         con.execute(SCHEMA)
         con.execute("DELETE FROM explained")
@@ -369,13 +561,32 @@ def run(con: sqlite3.Connection, b, described: tuple, model: Any, judge: Any = N
 def line(s: dict) -> str:
     out = [f"{what}: {s[k]['with']}/{s[k]['jobs']} explained, {s[k]['shown']} sentences shown, {s[k]['held']} held back"
            for k, what in (("option", "options"), ("program", "parts of the program")) if s[k]["jobs"]]
-    return " | ".join(out or ["nothing to explain"]) + (f" | {s['unread']} not reached" if s["unread"] else "") + f" | {s['seconds']:.0f}s"
+    return " | ".join(out or ["nothing to explain"]) + (f" | {s['unread']} not reached" if s["unread"] else "") + (
+        f" ({s['stopped'] or 'out of time'})" if s["unread"] or s["stopped"] else "") + f" | {s['seconds']:.0f}s"
+
+
+def left_out(s: dict) -> str:
+    """The options with no part of their own, and why; "" when there is none."""
+    o = s["option"]
+    out = [f"{o.get(k, 0)} {why}" for k, why in (("bare", "whose effect the code does not show"), ("over", f"past the first {MAX_OPTIONS}"),
+                                                 ("odd", "whose name is not fit to put to a model")) if o.get(k)]
+    return f"Of {o['found']} options, these have no part of their own: {', '.join(out)}." if out else ""
 
 
 def load(con: sqlite3.Connection) -> dict | None:
-    """What run() stored: {"counts", "parts": [{"part", "title", "ev", "claims", ...}]}; None for a run without it."""
+    """What run() stored: {"counts", "parts": [{"part", "title", "ev", "claims", ...}]}; None for a run without it, or
+    where what is stored is not what run() writes."""
     raw = get_meta(con, "explained")
     if raw is None or con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='explained'").fetchone() is None:
         return None
-    return {"counts": json.loads(raw), "parts": [{"part": r["part"], "title": r["title"], "ev": r["ev"], **json.loads(r["detail"])}
-                                                  for r in con.execute("SELECT * FROM explained ORDER BY n")]}
+    try:
+        out = {"counts": json.loads(raw), "parts": [{"part": r["part"], "title": r["title"], "ev": r["ev"], **json.loads(r["detail"])}
+                                                    for r in con.execute("SELECT * FROM explained ORDER BY n")]}
+        line(out["counts"])
+        left_out(out["counts"])
+        ok = all(isinstance(c["claim"], str) and isinstance(c["shown"], bool) and isinstance(c.get("sure", 0.0), (int, float))
+                 and isinstance(c.get("sure_by", ""), str) and all(isinstance(ci["ev"], str) for ci in c["cites"])
+                 for p in out["parts"] for c in p["claims"]) and all(isinstance(p["rejected"], list) and isinstance(p["errors"], list) for p in out["parts"])
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError):
+        return None
+    return out if ok and isinstance(out["counts"]["keep"], (int, float)) else None

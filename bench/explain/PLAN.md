@@ -13,9 +13,10 @@ xxd. None was used to write or tune contracts.py, outside.py or explain.py, and 
 about them when this was written. The tools are read, never run.
 
 **Sample.** extract.py draws, for each tool, with seed 20261228: 6 options at random from all the options maid found, and every
-sentence shown about them; 12 shown sentences of the program report; 5 sentences that passed the validator and were held back by
-the judge; 5 claims from the same run's own summary of the whole program (the rollup task), stated or not.
-All are shuffled and what each one is stays in the key.
+sentence shown about them; 12 shown sentences of the program report; 5 sentences that passed the validator and were held back
+(about the program or one of the options drawn); 5 claims from the same run's own summary of the whole program (the rollup task), of
+those its report keeps, marked sure, unsure or neither. All are shuffled and what each one is stays in the key. The sheet is
+written once, when all ten tools are finished; a tool that cannot be is named by hand, and its options count as not explained.
 
 **Grading.** Against the source and the disassembly, blind. A sentence is false when any part of it is wrong, and when it cannot
 be settled it counts as false (that reading is also reported the other way). For a sentence about an option the grader also

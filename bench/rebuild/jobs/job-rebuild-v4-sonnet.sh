@@ -39,7 +39,7 @@ done
 for d in "$R/computed/report" "$R/explained/report"; do
   [ -d "$d" ] && $PY "$B/rebuild.py" compare --rebuilt "$d" --cases "$CASES" > "$d.compare.log" 2>&1
 done
-$PY "$B/rebuild.py" score $(for d in "$OLD/none" "$OLD/report" "$R/computed/report" "$R/explained/report"; do [ -s "$d/scores.json" ] && echo "$d"; done) \
+$PY "$B/rebuild.py" score $(for d in "$R/explained/report" "$R/computed/report" "$OLD/report" "$OLD/none"; do [ -s "$d/scores.json" ] && echo "$d"; done) \
     > "$R/score.txt" 2>&1
 log "rebuild-v4-sonnet: done (stopped by cap: $stopped), $R/score.txt, spend $R/spend.json"
 stage rebuild-v4-sonnet "$R/score.txt" "$R/spend.json"

@@ -337,3 +337,32 @@ def test_hosted_rewriter_keeps_to_its_cap(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as e:
         rebuild.main([*base, "--programs", "glob", "--max-dollars", "0.10"])
     assert e.value.code == 4 and len(seen) == 1 and not (tmp_path / "r" / "source" / "glob" / "done.json").exists()
+
+
+@pytest.mark.parametrize("cap", ["nan", "inf", "0", "-1"])
+def test_a_cap_is_a_sum_of_money(cap, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("REBUILD_ALLOW_ROOT", "1")
+    monkeypatch.setattr(rebuild, "chat", lambda *a, **kw: pytest.fail("a paid call was made"))
+    with pytest.raises(SystemExit) as e:
+        rebuild.main(["rebuild", "--arm", "source", "--endpoint", "http://127.0.0.1:9/v1", "--api", "anthropic", "--model-name", "claude-sonnet-5-5",
+                      "--out", str(tmp_path / "r"), "--programs", "lru", f"--max-dollars={cap}", "--spend-file", str(tmp_path / "s.json")])
+    assert e.value.code == 2 and "not a cap" in capsys.readouterr().err
+
+
+def test_a_lost_answer_counts_and_a_program_the_cap_stopped_has_no_score(tmp_path, monkeypatch):
+    calls = []
+
+    def chat(*a, **kw):
+        calls.append(1)
+        raise TimeoutError("timed out")
+    monkeypatch.setenv("REBUILD_ALLOW_ROOT", "1")
+    monkeypatch.setattr(rebuild, "chat", chat)
+    base = ["rebuild", "--arm", "source", "--endpoint", "http://127.0.0.1:9/v1", "--api", "anthropic", "--model-name", "claude-sonnet-5-5", "--out",
+            str(tmp_path / "r"), "--spend-file", str(tmp_path / "spend.json"), "--max-tokens", "8000", "--max-dollars", "0.13"]
+    rebuild.main([*base, "--programs", "lru"])
+    assert len(calls) == 1 and 0.08 <= json.loads((tmp_path / "spend.json").read_text())["dollars"] <= 0.13
+    with pytest.raises(SystemExit) as e:  # a second worst case no longer fits
+        rebuild.main([*base, "--programs", "glob"])
+    assert e.value.code == 4 and len(calls) == 1
+    r = rebuild.compare_one(str(tmp_path / "r" / "source" / "glob"), [])
+    assert r == {"harness_error": "not run", "cases": 0}
