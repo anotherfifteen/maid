@@ -72,6 +72,16 @@ PLAIN_NOTE = (
     "appears, seems, may or might. For a condition, a return value or a loop, read it from the decompiled C "
     "or the computed values when they are shown, and quote that line. A few claims you checked are better "
     "than many you did not: leave out what you are not sure of.")
+# `--claims picked` (experimental, off): the plain prompt, and for the kinds of claim code can compute the writer
+# picks a line of the facts.view record instead of writing a sentence (facts.py)
+PICK_NOTE = (
+    "PICKED FACTS. The facts.view record lists what code computed here, one line per call or returned value: "
+    "the values a call receives, the branch outcome every path to it takes, a constant returned and the "
+    "outcome that leads to it. For a condition, a call's arguments or a return value do not write a claim "
+    'of your own: put {"pick": "0x..."} in the batch, with the address the line starts with, and the claim '
+    "is written from that line. Pick the lines that say the most about what this code does, not every line. "
+    "Write a claim yourself only for what no line says.")
+PICK_QUOTE = 280  # characters of a picked line that its claim quotes (the validator takes 300)
 MAX_CLAIMS = 8  # per step; the interpretive step lowers it (ctx.max_claims)
 MODEL_CITES = 4  # cites per model claim in the schema (the validator allows up to MAX_CITES for the rules)
 PROMPT_BUDGET_CHARS = 16000  # roughly 4K tokens of working set, per the design doc
@@ -135,11 +145,18 @@ def _claim_schema(ev_ids: list[str], kinds: tuple[str, ...]) -> dict:
     }
 
 
-def batch_schema(ev_ids: list[str], kinds: tuple[str, ...] = KINDS, max_claims: int = MAX_CLAIMS) -> dict:
+def batch_schema(ev_ids: list[str], kinds: tuple[str, ...] = KINDS, max_claims: int = MAX_CLAIMS,
+                 picks: list[str] | None = None) -> dict:
+    """picks: addresses of the facts.view lines this step may pick (PICK_NOTE); a batch item is then a
+    pick or a claim."""
+    item = claim_schema(ev_ids, kinds)
+    if picks:
+        item = {"anyOf": [{"type": "object", "properties": {"pick": {"enum": list(picks)}}, "required": ["pick"],
+                           "additionalProperties": False}, item]}
     return {
         "type": "object",
         "properties": {
-            "claims": {"type": "array", "maxItems": max_claims, "items": claim_schema(ev_ids, kinds)},
+            "claims": {"type": "array", "maxItems": max_claims, "items": item},
             "next": {"enum": ["continue", "done"]},
         },
         "required": ["claims", "next"],
@@ -148,8 +165,8 @@ def batch_schema(ev_ids: list[str], kinds: tuple[str, ...] = KINDS, max_claims: 
 
 
 def action_schema(allowed_tools: list[str], ev_ids: list[str], kinds: tuple[str, ...] = KINDS,
-                  max_claims: int = MAX_CLAIMS) -> dict:
-    variants = [batch_schema(ev_ids, kinds, max_claims)]
+                  max_claims: int = MAX_CLAIMS, picks: list[str] | None = None) -> dict:
+    variants = [batch_schema(ev_ids, kinds, max_claims, picks)]
     for t in allowed_tools:
         variants.append({
             "type": "object",
@@ -194,6 +211,8 @@ def build_messages(ctx: TaskContext) -> list[dict]:
                      "value each call receives and where it comes from, which stack buffers are written, what "
                      "the function returns. rdi0 is rdi on entry. Where your reading of the instructions "
                      "differs from it, the record is right; quote its line when a claim rests on it.")
+    if picks_offered(ctx, shown):
+        parts.append(PICK_NOTE)
     if any(ctx.store.get(ev)["tool"] == "trace.view" for ev, _ in shown):
         parts.append("The trace.view record shows what this function did when the program was actually run: "
                      "real arguments and return values. A run is checked against your claims, so prefer claims "
@@ -217,7 +236,7 @@ def build_messages(ctx: TaskContext) -> list[dict]:
             {"role": "user", "content": "\n\n".join(parts)}]
 
 
-PIN_TOOLS = ("func.decompile", "disasm.range", "rules.proven", "values.view", "trace.view")
+PIN_TOOLS = ("func.decompile", "disasm.range", "rules.proven", "values.view", "facts.view", "trace.view")
 DECOMPILE_PIN_CHARS = 5000  # the pseudo-C's share of the pinned budget: a long function keeps room for its disassembly
 
 
@@ -268,6 +287,38 @@ def shown_evidence(ctx: TaskContext, budget: int | None = None) -> tuple[list[tu
     return shown, [ev for ev in ctx.evidence if ev not in previews]
 
 
+def picks_offered(ctx: TaskContext, shown: list[tuple[str, str]]) -> dict[str, tuple[str, dict]]:
+    """address -> (record, fact) for the facts.view lines in the prompt that this step may pick. A line cut
+    from the prompt is not offered, nor any line when the step may not say what code does."""
+    out: dict[str, tuple[str, dict]] = {}
+    if "behavior" not in ctx.kinds:
+        return out
+    for ev, text in shown:
+        rec = ctx.store.get(ev)
+        if rec is None or rec["tool"] != "facts.view" or not isinstance(rec["result"], dict):
+            continue
+        for x in rec["result"].get("facts") or []:
+            if x["line"][:PICK_QUOTE] in text:
+                out.setdefault(x["addr"], (ev, x))
+    return out
+
+
+def _own(item: Any, offered: dict[str, tuple[str, dict]]) -> Any:
+    """A model's batch item as a claim. A pick becomes the claim code wrote for that line, citing the line
+    (None when no such line was offered). A claim of the model's own keeps only what the schema has, so
+    no reply can carry a mark that only review gives."""
+    if not isinstance(item, dict):
+        return item
+    if "pick" in item and "claim" not in item:
+        hit = offered.get(str(item["pick"]).lower())
+        if hit is None:
+            return None
+        ev, x = hit
+        return {"claim": x["claim"], "kind": "behavior", "confidence": "high",
+                "cites": [{"ev": ev, "addr": x["addr"], "quote": x["line"][:PICK_QUOTE]}], "picked": ev}
+    return {k: v for k, v in item.items() if k in ("claim", "kind", "confidence", "cites")}
+
+
 @dataclass
 class AgentResult:
     accepted: list[dict] = field(default_factory=list)
@@ -310,7 +361,8 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
         tools = [] if ctx.tools_closed else ctx.allowed_tools
         shown = shown_evidence(ctx)[0]
         res.shown |= shown_addrs(ctx, shown)
-        schema = action_schema(tools, [ev for ev, _ in shown], ctx.kinds, ctx.max_claims)
+        offered = picks_offered(ctx, shown)
+        schema = action_schema(tools, [ev for ev, _ in shown], ctx.kinds, ctx.max_claims, sorted(offered))
         try:
             out = model.act(build_messages(ctx), schema, ctx)
         except ModelUnavailable:
@@ -323,7 +375,7 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
             continue
         claims = out.get("claims") or []
         if getattr(model, "name", "") != "heuristic":  # the cap is for models; rules may write more
-            claims = claims[:ctx.max_claims]
+            claims = [c for c in (_own(c, offered) for c in claims[:ctx.max_claims]) if c is not None]
         agreed: dict[int, str] = {}
         n = vote.votes_of(model)
         if n > 1 and claims and getattr(model, "name", "") != "heuristic":  # self-consistency (vote.py)
@@ -335,7 +387,10 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
         for claim in claims:
             if isinstance(claim, dict) and claim.get("claim") in said:
                 continue  # said already in this attempt (three branches worded alike, a step repeated): once is enough
-            gate = _gate(ctx, claim, getattr(model, "name", "") == "heuristic")
+            picked = isinstance(claim, dict) and "picked" in claim  # code wrote it (facts.py): no gate, no repair
+            gate = "" if picked else _gate(ctx, claim, getattr(model, "name", "") == "heuristic")
+            if picked and claim["claim"] in ctx.notes:
+                gate = "repeats a proven claim"
             if gate:  # outside what this step may say: dropped without a repair round
                 res.dropped.append({"claim": claim, "errors": [gate]})
                 continue
@@ -344,12 +399,12 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
             v = validator.check(claim)
             if v.ok and moved:
                 v.notes.extend(moved)
-            long = None if getattr(model, "name", "") == "heuristic" else too_long(claim)
+            long = None if picked or getattr(model, "name", "") == "heuristic" else too_long(claim)
             if v.ok and long:  # an experiment, off unless MAID_MAX_CLAIM_WORDS is set (docs/ACCURACY.md)
                 v = Verdict(False, v.claim, [long])
             if v.ok and id(claim_in) in agreed:
                 v.notes.append("self-consistency: made in " + agreed[id(claim_in)])
-            if not v.ok:
+            if not v.ok and not picked:
                 v = _repair(ctx, model, validator, claim, v.errors)
                 if v.ok and long and too_long(v.claim):
                     v = Verdict(False, v.claim, [too_long(v.claim)])

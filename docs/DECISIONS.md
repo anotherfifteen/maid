@@ -1935,3 +1935,28 @@ Heather asked for accuracy without more training of the 9B, and for maid to say 
   A second check on 8 real tools (87/96 true) did not move it either.
 - **No repair of doubtful claims.** The 9B's rewrites were 88% true and passed its own second look, so they would
   have lowered the rate of the stated claims (ACCURACY.md, iteration 11).
+
+## The writer picks computed facts, and code writes those claims (2026-12-25, experimental, off)
+
+`--claims picked` (facts.py). Of the 63 false claims in the two blind tests of the default writer, 31 were of kinds
+code can decide: 14 conditions (read backwards, or put on the wrong branch), 13 call arguments, 2 return values, a
+loop and a call target. The computed values were already in the prompt for most of them.
+
+- **Pick, not fill.** The other design was slots the model fills and code checks. A slot filled wrong costs the
+  claim or a repair round, and the 9B's repairs are no better than its first tries (iteration 11). A line the model
+  picks cannot say anything code did not compute, so the model's part is only the choice of what matters.
+- **What a line may say.** "Only when (c) at X" is said of a call when the branch edge dominates the call's block:
+  every path from the function's entry takes the branch at X with that outcome. The condition is read off the
+  compare in the branch's own block, and nothing is said when the compare is elsewhere, when the branch is the
+  stack protector's, or when the block can be reached from code whose way in is not seen. Arguments are given
+  only for a callee whose argument count is known. A returned constant is given as "returns K when c" (enough
+  for it, not the only way) and only when some direct caller reads the value: eax at the return of a function
+  that returns nothing is a leftover.
+- **Checked a second way.** On 33 real tools (about 10,600 lines) no line was contradicted by an independent
+  check: the branch edge removed and the call tested for being reachable, the returns by following paths.
+- **Proved, so not judged.** Review marks a picked claim as proved only when the record it names is an intact
+  `facts.view` record holding that exact sentence. A model's reply cannot carry the mark: its items are cut down
+  to the schema's own fields.
+- **How they count is open.** The target counts claims the model writes. A picked claim is written by code and
+  chosen by the model, so a measurement gives the model's own claims and the picked ones apart.
+- **Not done:** switch cases, loops, argument counts of the program's own functions, 32-bit code.

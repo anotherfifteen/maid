@@ -978,6 +978,12 @@ two runs (75/100, then 82/120). The marks do better on their own parts: "sure" c
 claims 111/132 (84%) over both runs. So the distance is about 20 points, and it is in the claims
 maid already marks as doubtful or leaves unmarked.
 
+What the 63 false claims of the last 220 are (sorted by hand, 2026-12-25): 31 are of kinds code can decide, namely
+14 conditions, 13 call arguments, 2 return values, a loop and a call target. Getting every one of those right
+would give about 83%. `--claims picked` (off) is built for them: the writer picks lines code computed and code
+writes those claims. It has not been run on a model. Dropping the claims that name a purpose would have given
+121/163 (74%) at the cost of 36 of the 157 true claims.
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader

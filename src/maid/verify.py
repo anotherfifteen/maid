@@ -67,6 +67,9 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
             reasons.append(f"claim failed re-validation: {c.get('claim', '')[:80]!r}: {'; '.join(errors)}")
         else:
             checked.append(out)
+    # a line of computed facts the writer picked: code wrote the claim, so it is not the model's reading
+    checked = [dict(c, check={"by": "facts", "result": "proved", "ev": c["picked"]}) if picked(c, store) else c
+               for c in checked]
     disputed: list[dict] = []
     if checker is not None and not reasons:
         checked, refuted = symbolic(task, checked, by_rules, store, checker, cache)
@@ -150,6 +153,14 @@ def _confirms(rec: dict | None, addr: int) -> bool:
     return any(int(h, 16) == addr for h in HEX_RE.findall(rec["text"]))
 
 
+def picked(c: dict, store: EvidenceStore) -> bool:
+    """Did code write this claim from a facts.view line the writer picked (`--claims picked`, facts.py)? The
+    claim names the record, and the record must hold exactly this sentence: a model cannot give itself the mark."""
+    rec = store.get(c["picked"]) if isinstance(c.get("picked"), str) else None
+    return bool(rec and rec["tool"] == "facts.view" and isinstance(rec["result"], dict) and store.intact(rec)
+                and any(x.get("claim") == c.get("claim") for x in rec["result"].get("facts") or []))
+
+
 def symbolic(task: dict, claims: list[dict], by_rules: set[str], store: EvidenceStore,
              checker: Any, cache: Any = None) -> tuple[list[dict], list[dict]]:
     """Check the model's claims by symbolic execution (claimcheck.py). Returns (kept, refuted).
@@ -161,7 +172,7 @@ def symbolic(task: dict, claims: list[dict], by_rules: set[str], store: Evidence
 
     kept, refuted = [], []
     for c in claims:
-        if c["claim"] in by_rules:
+        if c["claim"] in by_rules or picked(c, store):
             kept.append(c)
             continue
         key = cache.key("checker", task, c, False, store) if cache is not None else None

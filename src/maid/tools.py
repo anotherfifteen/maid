@@ -135,9 +135,11 @@ class Tools:
         except Exception:  # noqa: BLE001
             self.values = False
         try:  # `maid run --claims plain`: the writer is asked for single facts, no purposes (agent.PLAIN_NOTE)
-            self.plain = get_meta(store.con, "claims") == "plain"
+            claims = get_meta(store.con, "claims")
         except Exception:  # noqa: BLE001
-            self.plain = False
+            claims = None
+        self.picked = claims == "picked"  # the plain prompt, and the writer may pick computed facts (facts.py)
+        self.plain = claims == "plain" or self.picked
         try:  # `maid run --no-risky --trace-evidence on`: what the trusted program's runs showed (trace.py)
             self.trace_evidence = get_meta(store.con, "trace_evidence") == "on"
         except Exception:  # noqa: BLE001
@@ -150,6 +152,7 @@ class Tools:
             self.limits = Limits()
         self._symex = None
         self._part_of = None  # (function start, its cfg lines, its parts' starts, registers there, call lines, reads): part_view
+        self._facts_of = None  # (function start, its facts): facts_view
 
     # ------------------------------------------------------------------ dispatch
     def call(self, name: str, args: dict) -> list[str]:
@@ -608,6 +611,28 @@ class Tools:
             return None
         return self.store.put("values.view", VERSION, {"addr": f"{f.lo:#x}", "part": f"{lo:#x}"}, "\n".join(lines),
                               {"part": [lo, hi]}, lo, hi)
+
+    def facts_view(self, func: int, lo: int | None = None, hi: int | None = None) -> str | None:
+        """facts.view for the function at func, or for its part [lo, hi): what code computed about each call
+        and returned constant, for the writer to pick from (facts.py). None when nothing was computed."""
+        from . import facts
+        f = function_at(self.b, func)
+        if f is None or f.kind != "func":
+            return None
+        lo, hi = (f.lo if lo is None else lo), (f.hi if hi is None else hi)
+        try:
+            if self._facts_of is None or self._facts_of[0] != f.lo:  # a function's parts come one after another
+                calls = self._part_of[4] if self._part_of is not None and self._part_of[0] == f.lo else None
+                self._facts_of = (f.lo, facts.build(self.b, f, self.name, calls))
+            shown = facts.within(self._facts_of[1], f, lo, hi)
+            lines = facts.render(f, shown, lo, hi)
+        except Exception:  # noqa: BLE001 - optional evidence: a bug here costs this record, not the task
+            return None
+        if not lines:
+            return None
+        args = {"addr": f"{f.lo:#x}"} | ({} if (lo, hi) == (f.lo, f.hi) else {"part": f"{lo:#x}"})
+        return self.store.put("facts.view", VERSION, args, "\n".join(lines),
+                              {"facts": [{"addr": f"{x.addr:#x}", "line": x.line, "claim": x.claim} for x in shown]}, lo, hi)
 
     def trace_view(self, addr: int) -> str | None:
         """What the runs of the user's trusted program showed for the function at addr: calls with their

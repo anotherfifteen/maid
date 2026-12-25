@@ -9,6 +9,12 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- `--claims picked` (experimental, off): `--claims plain`, and for the kinds of claim code can compute the writer no
+  longer writes the sentence. Each function, and each part of a long one, gets a `facts.view` record (`facts.py`): one
+  line per call with the values it receives and the branch outcome every path to it takes, and one per constant
+  returned on a branch outcome. The writer names lines by address and code writes those claims from the lines. Half
+  the false claims on unread tools were conditions, call arguments and return values the 9B misread although the
+  computed values were in its prompt. Not measured on a model yet.
 - `--claims plain` (experimental, off): the writer is asked for single checked facts about functions and their
   parts, not purposes. Graded real-tool claims were true less often the longer they were and when they named a
   purpose; this is the switch for measuring whether asking differently helps.
