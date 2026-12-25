@@ -19,7 +19,7 @@
 
 \title{\textbf{Receipts Aren't Proof}\\[4pt]
 {\large Small local models, cited reverse-engineering claims,\\ and how often they turn out to be true}}
-\author{{\small Technical report, December 2026 (revised)}}
+\author{{\small Technical report, December 2026 (second revision, 25 December)}}
 \date{}
 
 \begin{document}
@@ -38,15 +38,17 @@ from a 4B model and 89 of 100 from a 9B model were true. The gate raised the tru
 claims to 39/45 (87\%, 95\% interval 75--97\%) and 64/68 (94\%, 87--100\%), but for the 4B
 model it did so by striking 31 of 70 true claims. Across 370 graded 4B claims the LLM
 judge's keep-or-strike decision separated true from false with AUROC 0.65, not
-distinguishable from a claim's word count (0.62). Run against a single agent with
-code-only review, the multi-agent gate raised kept truth from 67\% to 82\% at about 2.5 times
-the tokens per true claim. Deterministic symbolic checks were
+distinguishable from a claim's word count (0.62). Deterministic symbolic checks were
 narrower and far more exact: on the banks they were built against they refuted 18 of 95 false
 claims and none of 198 true ones, though a later code review found shapes of true claim they
 did refute. On four held-out programs raw truth fell to 45/96 (47\%) for the 4B and 66/109
 (61\%) for the 9B, and the two models tied on kept truth, 30/40 (75\%) against 46/64
-(72\%), because the 9B's own judge let more false claims through. Letting the 4B reason in
-plain text before emitting JSON raised raw truth by 15 points over two seeds. The study is small and its graders are language models, checked against one
+(72\%), because the 9B's own judge let more false claims through. A second round
+measured the 9B on fifteen stripped open-source tools the system had never seen: 123 of 220
+claims (56\%) were true before the writer was made to reason first with computed facts at hand,
+and 148 of 220 (67\%, 61--73\%) after, a gain of 9 points (2 to 16) on the functions both
+versions covered. A judge asked for one word about the whole function, and used to mark claims instead of
+striking them, now points out a subset that is right about nine times in ten. The study is small and its graders are language models, checked against one
 human on a 30-claim sample. We present it as a measurement method with preliminary findings,
 and state plainly what would confirm or overturn them.
 \end{abstract}
@@ -85,12 +87,16 @@ small-model judge is a weak and costly filter; raw truth drops on held-out progr
 the larger model's lead in kept truth disappears; and narrow deterministic checks struck no
 true claim on the banks they were measured on, which turned out not to mean they could not
 (\S\ref{sec:review}).
+\item \textbf{A second round on real tools} (\S\ref{sec:real}): a better way to ask the same
+judge, a writer that reasons first, and what both are worth on stripped open-source programs
+that no part of the system was built on.
 \item \textbf{An account of what is not yet known} (\S\ref{sec:limits}, \S\ref{sec:future}),
 including the experiments that would confirm or overturn each finding.
 \end{itemize}
 
 We deliberately do not claim that \maid{} is accurate enough to trust, or that it
-outperforms any other system. The only baseline is its own single-agent mode.
+outperforms any other system. The only baselines are its own single-agent mode and, on four
+small programs, a frontier model in the same pipeline.
 
 \section{Background and Related Work}
 
@@ -609,8 +615,136 @@ branch target, now a rule. These are planted errors in rule claims, not errors a
 \textbf{What is built and unmeasured.} A judge that may answer ``not shown'' instead of
 striking; computed call arguments and return values given to the writer as evidence; judge
 disputes kept out of the ledger of refuted claims; and prompt sizes for models with more
-context than 16K tokens. Each is a switch that is off by default, because each changes what
-the writer writes or the judge decides, and that needs a graded run\src{DEC}.
+context than 16K tokens. Each was added as a switch that is off by default, because each changes what
+the writer writes or the judge decides, and that needs a graded run\src{DEC}. The next section
+reports the graded runs that followed.
+
+\section{Second Round: Real Tools the System Had Not Seen}
+\label{sec:real}
+
+The numbers in \S\ref{sec:results} describe one commit on small programs of our own. Two weeks
+later the judge and the writer had both changed, and this section measures them, as far as it can
+where it matters more: on open-source command-line tools built from Ubuntu's sources, stripped, and never used for
+any rule, prompt or earlier measurement. The model is the 9B throughout. Each test was planned
+in writing before its claims were drawn, and graded against source and disassembly with the
+version and the judge's score hidden. ``True'' again means that every part of the claim is right.
+Each test had one grader, a Claude model, and for the writer it was the one that had built the
+change; that is the main reason to read this section with care.
+
+\subsection{The same judge, asked differently}
+
+\textbf{Mark, do not strike.} Of the claims the judge disputed or the rules found too long on ten unseen programs,
+40 of 82 were true\src{ACC}. Deleting them would have thrown away more than a third of what was right, so
+the report now keeps such a claim and marks it \emph{unsure}. Only a check in code strikes.
+
+\textbf{One word about the whole function.} The judge of \S\ref{sec:judge} saw the cited lines,
+wrote a reason and gave a verdict. The same 9B, untrained, ranks claims much better when it is shown the
+whole function and asked for one word, and the probability of that word is the score. On 669
+development claims AUROC rose from 0.679 to 0.845, using the mean of two opposite questions
+(``is every part correct?'', ``is any part wrong?'')\src{ACC}. On the 170 claims of the ten unseen programs it went
+from 0.66 to 0.87, and the claims left unmarked were true 82 times in 93 instead of 69 in 88, a gain
+of 10 points (2 to 20)\src{ACC}. A fresh sample from 17 other programs, graded the
+same day, gave AUROC 0.81 but only 88 of 110 instead of 88 of 114: 3 points ($-8$ to
+$+12$). Both together make 6 points ($-1$ to $+13$)\src{ACC}. So much of what
+\S\ref{sec:judge} calls a weak judge was a weak question, though the gain for the reader is
+smaller than the first test promised.
+
+\textbf{A second mark, \emph{sure}.} A score of 0.85 or more was set in advance as the bar for
+a claim the reader may lean on. On 18 generated programs such claims were true 68 times in 70, and
+those between the two cuts 41 in 50. On eight real tools it was 87 of 96 (91\%, 83--95\%) against 44 of 64
+(69\%), 22 points apart (7 to 35)\src{ACC}. With every borderline verdict counted as false the sure claims are 83 of
+96 (86\%). The mark is a rate, not a proof.
+
+\textbf{Repair failed.} Asked to rewrite its own doubtful claims from the whole function, the 9B
+mended 21 of 23 false ones and broke 8 of 57 true ones, which the judge did not notice. The
+rewrites were true 70 times in 80 against a bar of 95\%, and the feature was dropped\src{ACC}.
+
+\subsection{A writer that thinks first, on fifteen tools}
+
+\S\ref{sec:more} found that a 4B writer which reasons in plain text before it emits JSON is
+right more often on \texttt{combo}. We tested the 9B on real tools with two changes: this
+one, and a record of facts computed from the code (how a part of a function is reached, what registers hold on
+entry, what its calls receive). The first test drew 20 claims per version from each of five
+tools. The facts alone made no difference (62 of 100 true without, 63 with) and failed the
+bar set in advance; facts and reasoning together gave 75 and passed, by 13 points (4 to 25)\src{RT}. The repeat
+used ten other tools and 12 claims per version from each: 72 of 120 for the old writer, 80 for reasoning
+without the facts, 82 for both\src{RT}. The pair is now the default. The facts' own share is
+not shown: 2 claims in 120. It costs 27\% more time\src{ACC}.
+
+\begin{table}[t]
+\centering\small\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+ & Old writer & New writer & Gain \\
+\midrule
+\multicolumn{4}{@{}l}{\emph{All claims drawn, borderline as graded}} \\
+First test, 5 tools & 62/100 & 75/100 & \\
+Repeat, 10 tools & 72/120 & 82/120 & \\
+Together & 134/220 & 157/220 & $+10$ [4, 17] \\
+\midrule
+\multicolumn{4}{@{}l}{\emph{All claims drawn, borderline counted as false}} \\
+Together & 123/220 & 148/220 & \\
+\quad rate & 56\% & 67\% & \\
+\quad 95\% interval & 49--62\% & 61--73\% & \\
+\midrule
+\multicolumn{4}{@{}l}{\emph{Only functions both versions wrote about}} \\
+Borderline as graded & 128/207 & 135/192 & $+8$ [2, 15] \\
+\quad as false & 117/207 & 126/192 & $+9$ [2, 16] \\
+\quad as true & 152/207 & 152/192 & $+6$ [$-4$, 14] \\
+\bottomrule
+\end{tabular}
+\caption{True claims of the 9B on fifteen unseen, stripped open-source tools\src{RT,ACC}. Gains are
+in points, with 95\% intervals that resample tools. The interval on a rate is the wider of
+that and the Wilson interval\src{HIS}.}
+\label{tab:real}
+\end{table}
+
+\textbf{A correction to our own test.} An outside review found that each version had been graded
+on the functions it had finished, and that the slower one had finished fewer within the 90-minute limit.
+It also found that we had never fixed how to count borderline verdicts. No claim was graded again; Table~\ref{tab:real} gives the counts
+on common functions and under each reading. The gain stays above zero when tools are
+resampled, unless every borderline claim is called true. The repeat taken alone does not pass its own rule any more: 6 points ($-1$ to
+$+14$). And when the claims within a tool are resampled too, every version of the interval includes zero ($-3$ to
+$+20$ as graded)\src{ACC}. We read the gain as likely, and its size as unsettled.
+
+\textbf{Where the gain sits.} The claims the report states without a doubt mark moved
+little, from 101 of 127 true to 111 of 132 (5 points, $-3$ to $+13$)\src{ACC}. Most of the gain is in
+claims already marked unsure, which a careful reader checks anyway.
+
+\subsection{How far there is to go}
+
+The project's goal is that nine in ten claims are true on tools the system has never seen,
+counting every claim the model writes, whatever its mark, with borderline ones as false. To
+call it met takes at least 300 claims on 25 tools, a rate of 90\% and an interval that starts at 85\% or
+higher\src{ACC}. Figure~\ref{fig:history} shows where the last two versions stand. The newer one is at
+148 of 220 (67\%), 23 points short.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig/accuracy-history}
+\caption{Share of the 9B's claims that are true on fifteen real tools, by version of
+\maid{}'s defaults, borderline verdicts counted as false\src{HIS}. Lines are 95\% intervals;
+hollow points are the two tests each value pools. The repository's front page carries the same chart and
+redraws it from the same file when a test is added.}
+\label{fig:history}
+\end{figure}
+
+The marks already separate the claims well. Of the newer version's 220, those marked sure were
+true 66 times in 71 (93\%, 85--97\%), the unmarked 44 in 61 (72\%, 60--82\%) and the unsure
+38 in 88 (43\%, 33--54\%)\src{HIS}. A report cut down to its sure claims would be close to the
+goal today and leave out 82 of the 148 true ones, which is why the goal counts everything.
+
+\subsection{A frontier writer, for scale}
+\label{sec:frontier}
+
+The same pipeline was run once with a hosted frontier model (Claude) as writer and judge on the four
+small held-out programs of \S\ref{sec:heldout}. Of its 135 claims 132 were true as written (98\%, 94--99\%),
+against 66 of 109 for the 9B\src{FR,HO9}. A second grader that saw only the sources and the shuffled claims
+of both models made it 134 and 65\src{FR}. The judge struck 41 of the frontier model's claims, 38 of them true, so with
+such a writer it is now off by default\src{FR}. Both graders are of the writer's own family, the programs are small and
+were compiled at \texttt{-O1}, and the model has not been run on the real tools. What it does show is that the evidence
+and the prompts are good enough for nearly every claim to be right on such code: there, what is missing is the
+small model's reading.
 
 \section{Discussion}
 
@@ -631,8 +765,9 @@ the cheapest improvement available, at about 1.7 times the wall time. On held-ou
 it still wrote more true claims, but its report was no more accurate than the 4B's, because
 its judge filtered less. Had we stopped at \texttt{combo} we would have recommended the 9B
 on evidence that did not generalise. A writer and its judge have to be measured as a pair. The
-writer-side change that has so far survived a repeat is reasoning before formatting
-(\S\ref{sec:more}), and it too has only been measured on \texttt{combo}.
+writer-side change that has so far survived a repeat is reasoning before formatting: 15
+points for the 4B on \texttt{combo} (\S\ref{sec:more}), and 8 or 9 for the 9B on real tools
+(\S\ref{sec:real}).
 
 \textbf{A check that never fired wrongly on your data has not been shown to be right.}
 The symbolic checks looked exact for as long as they were measured on the claims they were
@@ -642,20 +777,23 @@ graded claims from the same binary would not have
 
 \textbf{Small samples mislead.} For two days the project's log recorded changes of a few
 points between runs of 45 to 70 kept claims as improvements. None of those differences is
-distinguishable from noise except baseline against the rest\src{ACC}. The sample-size plan
+distinguishable from noise except baseline against the rest\src{ACC}. The second round, with
+its plans written first, taught it again: the new judge's 10 points became 3 on fresh programs, and the new
+writer's 13 became 8 on the repeat and 6 once both versions were held to the same functions. The sample-size plan
 is, we think, the most reusable part of this work.
 
 \section{Limitations and Threats to Validity}
 \label{sec:limits}
 
-\textbf{Mostly one binary, in-sample.} Most truth rates concern a 42-function program built from the
+\textbf{Mostly one binary, in-sample.} Outside \S\ref{sec:real}, most truth rates concern a 42-function program built from the
 system's own test fixtures. Rules, notes and prompts were written against those sources.
 The held-out programs (\S\ref{sec:heldout}) show raw truth 23 to 28 points lower on unseen
 code. They are themselves small, benign, written by the same model family that wrote the
 rules, and run once per model, so they bound the concern loosely and do not remove it.
 
 \textbf{Small, benign, one architecture.} \texttt{combo} is not malware, not large, and not
-obfuscated. \maid{} supports x86 only. In an independent review a 4,698-function static C++
+obfuscated. Nor are the fifteen real tools of \S\ref{sec:real}: they are command-line programs in C,
+built for Linux. \maid{} supports x86 only. In an independent review a 4,698-function static C++
 binary stalled the pipeline, and on \texttt{/bin/ls} the model could be shown at most 12\% of
 \texttt{main}\src{REV}.
 
@@ -664,7 +802,10 @@ that wrote most of the system. A second grader (a different Claude model) agreed
 shared claims (89\%, interval 77--95\%; Cohen's $\kappa$ 0.77), and was stricter on role and
 naming claims in five of six disagreements\src{G2}. Eighteen of 200 grades were judgement
 calls; strict grading moves the 4B from 87\% to 78\%\src{ACC}. Blinding to model was
-imperfect because the 4B's long, hedged style is recognisable\src{CRIT}.
+imperfect because the 4B's long, hedged style is recognisable\src{CRIT}. The claims on real tools
+(\S\ref{sec:real}) had one grader, which had also built the change under test. No second grader and no person
+has checked them. Counting every borderline verdict one way or the other moves the newer
+version from 67 to 79\% on them\src{RT}.
 
 \textbf{One human check.} The project's maintainer graded 30 held-out 9B claims (20 kept, 10 struck) from
 the C source and agreed with the model grader on all 30 (interval 89--100\%; $\kappa$
@@ -688,9 +829,9 @@ every table above they are assumed true. Self-play grading found 10 false among 
 real rule bugs\src{SP}, and the one graded sample of the rules' judgement claims was 41 of 46
 true (\S\ref{sec:review}). The mechanical ones remain ungraded by hand.
 
-\textbf{Few baselines.} The only baseline is \maid{}'s own single-agent mode. We have not run
-a frontier model through the same pipeline, another agentic system on the same binary, or a
-human analyst.
+\textbf{Few baselines.} We have compared \maid{} with its own single-agent mode and, on four
+small programs, with a frontier model in the same pipeline (\S\ref{sec:frontier}). We have not graded
+another agentic system on the same binary, or a human analyst.
 
 \textbf{Adversarial inputs.} Strings in a binary can carry instructions to the
 model~\cite{attack}. The validator constrains what a claim may name but is not a defence
@@ -701,33 +842,30 @@ kept the claim, and that the role rule could be satisfied by incidental instruct
 \texttt{xor eax,eax}\src{REV}. A third review found the symbolic checker refuting true claims
 and the validator grounding numbers and algorithm names too easily (\S\ref{sec:review}). All
 were fixed after the measured commit. The numbers in \S\ref{sec:results} predate the fixes,
-and the fixes have not been measured on held-out model claims.
+and \S\ref{sec:real} measures the system after them without separating their effect.
 
 \section{Future Work}
 \label{sec:future}
 
-The experiments below are built and documented in the repository but had not produced a
-graded result when this report was written. Each is stated with what would count as success.
+In rough order of what matters most for the goal of \S\ref{sec:real}:
 
 \begin{itemize}
-\item \textbf{More held-out code.} Real stripped open-source binaries, and repeated runs on
-the held-out programs graded blind to model, since four small programs give a rate to
-within about ten points. A 9B writer with a 4B judge is an obvious pairing to try, and so
-is a judge that abstains when the evidence does not settle a claim.
-\item \textbf{The gate on held-out claims.} Replay the reviewed gate (\S\ref{sec:review}) on
-the held-out runs. If it strikes true claims the old gate kept, that is a finding.
-\item \textbf{Writer-side changes.} A fixed list of roles with required evidence, author
-self-consistency voting, and decompiler pseudo-C as input. These change what is written, so
-each needs a fresh graded run. Reasoning before JSON (\S\ref{sec:more}) should be tested on
-held-out code and with the 9B.
+\item \textbf{The goal itself.} Blind runs on tools nobody has graded, pooled until they hold
+at least 300 claims on 25 tools: met at 90\% true with the interval from 85\%. A run is graded
+a second time by a model of another family, and their agreement reported\src{ACC}.
+\item \textbf{A person.} Sixty claims, drawn from the borderline and the sure ones, graded by
+someone who did not build the system. So far a person has checked 30.
+\item \textbf{What the writer reads.} Decompiler pseudo-C for the parts of long functions,
+which gave more than a third of the claims in \S\ref{sec:real}\src{RT}, and a judge that reads it too. Both have
+a written plan with its bar set in advance.
+\item \textbf{What the writer is asked for.} One plain fact per claim instead of a purpose, and
+claims that the model picks from facts computed by code instead of writing them.
+\item \textbf{Larger and harder code.} Large programs, C++, Windows and obfuscated code: nothing
+measured here carries over to them yet.
 \item \textbf{A stronger probe.} More graded claims from more programs, and probing the tokens
 of a generated answer as the literature does~\cite{orgad}, before the probe is used in the gate.
-\item \textbf{A fine-tuned writer and judge.} QLoRA on self-play mistakes, compared with a
-control quantised the same way.
-\item \textbf{Scale and independence.} About 400 graded kept claims per model, an
-independent reverse engineer grading a shared sample against the disassembly, a larger-model
-baseline through the same pipeline,
-real stripped binaries, and grading of a sample of rule-derived claims.
+\item \textbf{Baselines.} Another agentic workflow and a frontier model on the real tools, and
+grading of a sample of mechanical rule claims.
 \end{itemize}
 
 \section{Conclusion}
@@ -740,8 +878,10 @@ narrow, and exact on the claims they were built from; a review then found true c
 refuted, which no amount of in-sample grading had shown. On the benchmark the system was developed against, a larger writer looked
 like the strongest lever; on held-out programs the writers were right only 47 and 61\% of
 the time, and the two models' reports were equally accurate because the larger model's judge
-was more lenient. Letting the writer reason before it formats
-raised raw truth in two seeds and awaits the same held-out test. These findings come from
+was more lenient. On fifteen real tools the 9B was right about two times in three, after a
+writer that reasons first had added some nine points; the goal of nine in ten is still 23 points
+away. The judge became useful once it was asked a simpler question and
+allowed to mark claims instead of deleting them. These findings come from
 small programs with mostly machine graders, and should be read as hypotheses with a method
 for testing them. The clearest of them is methodological: measure on code the system has not
 seen, and count what the gate throws away.
@@ -828,7 +968,8 @@ Appendix~A maps each number to the file it comes from.
 Paths are relative to the \maid{} repository at main \texttt{5d0069b}. Files under
 \path{docs/paper/data/} are copies of run logs and notes kept with this report. The model runs
 were made at commit \texttt{2fccb41}. The sources tagged REV3, RUL and DEC, and the last two
-sections of ACC, are later: they are in main from \texttt{b4639d3}.
+sections of ACC, are later: they are in main from \texttt{b4639d3}. The sources of
+\S\ref{sec:real} (RT, HIS, and ACC from iteration 9 on) are from 22 to 25 December and in main with this revision.
 
 \begin{description}[leftmargin=3.2em,style=nextline,font=\sffamily\small]\small
 \item[ACC] \path{docs/ACCURACY.md}: method, baseline, judge replays, AUROC table, 4B/9B section, log.
@@ -837,6 +978,9 @@ sections of ACC, are later: they are in main from \texttt{b4639d3}.
 \item[PLAN] \texttt{maid accuracy plan -{}-from-rate 0.85 -{}-to-rate 0.90}, re-run 2026-12-10.
 \item[G2] \path{docs/paper/data/grader2-graders-output.txt}: second-grader agreement.
 \item[CRIT] \path{docs/paper/data/accuracy-critique-20261209.md}.
+\item[RT] \path{docs/paper/data/think-first-graded.jsonl} and \path{think-repeat-graded.jsonl}: every graded claim with its version, mark, verdict and reason; the plans are \path{think-first-plan.md} and \path{think-repeat-plan.md}. Differences and their intervals are from ACC, iteration 12 and its correction.
+\item[HIS] \path{docs/paper/data/accuracy-history.csv} with \path{scripts/accuracy_chart.py}, which counts the claims of RT and computes the intervals (10,000 draws over tools).
+\item[FR] \path{docs/paper/data/frontier/}: the two sets of grades and \path{frontier-results-20261211.md}. That the judge is off for a hosted writer: \path{docs/DECISIONS.md}, ``A frontier writer, and the judge after it''.
 \item[SYM] \path{docs/SYMBOLIC.md}, Results. The generated-program total 161/300 is the sum of its four rows.
 \item[OP] \path{docs/paper/data/source-opcode-260.md} with \path{opcode260.py}.
 \item[CAL] \path{docs/CALIBRATION.md}.

@@ -10,9 +10,11 @@ systematically, works through every function without an analyst orchestrating ea
 every claim against that evidence, tracks what is verified, only interpreted or still unknown,
 and leaves an analysis anyone can audit.
 
-It runs on a small local model by default, which is right most of the time, not always; an opt-in
-hosted mode sends the binary to a frontier model and is right nearly always on the programs
-measured so far. Both are measured below, with their limits. A head-to-head against a well-built
+It runs on a small local model by default. On real programs it had never seen, about two in three of
+the claims that model writes are true, and the report marks which ones to doubt; the goal is nine in
+ten ([the chart](#how-accurate-it-is-and-how-that-is-changing)). An opt-in hosted mode sends the
+binary to a frontier model, which was right nearly always on four small test programs and has not
+been measured on real ones. A head-to-head against a well-built
 Ghidra-plus-LLM workflow, on the same binaries and budget, is in progress; until it is done, maid
 has not been shown to beat that workflow.
 
@@ -33,15 +35,68 @@ output it rests on: an address, a disassembly line, a string, a call-graph edge.
    functions one small task at a time and writes claims about what the code does, each with
    citations.
 3. **A gate checks every claim.** Code checks that each quote exists and names what the claim
-   names, a symbolic checker tests claims about values and branches, and a judge model asks
-   whether the cited text supports the sentence. Claims that fail are struck, and stay visible
-   in the report.
+   names, and a symbolic checker tests claims about values and branches; a claim that fails is
+   struck, and stays visible in the report. Then the model reads the whole function again as a
+   judge and says how likely each claim is to be right. The report marks the likely ones **sure**
+   and the doubtful ones **unsure**.
 4. **The report says how far to trust each part.** Every function is graded **verified**,
    **interpreted**, **accounted for** or **unresolved**, so a reader can see what was only
    located and what was actually read.
 
 A valid citation is not a true claim: the model can quote a real line and still draw the wrong
-conclusion. The gate catches some of those, not all, and the numbers below say how many.
+conclusion. The gate catches some of those, not all, and the next section says how many.
+
+## How accurate it is, and how that is changing
+
+<!-- accuracy:start, written by scripts/accuracy_chart.py -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/fig/accuracy-dark.svg">
+  <img src="docs/fig/accuracy-light.svg" width="760" alt="Chart of the share of maid's claims that are true. 23 Dec 2026 (commit 2fad351, Qwen3.5-9B): 56%, 95% interval 49 to 62%, 220 claims on 15 tools; 24 Dec 2026 (commit e6eac12, Qwen3.5-9B): 67%, 95% interval 61 to 73%, 220 claims on 15 tools. The goal is 90%.">
+</picture>
+
+| maid's defaults as of | model | tools | claims true, close calls as false | 95% interval | close calls as graded |
+|---|---|---|---|---|---|
+| 23 Dec 2026, `2fad351` | Qwen3.5-9B | 15 | 123 of 220 (**56%**) | 49 to 62% | 134 of 220 (61%) |
+| 24 Dec 2026, `e6eac12` | Qwen3.5-9B | 15 | 148 of 220 (**67%**) | 61 to 73% | 157 of 220 (71%) |
+
+What the marks in a report are worth, on the same claims of the newest version (`e6eac12`):
+
+| the report says | claims true | 95% interval |
+|---|---|---|
+| **sure** | 66 of 71 (93%) | 85 to 97% |
+| no mark | 44 of 61 (72%) | 60 to 82% |
+| **unsure** | 38 of 88 (43%) | 33 to 54% |
+<!-- accuracy:end -->
+
+**What was measured.** Fifteen open-source command-line tools from Ubuntu (tree, unifdef, dtach,
+ncompress, detox, symlinks, buffer, tofrodos, pmccabe, ascii2uni, fatsort, ed, diffstat, pipemeter
+and rinetd), none used to build maid, compiled here and stripped of their symbols. Claims were drawn
+at random from everything the model wrote and checked against the source and the disassembly, without
+seeing which version wrote a claim or how the report marked it. A claim is true only if every part
+of it is. A close call, which could go either way, counts as false in the chart; the last column of
+the first table keeps the grader's own call.
+
+**What changed between the two versions.** The model now thinks in plain text before it writes its
+claims, and gets facts computed from the code to work from.
+
+**How sure the gain is.** On the functions both versions covered, the newer one is 9 points better
+(95% interval 2 to 16, for the choice of tools). Allowing for the luck of which claims were drawn as
+well, the interval is -3 to 21, which includes no gain at all, and the larger of the two tests
+does not settle it alone. More tools will.
+
+**What is weak about it.** One grader did all of it: a Claude model, which also built the change. No
+second grader and no person has checked these claims yet. The rule for calling the goal met asks for
+a second grader from another model family, on at least 300 claims from 25 tools, with the 95%
+interval starting at 85% or more, and for a person to check 60 of them
+([the target](docs/ACCURACY.md#the-target-set-2026-12-24-nine-in-ten-claims-true-on-tools-maid-has-never-seen)).
+
+**To add a point:** put the graded claims in [docs/paper/data/](docs/paper/data/), append a row to
+[accuracy-history.csv](docs/paper/data/accuracy-history.csv) and run `python scripts/accuracy_chart.py`.
+It counts the claims itself, and redraws the chart and both tables.
+
+The rules' own facts (calls, strings, branches, boundaries) need no model and are much more reliable;
+see [Results](#results). Every measurement so far, with its interval and data, is in
+[docs/ACCURACY.md](docs/ACCURACY.md).
 
 ## What a report looks like
 
@@ -50,7 +105,8 @@ An excerpt from a real run of the 9B on `rle`, a 13-function run-length coder in
 graded afterwards against the C source
 ([docs/paper/data/heldout-9b-rle-graded.jsonl](docs/paper/data/heldout-9b-rle-graded.jsonl)).
 Lines are shortened and re-wrapped, struck claims (crossed out in the Markdown report) are
-marked `[struck]`, and the `>>` lines are annotations, not part of the report.
+marked `[struck]`, and the `>>` lines are annotations, not part of the report. The run is from
+10 December 2026: today the claim the judge disputes would stay in the text, marked **unsure**.
 
 ```text
 ### flow_155d — done
@@ -90,28 +146,22 @@ the linked file in `out/evidence/`). The last claim is the kind of mistake that 
 quote is real and the control flow is right, but the model named the register's role wrongly,
 and nothing in the gate caught it.
 
-## Raw model against the gated report
+## Four small test programs: raw model against the gated report
 
-On the four held-out programs in [`bench/heldout/`](bench/heldout/) (a hash-table store, the
-run-length coder, a loader-like beacon and a postfix calculator; none used to tune prompts,
-rules or the gate), with Qwen3.5-9B, 109 model claims were graded against the C source by a
-Claude model (a person spot-checked 30 of them and agreed on all 30):
+An older and easier test than the real programs above, kept because the hosted model was measured
+on it too. On the four held-out programs in [`bench/heldout/`](bench/heldout/) (a hash-table store,
+the run-length coder, a loader-like beacon and a postfix calculator; none used to tune prompts,
+rules or the gate), with Qwen3.5-9B on 10 December 2026, 109 model claims were graded against the C
+source by a Claude model (a person spot-checked 30 of them and agreed on all 30):
 
 | | claims | true | 95% interval |
 |---|---|---|---|
 | everything the model wrote | 109 | 66 (61%) | 51 to 69% |
 | what the report keeps after the gate | 64 | 46 (72%) | 60 to 81% |
 
-The gate struck 25 of the 43 false claims and 20 of the 66 true ones; struck claims stay in the
-report, marked. With the 4B on the same programs the kept rate was 30 of 40 (75%, 60 to 86%),
-from 47% true as written. Four small programs is a small sample: read these as "roughly three
-kept claims in four are right on code maid has not seen", not as a precise rate. maid scores
-higher on the program its rules and prompts were developed against, and that number does not
-carry over. Every measurement, with its interval and data, is in
-[docs/ACCURACY.md](docs/ACCURACY.md).
-
-The rules' own facts (calls, strings, branches, boundaries) are much more reliable; see
-[Results](#results).
+The gate of that day struck 25 of the 43 false claims and 20 of the 66 true ones. Today the judge
+strikes nothing: what it doubts stays in the report, marked **unsure**, because a good part of it is true.
+With the 4B on the same programs the kept rate was 30 of 40 (75%, 60 to 86%), from 47% true as written.
 
 ## Local or hosted
 
@@ -119,7 +169,7 @@ The rules' own facts (calls, strings, branches, boundaries) are much more reliab
 |---|---|---|
 | model | Qwen3.5-9B on your own machine | a frontier model (Claude or OpenAI) through its API |
 | the binary | never leaves your machine | its contents are sent to the provider, after a warning and your confirmation |
-| kept claims true, held-out programs | 46 of 64 (72%, 60 to 81%) | 94 of 94 with the judge on (96 to 100%); 132 of 135 (98%, 94 to 99%) with the judge off, the default for a hosted writer |
+| kept claims true, the four small test programs | 46 of 64 (72%, 60 to 81%) | 94 of 94 with the judge on (96 to 100%); 132 of 135 (98%, 94 to 99%) with the judge off, the default for a hosted writer |
 | cost | your electricity | about $1 to $2 per held-out program, $5.54 for the 42-function test program |
 
 ```bash
@@ -138,16 +188,15 @@ Data: [docs/paper/data/frontier/](docs/paper/data/frontier/).
 
 ### What these numbers do not show
 
-- **Small programs.** The four held-out programs are small C programs built at `-O1`. Nothing
-  here says how maid does on large, `-O2`, C++, stripped real-world or obfuscated code. A larger
-  benchmark on varied unseen binaries, compared against a Ghidra-plus-model baseline, is in
-  progress.
+- **Small C programs.** The fifteen real tools are command-line programs in C with roughly
+  20 to 120 functions each, built for Linux; the four test programs are smaller still. Nothing here says how maid
+  does on large, C++, Windows or obfuscated code. The hosted model has only been measured on the four.
 - **Kept-true is not coverage.** A report that says less scores higher on "kept claims true".
   How much of each program the claims actually explain is the other half of the measure, and the
   new benchmark scores it alongside truth.
 - **The graders are Claude models**, the same family as the hosted writer, and a claim's style
-  can hint at which model wrote it. One person checked 30 of the 9B's claims; no person has
-  checked the hosted claims yet.
+  can hint at which model or version wrote it. One person checked 30 of the 9B's claims on the four small
+  programs; no person has checked the hosted claims or those on the real tools yet.
 - **Purpose is the hard part.** Most of maid's checks test low-level facts (values, branches,
   arguments). Claims about what a function is for ("the licence check") rest mostly on the
   model and the judge, and that is where the local model's mistakes concentrate.
@@ -304,8 +353,8 @@ Score maid yourself against a build with symbols: `maid eval prog.stripped prog`
 
 ## Accuracy history
 
-The headline numbers are in [Raw model against the gated report](#raw-model-against-the-gated-report).
-[docs/ACCURACY.md](docs/ACCURACY.md) logs every measurement since the first baseline (4B,
+The headline numbers and the chart are in [How accurate it is, and how that is
+changing](#how-accurate-it-is-and-how-that-is-changing). [docs/ACCURACY.md](docs/ACCURACY.md) logs every measurement since the first baseline (4B,
 37 of 52 kept claims true), how claims are graded, and which numbers are in-sample (measured on
 the program the change was written against) and so overstate what to expect on new code.
 
@@ -379,11 +428,11 @@ What remains:
 ## Limits
 
 - **x86 and x86-64 only.** ARM, MIPS, .NET, Java and APK/DEX are refused.
-- **Purpose is the weak spot.** The most common false claims left are wrong guesses about what a
-  function is for, misread data flow and swapped argument roles. The judge passed all eleven
-  false claims kept in the last graded run.
-- **The judge strikes true claims too**: 15 to 28 in every 65 to 72 in the runs above. Struck
-  claims are listed in the report, not deleted.
+- **About one claim in three is wrong** on real programs with the local model. The usual mistakes are a
+  misread condition, the wrong register or argument, and a guess at what a function is for. Read the
+  claims marked **sure** first, and check the ones marked **unsure** against the code.
+- **The marks are not proof.** In the fifteen tools above a few **sure** claims were wrong, and nearly half of the
+  **unsure** ones were true.
 - **"Complete" is a coverage rule**: every function, byte and referenced global has been
   accounted for. It does not mean every function is understood.
 - **Indirect calls** through tables and virtual calls are hypotheses, not edges; some clang

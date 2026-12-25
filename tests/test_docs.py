@@ -2,6 +2,8 @@
 
 import pathlib
 import re
+import subprocess
+import sys
 
 from maid.mcp_server import Server
 from maid.tools import TOOL_SPECS
@@ -38,3 +40,9 @@ def test_every_module_is_in_the_architecture_doc():
     for f in (ROOT / "src" / "maid").glob("*.py"):
         if f.name not in ("__init__.py", "__main__.py"):
             assert f.name in arch, f.name
+
+
+def test_the_accuracy_chart_shows_the_graded_claims():
+    """docs/paper/data/accuracy-history.csv, the claims it names, the charts and the README block agree."""
+    run = subprocess.run([sys.executable, str(ROOT / "scripts" / "accuracy_chart.py"), "--check"], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
