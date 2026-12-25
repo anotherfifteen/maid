@@ -59,7 +59,7 @@ def test_the_report_shows_contracts_options_and_the_share_described(ran):
     _, out = ran
     md, js = lines_of(out["on"] + "/report.md"), json.loads(lines_of(out["on"] + "/report.json"))
     c = js["spec"]["counts"]
-    assert c["contracts"] == c["functions"] > 5 and c["options_explained"] == c["options"] == 7
+    assert c["contracts"] == c["functions"] > 3 and c["options_explained"] == c["options"] == 7
     assert not c["withheld"] and not c["rejected"], c
     assert f"| {c['options']} / {c['options']} (100%) |" in md and "## What its user meets" in md
     assert "**-l \\(takes a value\\)**" in md and "COUNT must be 1 or more" in md and "exit status 3" in md

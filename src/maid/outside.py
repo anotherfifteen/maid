@@ -469,6 +469,9 @@ class Outside:
                             how = "not with" if before is not False else "no"
                             if how == "no":
                                 break
+                        elif before is False:  # it cannot run until the option is given, whatever else it needs
+                            how = "not with" if how == "not with" else "with"
+                            left += [] if now else [(q, at)]
                         elif now is True and before is not True:
                             how = how or "with"
                         elif now is None:
