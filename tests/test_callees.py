@@ -73,6 +73,7 @@ def elf(tmp_path_factory):
     d = tmp_path_factory.mktemp("elf")
     (d / "a.c").write_text("""#include <dlfcn.h>
 #include <stdlib.h>
+#include <stdio.h>
 #define FN __attribute__((noinline))
 static struct { char pad[64]; int (*f)(const char *); } g_one; static int (*g_two)(const char *);
 FN int direct(void) { int (*f)(const char *) = dlsym(0, "puts"); return f ? f("x") : 0; }
@@ -89,6 +90,19 @@ __asm__(".globl spilled\\n.type spilled,@function\\nspilled:\\n push %rbx\\n sub
         " mov %rax,(%rsp)\\n mov %rsp,%rdi\\n call fill\\n mov (%rsp),%rax\\n lea 1(%rbx),%rdi\\n call *%rax\\n"
         " add $32,%rsp\\n pop %rbx\\n ret\\n.size spilled,.-spilled\\n");
 int spilled(void);
+__asm__(".globl indexed\\n.type indexed,@function\\nindexed:\\n push %rbx\\n sub $32,%rsp\\n mov puts@GOTPCREL(%rip),%rax\\n"
+        " mov %rax,(%rsp)\\n mov perror@GOTPCREL(%rip),%rcx\\n mov %rcx,(%rsp,%rdi,8)\\n mov (%rsp),%rax\\n"
+        " mov %rsi,%rdi\\n call *%rax\\n add $32,%rsp\\n pop %rbx\\n ret\\n.size indexed,.-indexed\\n");
+int indexed(long, const char *);
+void *find(const char *);
+void *seek(const char *, int);
+__asm__(".globl find\\n.type find,@function\\nfind:\\n sub $8,%rsp\\n mov %rdi,%rsi\\n xor %edi,%edi\\n"
+        " call dlsym@PLT\\n add $8,%rsp\\n ret\\n.size find,.-find\\n");
+FN void *fallback(const char *s, int k) { __asm__("" : : "r"(s) : "memory"); return k > 9 ? (void *)perror : (void *)0; }
+__asm__(".globl seek\\n.type seek,@function\\nseek:\\n test %esi,%esi\\n je 1f\\n jmp fallback\\n1: sub $8,%rsp\\n"
+        " mov %rdi,%rsi\\n xor %edi,%edi\\n call dlsym@PLT\\n add $8,%rsp\\n ret\\n.size seek,.-seek\\n");
+FN int found(void) { return ((int (*)(const char *))find("puts"))("r"); }
+FN int sought(int k) { return ((int (*)(const char *))seek("puts", k))("q"); }
 static char name[8] = "puts";
 FN int renamed(void) { name[0] = 'x'; int (*f)(const char *) = dlsym(0, name); return f("v"); }
 FN int lands(int k) {
@@ -97,7 +111,7 @@ FN int lands(int k) {
 there: return f("u") + 1;
 other: return f("t") + 2;
 }
-int main(int c, char **v) { setup(c); return direct() + stored() + either() + chosen(c) + given(abs) + renamed() + lands(c) + (pair(c), paired()) + spilled(); }
+int main(int c, char **v) { setup(c); return direct() + stored() + either() + chosen(c) + given(abs) + renamed() + lands(c) + (pair(c), paired()) + spilled() + indexed(c, "p") + found() + sought(c); }
 """)
     subprocess.run(["gcc", "-O1", "-o", "a", "a.c", "-ldl"], check=True, capture_output=True, cwd=d)
     return Prog(d / "a")
@@ -112,6 +126,7 @@ def test_a_looked_up_pointer_has_the_name_it_was_looked_up_by(win, elf):
     assert named(win, "screen") == ["EnumDisplaySettingsW"]
     assert named(win, "nap") == ["NtDelayExecution"]  # stored in a variable by another function
     assert named(elf, "direct") == ["puts"] and named(elf, "stored") == ["puts"]
+    assert named(elf, "found") == ["puts"]  # through a function that only looks its argument up
 
 
 def test_a_pointer_that_may_be_another_function_has_no_name(win, elf):
@@ -123,6 +138,9 @@ def test_a_pointer_that_may_be_another_function_has_no_name(win, elf):
     assert named(elf, "paired") == []  # a wider store may replace it with the structure around it
     f = function_starting(elf.b, elf.names["spilled"])
     assert callees.callees(elf.b, f) == {}  # another function was given the address of the slot
+    f = function_starting(elf.b, elf.names["indexed"])
+    assert callees.callees(elf.b, f) == {}  # a store at an unknown index may replace it
+    assert named(elf, "sought") == []  # the lookup has a second way out, through another function
     assert named(elf, "lands") == []  # a computed jump may arrive at the call from anywhere
 
 

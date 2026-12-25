@@ -143,11 +143,16 @@ class _Flow:
             del s[r]
         if self.w == 4 and self.win:  # a stdcall callee pops its arguments, and how many is not known
             s["rsp"] = ("frame", -REGION * (at - self.base + 1))
-        for k in [k for k in s if isinstance(k, tuple) and (self.loose or any(
-                t <= k[1] < t + NEAR for t in self.taken))]:
-            del s[k]  # its address was taken, or it may be a field of something whose address was
+        self._through_pointer(s)
         if result:
             s["rax"] = result
+
+    def _through_pointer(self, s: dict) -> None:
+        """Forget the frame slots that code can write through a pointer: their address was taken, or they may be
+        a field of something whose address was."""
+        for k in [k for k in s if isinstance(k, tuple) and (self.loose or any(
+                t <= k[1] < t + NEAR for t in self.taken))]:
+            del s[k]
 
     def step(self, s: dict, i) -> None:
         mn, fc = i.mnemonic, i.flow_control
@@ -170,6 +175,11 @@ class _Flow:
             what = self._arg(s, k) if k is not None and self.w == 8 else None
             self.rets.append(("lookup", what[1]) if what and what[0] == "arg" else None)
             return
+        if fc in (ix.FlowControl.UNCONDITIONAL_BRANCH, ix.FlowControl.CONDITIONAL_BRANCH):
+            if not self.lo <= i.near_branch_target < self.hi:
+                self.rets.append(None)  # another function returns in this one's place
+        elif i.next_ip == self.hi and fc == ix.FlowControl.NEXT:
+            self.rets.append(None)  # runs on into the next function
         if fc == ix.FlowControl.RETURN:
             self.rets.append(s.get("rax"))
             return
@@ -208,7 +218,7 @@ class _Flow:
                 if v is not None and size == self.w:
                     s[_full(i.op_register(0))] = v
             else:
-                self._store(s, self._mem(s, i), ix.MemorySizeInfo(i.memory_size).size, v)
+                self._write(s, i, v)
             return
         if mn in (M.ADD, M.SUB) and i.op_kind(0) == ix.OpKind.REGISTER and i.op_register(0) in (ix.Register.RSP, ix.Register.ESP):
             n = self._value(s, i, 1) if i.op_kind(1) != ix.OpKind.REGISTER else None
@@ -244,8 +254,20 @@ class _Flow:
                 s.pop(_full(u.register), None)
         for m in info.used_memory():
             if m.access in _WRITES:
-                simple = i.memory_base != ix.Register.NONE or i.is_ip_rel_memory_operand or i.memory_displacement
-                self._store(s, self._mem(s, i) if simple else None, ix.MemorySizeInfo(i.memory_size).size, None)
+                self._write(s, i, None)
+
+    def _write(self, s: dict, i, v: tuple | None) -> None:
+        """The instruction's store to memory, wherever it goes."""
+        explicit = i.memory_base != ix.Register.NONE or i.is_ip_rel_memory_operand or i.memory_displacement
+        a = self._mem(s, i) if explicit else None
+        if a is not None:
+            self._store(s, a, ix.MemorySizeInfo(i.memory_size).size, v)
+            return
+        if explicit and (s.get(_full(i.memory_base)) or ("",))[0] == "frame" or \
+                _full(i.memory_base) in ("rsp", "rbp"):  # an element of an array here: which one is not known
+            for k in [k for k in s if isinstance(k, tuple)]:
+                del s[k]
+        self._through_pointer(s)
 
     def _store(self, s: dict, a: tuple | None, size: int, v: tuple | None, push: bool = False) -> None:
         if a is None:
@@ -401,9 +423,14 @@ def _overlapped(b, a: int, xr: dict) -> bool:
         return True
     fac = ix.InstructionInfoFactory()
     for t in range(a - BEFORE, a + w):
-        for ref in xr.get(t, []) if t != a else []:
+        for ref in xr.get(t, []):
             i = next(iter(ix.Decoder(b.bitness, b.read(ref.addr, ref.end - ref.addr), ip=ref.addr)), None)
             mem = [m for m in fac.info(i).used_memory()] if i else []
+            if t == a:  # what names the variable itself is _only_writes' to judge, but for an indexed or partial store
+                if any(m.access in _WRITES and (m.index != ix.Register.NONE or ix.MemorySizeInfo(m.memory_size).size != w)
+                       for m in mem):
+                    return True
+                continue
             if not mem or i.mnemonic == ix.Mnemonic.LEA:
                 return True  # its address, not what it holds
             size = max(ix.MemorySizeInfo(m.memory_size).size for m in mem)
