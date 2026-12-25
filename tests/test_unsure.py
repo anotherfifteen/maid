@@ -65,7 +65,7 @@ def test_the_sure_cut_is_for_the_model_it_was_measured_on():
         assert not unsure.is_sure(_c(sure=0.9, sure_by=by)), by
     lines = "\n".join(report._model_lines(_data([_c(sure=0.9, sure_by="Qwen3.5-4B-Q4_K_M.gguf"), _c(sure=0.7, sure_by="x")])))
     assert "1 claim scored 0.85 or more by Qwen3.5-4B" in lines and "**sure of" not in lines
-    assert "program's own text moved" in "\n".join(report._model_lines(_data([_c(sure=0.9, swayed=True)])))
+    assert "program's own text may have moved" in "\n".join(report._model_lines(_data([_c(sure=0.9, swayed=True)])))
 
 
 def test_a_run_from_before_the_scores_named_their_model(tmp_path):

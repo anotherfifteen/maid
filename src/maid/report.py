@@ -333,7 +333,7 @@ def _model_lines(data: dict) -> list[str]:
                    "and not marked **sure**: how often such a score is right was measured on Qwen3.5-9B Q4_K_M only")
     swayed = sum(1 for c in mine if c.get("swayed"))
     if swayed:
-        out.append(f"- **{swayed} claim{'s' if swayed != 1 else ''} whose score the program's own text moved**: a string or "
+        out.append(f"- **{swayed} claim{'s' if swayed != 1 else ''} whose score the program's own text may have moved**: a string or "
                    "name in the code speaks to whoever checks it. The lower score counts, and none is marked **sure**")
     n = unjudged(data)
     if n:

@@ -266,3 +266,32 @@ def test_the_model_is_named_again_after_an_outage(serve):
     assert s.model._weights is None
     s.model.base_url = base
     assert s.model.weights() == "a.gguf"
+
+
+def test_a_score_stays_with_the_model_that_gave_it(serve, board):
+    """A fallback model can take over between the two looks at one claim."""
+    st, task, ids = board
+    ev, measured = _with_string(st, LURE), "Qwen3.5-9B-Q4_K_M.gguf"
+
+    class Pair:
+        judge_style, judge_votes = "code", 1
+
+        def __init__(self, *answers):
+            self.answers = list(answers)
+
+        def judge_sure(self, claim, evidence):
+            return self.answers.pop(0)
+    for answers, score, by in ((((0.90, "other.gguf"), (0.95, measured)), 0.90, "other.gguf"),
+                               (((0.95, measured), (0.90, "other.gguf")), 0.90, "other.gguf"),
+                               (((0.90, measured), (0.95, "other.gguf")), 0.90, measured)):
+        a, = codejudge.judge(st, Pair(*answers), [claim("sub_1000 returns.", ev)], task, [])
+        assert (a.score, a.by) == (score, by)
+        assert not unsure.is_sure(dict(claim("sub_1000 returns.", ev), sure=a.score, sure_by=a.by, swayed=a.swayed))
+
+
+def test_a_name_the_user_gave_is_not_the_servers_word_for_the_file(serve, board):
+    st, task, ids = board
+    s, scores = serve(), []
+    s.model.model = "Qwen3.5-9B-Q4_K_M.gguf"
+    judge_claims(st, s.model, [claim("sub_1000 x.", ids["a"])], task=task, scores=scores)
+    assert "does not say" in scores[0].by and not unsure.measured(scores[0].by)

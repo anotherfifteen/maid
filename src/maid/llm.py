@@ -447,7 +447,9 @@ class OpenAICompatModel:
             except ModelError as e:
                 err = e
                 continue
-            return None if right is None or wrong is None else (right + 1 - wrong) / 2, self.weights() or self.model
+            # the name asked for says nothing of the file behind it, so it must not read like one (unsure.measured)
+            by = self.weights() or f"{self.model} (the name asked for; the server does not say which file it runs)"
+            return None if right is None or wrong is None else (right + 1 - wrong) / 2, by
         raise codejudge.NoProbabilities(str(err), always=False)  # the first judge has its own budget and retry
 
     def judge_explained(self, claims: list[dict], evidence: list[str]) -> list[tuple[bool | None, str, str]]:

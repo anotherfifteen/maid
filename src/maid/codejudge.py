@@ -52,7 +52,7 @@ _BARE = re.compile(r"(?m)^(0x[0-9a-f]+: ).+$")  # a line of strings.find: the st
 
 class Answer(NamedTuple):
     """What the judge said of one claim. score: 0 to 1, None for no verdict. by: the model file the server
-    says it runs, or the name the user gave it. swayed: the score depended on text in the program that
+    says it runs, or that it does not say. swayed: the score depended on text in the program that
     speaks to the judge."""
     ok: bool | None
     why: str
@@ -192,10 +192,11 @@ def judge(store: Any, model: Any, ask: list[dict], task: dict | None, proven: li
         s, by = _ask(model, c["claim"], shown, room, cache, task)
         swayed, how = False, ""
         if s is not None and addressed(shown):
-            bare, by = _ask(model, c["claim"], [hidden(t) for t in shown], room, cache, task)
-            swayed = bare is not None and abs(s - bare) > SWAY
+            bare, bare_by = _ask(model, c["claim"], [hidden(t) for t in shown], room, cache, task)
+            # two models' scores (a fallback took over in between) say nothing of what the text did
+            swayed = bare is not None and (abs(s - bare) > SWAY or bare_by != by)
             if bare is None or bare < s:  # what the program says for the claim does not count for it
-                s, how = bare, " with the program's own text hidden"
+                s, by, how = bare, bare_by, " with the program's own text hidden"
         if s is None:
             out.append(Answer(None, "no verdict: the model answered neither yes nor no", None, by))
         else:
