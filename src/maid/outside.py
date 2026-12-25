@@ -30,6 +30,7 @@ PER_OPTION = 8  # things one option does that are listed, and as many places its
 COMPARE = frozenset("strcmp strcasecmp strcoll __strcmp_sse2".split())
 COMPARE_N = frozenset("strncmp strncasecmp".split())
 # where printing functions take the stream, the text and a format's first value
+BOTH = "stderr or stdout"
 PRINTS = {"printf": ("stdout", 0), "__printf_chk": ("stdout", 1), "puts": ("stdout", 0), "_IO_puts": ("stdout", 0), "vprintf": ("stdout", 0),
           "__vprintf_chk": ("stdout", 1), "perror": ("stderr", 0), "warn": ("stderr", 0), "warnx": ("stderr", 0), "vwarn": ("stderr", 0),
           "vwarnx": ("stderr", 0), "err": ("stderr", 1), "errx": ("stderr", 1), "verr": ("stderr", 1), "verrx": ("stderr", 1),
@@ -367,9 +368,14 @@ class Outside:
         return None
 
     @staticmethod
-    def _spot(a: X) -> tuple[str, int]:
+    def _spot(flow, a: X) -> tuple[str, int]:
         """An address as (what it counts from, how far): the same for a pointer that is read again."""
-        k, terms = sx._lin_parts(a)
+        def same(x: X, depth: int = 0) -> X:  # what is read from memory, by where it is read
+            x = flow.tidy(x)
+            reads = [y for y in sx._walk(x) if y.op == "s" and y.a[0] in flow.ex.loads] if depth < 6 else []
+            return sx.subst(x, {y: X("s", (f"[{sx.show(same(flow.ex.loads[y.a[0]][0], depth + 1))}]",), y.w) for y in reads}) if reads else x
+
+        k, terms = sx._lin_parts(same(a))
         return re.sub(r"@0x[0-9a-f]+", "", " ".join(sorted(f"{sx.show(t)}*{m}" for t, m in terms.items()))), sx.signed(k, a.w)
 
     def _before(self, c: Contract, v: X, before: list, text: bool = False) -> str | None:
@@ -386,10 +392,10 @@ class Outside:
                 return
             t = peel(pin[0])
             if (got := self._compared(c, t)) is not None and pin[1] == [0]:
-                at, k = self._spot(got[0])
+                at, k = self._spot(flow, got[0])
                 known.setdefault(at, {}).update({k + i: ch for i, ch in enumerate(got[1][:got[2]])})
             elif t.op == "s" and t.a[0] in flow.ex.loads and len(pin[1]) == 1 and self._word(c.lo, pin[0], flow) == "char":
-                at, k = self._spot(flow.ex.loads[t.a[0]][0])
+                at, k = self._spot(flow, flow.ex.loads[t.a[0]][0])
                 known.setdefault(at, {})[k] = chr(pin[1][0] & 0xFF)
 
         def dash(q) -> bool:
@@ -402,7 +408,7 @@ class Outside:
             learn(q)
         t = v if text else peel(v)
         a = v if text else flow.ex.loads[t.a[0]][0] if t.op == "s" and t.a[0] in flow.ex.loads else None
-        at, k = self._spot(a) if a is not None else ("", 0)
+        at, k = self._spot(flow, a) if a is not None else ("", 0)
         if at in known and any(i < k for i in known[at]):
             lo = min(known[at])
             got = "".join(known[at].get(i, "\0") for i in range(lo, k))
@@ -627,7 +633,7 @@ class Outside:
                 rows = []
                 for s, blk in c.words.x.calls:
                     p = self._print_of(s, out, c)
-                    if p is None or p[1] is None or p[0] not in ("stdout", "stderr", "the system log"):
+                    if p is None or p[1] is None or p[0] not in ("stdout", "stderr", BOTH, "the system log"):
                         continue
                     k, fmt = self._mine(p[1]), p[3]
                     if k is None and not c.words.flow.needed(blk) and p[3] is None and self.p.own(s.target) is None:
@@ -640,7 +646,7 @@ class Outside:
                 if rows:
                     k, stream, fmt, sure = next((r for r in rows if r[3]), rows[0])
                     if not sure:
-                        stream = " or ".join(sorted({r[1] for r in rows if r[0] == k}))
+                        stream = " or ".join(sorted({w for r in rows if r[0] == k for w in r[1].split(" or ")}))
                     out[c.lo] = k, stream, fmt, sure
             if len(out) == n:
                 break
@@ -669,8 +675,9 @@ class Outside:
         if where == "fd":
             where = {1: "stdout", 2: "stderr"}.get(s.args[0].const, "a file")
         elif isinstance(where, int):
-            t = c.words.val(s.args[where]) or ""
-            where = t if t in ("stdout", "stderr") else "a file"
+            ends = [z for y, _ in c.words.flow.expand(s.args[where], 8) or [] for z in ([y.a[1], y.a[2]] if y.op == "ite" else [y])]
+            names = {c.words.val(z) for z in ends}
+            where = BOTH if names == {"stdout", "stderr"} else names.pop() if names in ({"stdout"}, {"stderr"}) else "a file"
         return where, s.args[k], n, None, True
 
     def _texts(self, c: Contract, v: X) -> list[str]:

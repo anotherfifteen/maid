@@ -115,8 +115,9 @@ def check(p: Program, c: Contract, walker: _Walker) -> Checked:
     for path in walker.run(c.lo, c.lo, c.hi):
         if path.end not in ("ret", "tail", "exit") or path.unmodelled or any(_strange(q) for q in path.cond):
             continue
-        cut = next((k for k, a in enumerate(path.trace) if a in noreturn), None)
-        trace = path.trace if cut is None else path.trace[:cut + 1]
+        # up to a call that does not return, or that the path walks on from into what is not this function's
+        cut = next((k + (a in noreturn) for k, a in enumerate(path.trace) if a in noreturn or a not in x.owner), None)
+        trace = path.trace[:cut]
         seen = set(trace)
         stores = {at: (a, v) for at, a, v in reversed(path.stored)}
         got = 0

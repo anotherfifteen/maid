@@ -1,8 +1,10 @@
 """The computed description after a run (spec.py): what it keeps, what it shows, and the check on its contracts (replay.py)."""
 
 import copy
+import dataclasses
 import json
 import os
+import re
 import shutil
 import subprocess
 
@@ -129,3 +131,53 @@ def test_go_code_gets_no_contract(tmp_path):
     b.go_library = {0x1}
     s = spec.build(connect(":memory:"), b)
     assert s["contracts"] == 0 and sum(s["why_not"].values()) == s["functions"]
+
+
+def test_a_line_the_validator_rejects_takes_the_word_of_completeness_with_it(tmp_path, monkeypatch):
+    exe, con = compiled(tmp_path, "contracts", "-O1", "-shared", "-fPIC"), connect(":memory:")
+    spec.build(con, open_binary(exe))
+    was = {f["name"]: f for f in spec.load(con)["functions"]}["set_verbose"]
+    assert was["full"] and any(ln.startswith("; nothing is left out") for ln in was["lines"])
+    check = spec.Validator.check
+    monkeypatch.setattr(spec.Validator, "check",
+                        lambda self, c: dataclasses.replace(check(self, c), ok=False, errors=["no"]) if "writes limit" in c["claim"].replace("`", "") else check(self, c))
+    s = spec.build(con, open_binary(exe))
+    now = {f["name"]: f for f in spec.load(con)["functions"]}["set_verbose"]
+    assert s["n_rejected"] and not any("writes limit" in ln or "nothing is left out" in ln for ln in now["lines"]), now
+    assert any(ln.startswith("; 1 line left out") for ln in now["lines"]) and not now["full"] and not any(now["known"].values()), now
+
+
+def test_a_list_cut_short_is_not_said_to_be_complete(tmp_path):
+    if shutil.which(CC) is None:
+        pytest.skip("no C compiler")
+    src = tmp_path / "many.c"
+    sets, calls = "".join(f"G[{3 * k}] = x + {k};\n" for k in range(90)), "".join(f'p("s{k}");\n' for k in range(120))
+    src.write_text('#include <stdio.h>\nint G[400];\n__attribute__((noinline)) void p(const char *s) { puts(s); }\n'
+                   f"__attribute__((noinline)) void many(int x) {{\n{sets}{calls}}}\nint main(int c, char **v) {{ many(c); return 0; }}\n")
+    subprocess.run([CC, "-O1", "-o", str(tmp_path / "many"), str(src)], check=True)
+    _, cs = contracts.compute(open_binary(str(tmp_path / "many")))
+    c = next(c for c in cs if c.name == "many")
+    assert len(c.lines) < 200 and any(re.match(r"; and \d+ more ", ln) for ln in c.lines), c.lines[-5:]
+    assert not c.known["effects"] and not any("left out of" in ln and "effects" in ln for ln in c.lines), c.lines[-5:]
+
+
+def test_the_report_is_there_when_the_contracts_fail_or_are_interrupted(tmp_path, monkeypatch, capsys):
+    exe, there = compiled(tmp_path, "behaviour", "-O2", "-s"), []
+    for k, how in enumerate((RuntimeError("broken"), KeyboardInterrupt())):
+        def fail(*a, how=how, **kw):
+            there.append(os.path.exists(tmp_path / str(k) / "report.md"))  # written before, whatever happens now
+            raise how
+        monkeypatch.setattr(spec, "build", fail)
+        assert main(["--no-confine", "run", exe, "--out", str(tmp_path / str(k)), "--quiet"]) == 0
+        assert "contracts not computed" in capsys.readouterr().err and lines_of(tmp_path / str(k) / "report.md")
+    assert there == [True, True]
+
+
+def test_finding_out_what_never_returns_keeps_to_the_deadline(elf_pair, monkeypatch):
+    """Each function's pointers come from one pass over the data; and no pass over the functions starts late."""
+    b = open_binary(elf_pair[0] if isinstance(elf_pair, (tuple, list)) else elf_pair)
+    p = contracts.Program(b)
+    pointed = b.pointed_at()
+    assert pointed and all(bool(b.pointer_slots(f.lo, 1)) == (f.lo in pointed) for f in p.funcs)
+    late = contracts.Program(b, deadline=0.0)
+    assert late.noreturn <= p.noreturn

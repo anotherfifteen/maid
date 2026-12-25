@@ -1119,7 +1119,8 @@ class _Maker:
         tails = [(s, blk) for s, blk in x.calls if s.tail and not s.noreturn]
         if no and not yes and not other:
             n = f"none of the {no} calls to it reads" if no > 1 else "the one call to it does not read"
-            c.outputs.append(f"{self.f.lo:#x}: no result is used: {n} eax after it returns")
+            c.outputs.append(f"{self.f.lo:#x}: no result in eax is used: {n} eax after it returns" + (
+                "; it writes xmm0, where a floating-point result would be" if x.sets_xmm0 else ""))
             return
         rows: dict[str, tuple[int, list[list]]] = {}
         unknown = untouched = 0

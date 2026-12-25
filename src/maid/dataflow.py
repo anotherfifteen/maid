@@ -94,6 +94,14 @@ class Steps:
             self.setr(s, ix.Register.RDX, sx.mulh("umulh" if mn == "mul" else "smulh", a, b), ins.ip)
             s.flags = None
             return None
+        if mn in ("div", "idiv") and self.width(ins, 0) == 64:
+            a, top = s.regs["rax"], s.regs["rdx"]
+            if top is (C(0, 64) if mn == "div" else sx.shift("ashr", a, C(63, 64))):  # what cqo leaves: a on its own
+                b, kind = self.get(s, ins, 0, 64), "u" if mn == "div" else "s"
+                self.setr(s, ix.Register.RAX, X(f"{kind}div", (a, b), 64), ins.ip)
+                self.setr(s, ix.Register.RDX, X(f"{kind}rem", (a, b), 64), ins.ip)
+                s.flags = None
+                return None
         if mn in ("adc", "sbb") and ins.op_count == 2:
             w = self.width(ins, 0)
             a, b = self.get(s, ins, 0, w), self.get(s, ins, 1, w)
