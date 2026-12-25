@@ -95,7 +95,7 @@ def test_worker_processes_and_threads_share_the_board(elf_pair, tmp_path):
 @pytest.mark.parametrize("delays", [(0.6, 1.4), (1.0, 0.5, 0.9), (2.0,)])
 def test_killed_at_arbitrary_moments_then_resumed(tmp_path, delays, target):
     """SIGKILL, not Ctrl-C: nothing gets to clean up. Each resume must take the board as it lies."""
-    db, out = str(tmp_path / "k.db"), str(tmp_path / "o")
+    db, out = str(tmp_path / "d" / "k.db"), str(tmp_path / "o")  # a folder of its own: tmp_path holds the state folder
     base = [sys.executable, "-m", "maid", "run", target, "--db", db, "--out", out, "--quiet", "--timeout", "240"]
     for k, delay in enumerate(delays):
         p = subprocess.Popen(base + (["--resume"] if k else []), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

@@ -7,6 +7,20 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## [Unreleased]
 
+### Security
+
+- The model relay of a confined run forwards only the requests maid makes (relay.py). It used to put your API key
+  on any request the confined process sent, to any path of the provider's API.
+- maid no longer follows a symbolic link that an earlier confined run could have left in its output folder. One
+  there could give the next run write access to a folder such as `~/.config/systemd/user`.
+- Output folders that hold settings, keys, start-up files or maid's own records are refused, and Python's code
+  and `.git` stay read-only inside a writable folder.
+- `--no-risky` keeps the full system call filter unless the file is on your trusted list.
+- `maid trust add` and `maid trust check` look for signs of malware in a confined process.
+- `maid mcp` no longer offers its whole start folder when that is `/` or your home folder: set `MAID_MCP_ROOTS`.
+  `MAID_ROOTS` and `MAID_MCP_ROOTS` now mean the same.
+- The relay and the permission broker answer only requests with a token made for the run.
+
 ### Added
 
 - The report says what every function takes, returns, changes and calls, and what each command-line option does, which
@@ -18,6 +32,12 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 - `maid spec FILE` prints the same for any file without a run; `maid spec --db maid.db` adds it to a finished run.
 - The report's coverage table counts the functions with a contract, those a model reading describes and the options whose
   effect is shown. `bench/coverscore.py` puts them beside the graded truth of the claims and the rebuild score.
+- `--facts more` (experimental, off): computed notes beside the code the writer reads: the meaning of C-library
+  constants where they are used, argument counts, functions that never return, tail calls, whether a function
+  loops, and what a fixed address holds (`morefacts.py`). A call line's `{args: ...}` then names only the
+  registers the callee reads. Not measured on claims yet.
+- `--max-usd` (default 25): the most a run may spend on a hosted model, counted by the supervisor.
+
 - `--claims plain` (experimental, off): the writer is asked for single checked facts about functions and their
   parts, not purposes. Graded real-tool claims were true less often the longer they were and when they named a
   purpose; this is the switch for measuring whether asking differently helps.
@@ -42,6 +62,9 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Fixed
 
+- Confined runs with a hosted model: the run was refused its own endpoint, a gateway given as `--endpoint` was
+  ignored, and a ChatGPT sign-in used a request form that flow does not take. An endpoint on another machine
+  named by `$MAID_ENDPOINT` or as `--endpoint=URL` was not reachable from inside.
 - True rule-made claims that name a Microsoft C++ import (`?flush@?$basic_ostream@...`) were refused, because the gate
   read only the end of the name. This cost one small Windows tool 33 facts.
 - An argument note no longer says a register still holds the value it was copied from when that register was

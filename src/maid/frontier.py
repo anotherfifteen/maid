@@ -15,7 +15,8 @@ a sample, malware or anything else cannot reach a hosted API through it.
 
 Before anything is sent it prints an estimate of tokens and dollars per arm and asks; nothing is
 spent without a typed "yes" (or --yes-spend-up-to for scripts, which also refuses when the high
-estimate is above it). Spending stops between runs once the hosted cost so far passes the cap. The
+estimate is above it). Each run gets what is left of the cap as its own limit (--max-usd), so the total
+stays under it; a run cut short by the limit is left out of the results. The
 estimate is scaled from a measured local run (combo, 42 functions, multi-agent: 321,294 prompt and
 44,885 completion tokens over 130 calls) plus thinking tokens by --effort; it is a guess within
 about 2x either way, and the reports give the real figures.
@@ -187,6 +188,7 @@ def grants_needed(arms: list[str], programs: list[str], out: str, force: bool) -
 
 
 def run(args) -> int:
+    from . import confine
     from .hosted import PROVIDER
     out = args.out
     arms = args.arms.split(",") if args.arms else None
@@ -279,22 +281,37 @@ def run(args) -> int:
             os.makedirs(d, exist_ok=True)
             db, ev, sheet = os.path.join(d, "maid.db"), os.path.join(d, "eval.log"), os.path.join(d, "claims.jsonl")
             hosted = ARMS[a] != ("local", None)
+            used = None
             if not os.path.exists(ev) or args.force:
                 if hosted and spent > cap:
                     stopped = True
                     print(f"{a}/{p}: skipped, the cost so far ({_money(spent)}) passed the cap", file=sys.stderr)
                     continue
                 print(f"{a}/{p}: dissecting ({funcs[p]} functions)", file=sys.stderr)
+                confine.last_budget = None
                 rc = _quiet_main(["eval", tg[p]["strip"], tg[p]["full"], "--out", d, "--force",
                                   *(["--timeout", str(args.timeout)] if args.timeout else []),
+                                  *(["--max-usd", f"{max(0.0, cap - spent):.4f}"] if hosted else []),
                                   *model_args(a, args.local_endpoint, args.effort, names)], ev)
+                # what the relay counted, a failed or cut run included: calls whose answer was lost are in it
+                # and not in the run's database. None when the run was not confined
+                used = confine.last_budget
+                if used is not None:
+                    spent += used.spent
                 if rc not in (0, 1) or not os.path.exists(db):
+                    if hosted and used is None and os.path.exists(db):
+                        spent += run_cost(db)
                     print(f"{a}/{p}: the run failed (exit {rc}); see {ev}", file=sys.stderr)
                     with contextlib.suppress(OSError):
                         os.unlink(ev)
                     continue
+                if used is not None and used.refused:  # cut short, so not a measurement of this arm
+                    stopped = True
+                    print(f"{a}/{p}: stopped at the cap ({_money(cap)}); left out of the results", file=sys.stderr)
+                    os.unlink(ev)
+                    continue
             if os.path.exists(db):
-                spent += run_cost(db) if hosted else 0.0
+                spent += run_cost(db) if hosted and used is None else 0.0
                 if "spec" in tg[p]:
                     _quiet_main(["selfplay", "grade", "--db", db, "--truth", tg[p]["full"], "--spec", tg[p]["spec"],
                                  "--out", sheet, "--json"], os.path.join(d, "grade.json"))
