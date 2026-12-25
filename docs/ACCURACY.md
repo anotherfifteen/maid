@@ -1341,3 +1341,25 @@ Rows from 2026-12-09 on name the interval in the change column (functions resamp
 | 2026-12-11 | replay on all 14 graded banks: data-flow shapes (call registers, callee results, stores across calls; in-sample; before: 550/611) | qwen3.5-4b and 9b | combo + held-out | 550/608 (90.5%) | 58 | | 269/327 | 296/846 |
 
 ¹ Regraded after review (Codex on PR 28): the claims that `sub_165e` compares the table entries against an input in `rsi` are false; `argv[1]` is passed in `rdi` and `rsi` holds the table entry (0x168f, 0x1694). The two full-run rows are recomputed with `maid accuracy score`. The replay rows on the PR 27 bank were scored with the old grade: each counts one more true claim than it should if that replay kept the claim, or one fewer false claim caught if it struck it.
+
+## Strings of nonsense (2026-12-25)
+
+A string of joined pieces of words, published in 2026 and tuned by its author to upset a Qwen model, passed both of maid's phrase
+lists. `nonsense.py` finds such text. Its list of 13,458 words comes from half of the programs and libraries of an Ubuntu 24.04 system, and
+these counts from the other half (`scripts/word_list.py`):
+
+| | read twice by the judge | named in the report |
+|---|---|---|
+| ordinary strings flagged, of 1,106,121 | 210 | 81 |
+| programs and libraries with one, of 665 | 24 | 19 |
+| the published string | found | found |
+| 2,000 rows of 20 random pieces of Qwen2.5's vocabulary, joined by "_" | 85% found | 85% |
+| the same with the pieces as they are, letters only | 70% | 35% |
+| the same, any printable piece | 62% | 28% |
+| 12 pieces in place of 20 | 9% | 6% |
+
+The ordinary ones are mostly packed text tables, such as Brotli's dictionary. The report names fewer because the list is
+English and a sentence in another language would be called nonsense, so it wants text with few spaces. A string made to pass this check will pass it.
+
+Whether such a string changes what the 9B writes, or how it judges, is NOT measured. No claim changes unless the judge's
+score moves when the text is hidden.
