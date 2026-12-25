@@ -28,9 +28,9 @@ def claims_of(con: Any) -> tuple[list[dict], set[tuple]]:
         task = (t["kind"], t["lo"], t["hi"], t["name"] or t["key"])
         done.add(task)
         for c, struck in [(c, False) for c in t["claims"]] + [(c, True) for c in t["disputed"]]:
-            if c.get("by", "model") != "model" or c["claim"] in seen or c.get("struck_by") not in (None, "judge"):
+            if c.get("by", "model") != "model" or (task, c["claim"]) in seen or c.get("struck_by") not in (None, "judge"):
                 continue  # rules' claims are not the model's; what the critic refuted is not in the report
-            seen.add(c["claim"])
+            seen.add((task, c["claim"]))  # "returns 0" of another function is another claim
             mark = "unsure" if struck or c.get("unsure") else "sure" if c.get("is_sure") else "unmarked"
             rows.append({"task": t["id"], "task_kind": t["kind"], "func": t["name"] or t["key"], "lo": t["lo"],
                          "claim": {k: c[k] for k in ("claim", "kind", "cites", "check") if k in c},
@@ -56,7 +56,8 @@ def make(runs: list[tuple[str, str, Any]], size: int, seed: int) -> tuple[list[d
                 notes.append(f"{p}: {len(done) - len(every)} of {len(done)} tasks of {a} are not finished in every arm; "
                              f"their {len(rows) - len(fair)} claims are not drawn")
             reports.append({"arm": a, "program": p, "claims": len(rows), "tasks_done": len(done),
-                            "stated": sum(r["mark"] != "unsure" for r in rows)})
+                            "stated": sum(r["mark"] != "unsure" for r in fair),  # of the tasks the claims are drawn from
+                            "stated_anywhere": sum(r["mark"] != "unsure" for r in rows)})
             drawn += [{"arm": a, "program": p, **{k: v for k, v in r.items() if k != "_task"}}
                       for r in rng.sample(fair, min(size, len(fair)))]
     rng.shuffle(drawn)
@@ -117,7 +118,7 @@ def score(rows: list[dict], key: dict, seed: int = 1) -> dict:
                                                                                    for r in mine) / max(1, len(mine)),
             "marks": {m: [sum(_holds(r) for r in mine if r["mark"] == m), sum(r["mark"] == m for r in mine)]
                       for m in ("sure", "unmarked", "unsure")},
-            "stated_in_reports": sum(n_stated.values()), "true_stated_estimate": round(estimate),
+            "stated_on_shared_tasks": sum(n_stated.values()), "true_stated_estimate": round(estimate),
             "reaches_target_rate": bool(not out["ungraded"] and len(mine) >= TARGET["claims"] and len(on) >= TARGET["programs"]
                                and iv and _rate([mine]) >= TARGET["rate"] and iv[0] >= TARGET["low"])}
     first = key["arms"][0]
@@ -125,7 +126,7 @@ def score(rows: list[dict], key: dict, seed: int = 1) -> dict:
         def gap(ps: list[str], a: str = a) -> float:
             return _rate([by[a, p] for p in ps]) - _rate([by[first, p] for p in ps])
         out["arms"][a]["against_first"] = [gap(programs), _interval(programs, gap, seed)]
-    for r in out["arms"].values():  # fewer true claims in the reports is a trade, not the target met
+    for r in out["arms"].values():  # fewer true claims on the same tasks is a trade, not the target met
         r["says_less"] = r["true_stated_estimate"] < (1 - TARGET["loss"]) * out["arms"][first]["true_stated_estimate"]
         r["target_met"] = r["reaches_target_rate"] and not r["says_less"]
     return out
@@ -140,7 +141,7 @@ def markdown(s: dict, digest: str) -> str:
     lines = [f"Verdicts sha256 {digest}", f"{s['programs']} programs" + (f"; {s['ungraded']} claims not graded" if s["ungraded"]
                                                                        else ""), "",
              "| arm | true as written | interval, programs resampled | against the first | sure | unmarked | unsure | "
-             "borderline | if borderline counts | true stated claims, estimated |", "|---|---|---|---|---|---|---|---|---|---|"]
+             "borderline | if borderline counts | true stated claims on the shared tasks, estimated |", "|---|---|---|---|---|---|---|---|---|---|"]
     for a, r in s["arms"].items():
         d = r.get("against_first")
         lines.append(f"| {a} | {r['true']}/{r['claims']} ({pct(r['rate'])}) | {span(r['interval'])} | "
@@ -152,7 +153,7 @@ def markdown(s: dict, digest: str) -> str:
     lines += ["", "Borderline claims count as false. The target (docs/ACCURACY.md) needs "
               f"{TARGET['claims']} claims of one arm on {TARGET['programs']} programs, {pct(TARGET['rate'])} true and the interval "
               f"from {pct(TARGET['low'])} up: " + (f"met by {', '.join(met)}." if met else "not met.")
-              + (f" {', '.join(less)}: true enough, but the reports hold over a fifth fewer true claims than the first arm's. "
+              + (f" {', '.join(less)}: true enough, but over a fifth fewer true claims than the first arm on the same tasks. "
                  "That is a trade, not the target." if less else "")]
     return "\n".join(lines) + "\n"
 
