@@ -41,6 +41,12 @@ def test_no_line_is_about_a_value_the_loop_has_moved_on_from(tmp_path, opt):
     assert r["count"]["result"] > 200 and r["count"]["value"] > 20 and r["count"]["argument"] > 100  # it did check
 
 
+@pytest.mark.parametrize("opt", OPTS)
+def test_what_a_call_leaves_alone_is_still_there_after_it(tmp_path, opt):
+    r = runcheck.check((build(tmp_path, "leftover", opt), 40, ()))
+    assert r["bad"] == [] and r["count"]["result"] > 100
+
+
 def test_the_check_sees_a_line_that_is_wrong(tmp_path, monkeypatch):
     path = build(tmp_path, "overtaken", "-O0")
     monkeypatch.setattr(Flow, "_moved", lambda *a: False)

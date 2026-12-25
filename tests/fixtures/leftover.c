@@ -38,10 +38,22 @@ __attribute__((noinline)) int hand_over(int x)
     return nine(1, 2, 3, 4, 5, 6, 77, x, 99) + name[0];
 }
 
+static __attribute__((noinline)) void count(void)
+{
+    seen++;
+}
+
+__attribute__((noinline)) int before(void) /* gcc -O2: eax is read, and still there after the call: count never writes it */
+{
+    int was = seen;
+    count();
+    return was;
+}
+
 void (*volatile use)(long *) = clear;
 
 int main(int argc, char **argv)
 {
     use(box);
-    return minus(argc) + hand_over(argc) + argv[0][0];
+    return minus(argc) + hand_over(argc) + before() + argv[0][0];
 }

@@ -300,6 +300,8 @@ class Run:
             v = r.choice([0, 0, 1, 0xFFFFFFFF, r.randrange(256), m.number(), m.number(), m.block(64)])
         self.void = v if name and plan.p.own(s.target) is None and libsigs.bare(name) in libsigs.VOID else None
         keep = plan.p.kept(s.target) if s is not None and s.target is not None else ()
+        if "rax" in keep:
+            v = self.reg("rax")  # the function called never writes it
         m.regs[REG["rax"]] = v
         for q in SCRATCH:
             if q not in keep:
