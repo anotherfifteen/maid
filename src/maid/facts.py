@@ -14,16 +14,20 @@ parts, so a picked claim says what was computed and nothing else. What the model
 
 Every part is something code derived:
 
-- "only when (c) at X": every path from the function's entry to the line takes the branch at X with c true
-  (the branch edge dominates the block; cfg.py reads c off the compare). Nothing is said when the compare
-  is not in the branch's own block.
-- "where r is ...": what the compared register holds, from stepping that one block alone.
+- "only when (c) at X": on every path from the function's entry to the line, the compare at X came out c
+  (its branch edge dominates the block; cfg.py reads c off the compare). X is the compare, not the jump:
+  c is about the values there. Nothing is said unless the decoder shows that the compare writes every flag
+  the jump reads and nothing between them touches one, nor when the function has a way in or a jump whose
+  targets are not all known.
+- "where r is ...": what the compared register holds, from stepping that one block alone up to the compare.
 - the arguments: what values.flow_values finds on every path, for a call whose argument count is known.
-- "returns K": the constant in eax when the block's path reaches a return with eax untouched.
+- "returns K": the constant in rax when the block's path reaches a return with it untouched. Only a value
+  below 2^31, which reads the same as an int and as a 64-bit result.
 """
 
 from __future__ import annotations
 
+import bisect
 import re
 from dataclasses import dataclass
 
@@ -46,6 +50,7 @@ _SUB = {"rax": ("rax", "eax", "ax", "al"), "rcx": ("rcx", "ecx", "cx", "cl"), "r
         "rbp": ("rbp", "ebp", "bp", "bpl"),
         **{f"r{n}": (f"r{n}", f"r{n}d", f"r{n}w", f"r{n}b") for n in range(8, 16)}}
 _FAMILY = {sub: fam for fam, subs in _SUB.items() for sub in subs}
+_READ = frozenset({"cmp", "test", "sub", "and", "or", "xor", "add", "inc", "dec", "neg"})  # cfg.condition words these
 _PART = re.compile(r"^(1st|2nd|3rd|4th) (\w+) = (.*?)(?:: (a constant.*|this function's own \w+ argument, passed on|"
                    r"from .*|not from its arguments|a buffer in this function's stack frame))?$")
 
@@ -62,11 +67,12 @@ class _Jcc:
         self.mnemonic = mnemonic
 
 
-def _idoms(blocks: list, entry: int) -> dict[int, int | None]:
-    """Immediate dominators. Blocks no jump is seen to reach are roots too: what leads into them is not known,
-    so nothing in the function may be said to guard them."""
+def _idoms(blocks: list, entry: int, ways_in: tuple[int, ...] = ()) -> dict[int, int | None]:
+    """Immediate dominators. Blocks no jump is seen to reach are roots too, and so are the blocks in ways_in
+    (code outside the function jumps there): what leads into them is not known, so nothing in the function
+    may be said to guard them."""
     index = {bl.start: bl for bl in blocks if not bl.pad}
-    roots = [entry] + [a for a, bl in index.items() if not bl.preds and a != entry]
+    roots = [entry] + [a for a, bl in index.items() if a != entry and (not bl.preds or a in ways_in)]
     order, seen, stack = [], set(), [(r, iter(())) for r in ()]
     for r in roots:  # reverse postorder from a virtual root over all roots
         if r in seen:
@@ -114,6 +120,27 @@ def _idoms(blocks: list, entry: int) -> dict[int, int | None]:
     return idom
 
 
+def _ways_in(binary, f, blocks: list) -> set[int] | None:
+    """Addresses inside f that code outside it jumps to; None when f holds an indirect jump whose targets are not
+    all known (a table without a proven bound may hold more). The tests values.flow_values makes before it
+    says anything about every path."""
+    details = binary.jump_table_details()
+    tables = set(binary.jump_tables()) | {a for a, t in details.items() if t.kind == "calls" and t.status == "resolved"}
+    if any(i.flow == "ijump" and i.addr not in tables for bl in blocks for i in bl.insns):
+        return None
+    jumps = getattr(binary, "_facts_jumps", None)  # every direct jump as (target, from), sorted: once per binary
+    if jumps is None:
+        jumps = binary._facts_jumps = sorted((i.target, i.addr) for insns in binary.sweep().values() for i in insns
+                                             if i.flow in ("jump", "cjump") and i.target is not None)
+    k = bisect.bisect_right(jumps, (f.lo, float("inf")))
+    out = set()
+    while k < len(jumps) and jumps[k][0] < f.hi:
+        if not f.lo <= jumps[k][1] < f.hi:
+            out.add(jumps[k][0])
+        k += 1
+    return out | {t for a, d in details.items() if not f.lo <= a < f.hi for t in d.targets if f.lo < t < f.hi}
+
+
 def _dominates(idom: dict[int, int | None], a: int, b: int | None) -> bool:
     while b is not None:
         if b == a:
@@ -122,16 +149,17 @@ def _dominates(idom: dict[int, int | None], a: int, b: int | None) -> bool:
     return False
 
 
-def _local(ex: sx.Executor, bl, lo: int, hi: int, entry: bool):
-    """The block stepped on its own: its registers and flags before the instruction that ends it. A register it
-    does not set keeps a name of its own (`rax in`), or the function's entry value in the entry block."""
+def _local(ex: sx.Executor, bl, lo: int, hi: int, entry: bool, upto: int | None = None):
+    """The block stepped on its own: its registers and flags before the instruction that ends it, or right
+    after the instruction at upto. A register it does not set keeps a name of its own (`rax in`), or the
+    function's entry value in the entry block."""
     if len(bl.insns) > MAX_BLOCK:
         return None
     s = ex.entry_state()
     if not entry:
         s.regs = {r: S(f"{r} in") for r in sx.GPR64}
     for ins in bl.insns:
-        if ins.flow in ("jump", "cjump", "ijump", "ret"):
+        if ins.flow in ("jump", "cjump", "ijump", "ret") or (upto is not None and ins.addr > upto):
             break
         code = ex.fetch(ins.addr)
         if code is None:
@@ -282,7 +310,12 @@ def build(binary, f, names, call_lines: dict[int, str] | None = None) -> list[Fa
     if not blocks or blocks[0].start != f.lo:
         return []
     index = {bl.start: bl for bl in blocks}
-    idom = _idoms(blocks, f.lo)
+    ways = _ways_in(binary, f, blocks)
+    if ways is None:
+        return []  # a jump whose targets are not all known: any block may have a way in that is not seen
+    # a block that code outside the function jumps into: nothing guards it, and its own compare may be skipped
+    opened = {bl.start for bl in blocks if any(bl.start <= t <= bl.insns[-1].addr for t in ways)}
+    idom = _idoms(blocks, f.lo, tuple(opened))
     ex = sx.Executor(binary)
     regs = values.WIN_ARGREGS if sx.win64(binary) else values.ARGREGS
     from .heuristic import _fmt_name  # a claim writes `name` for a function the file names, as the rules do
@@ -301,49 +334,67 @@ def build(binary, f, names, call_lines: dict[int, str] | None = None) -> list[Fa
                 n = f"sub_{ins.target:x}"
             if n:
                 call_name[ins.addr] = n
-    local: dict[int, object] = {}
+    local: dict[tuple[int, int | None], object] = {}
 
-    def stepped(bl):
-        if bl.start not in local:
-            local[bl.start] = _local(ex, bl, f.lo, f.hi, bl.start == f.lo)
-        return local[bl.start]
+    def first(bl) -> bool:
+        """Is this the entry block, reached only by the call: its registers are then the function's own."""
+        return bl.start == f.lo and not bl.preds and bl.start not in opened
+
+    def stepped(bl, upto: int | None = None):
+        if (bl.start, upto) not in local:
+            local[bl.start, upto] = _local(ex, bl, f.lo, f.hi, first(bl), upto)
+        return local[bl.start, upto]
+
+    def setter_of(bl):
+        """The one instruction whose flags the block's closing jump tests, or None. The decoder says which
+        flags each instruction writes: the nearest one before the jump that touches a flag the jump reads must
+        define all of them (`cmp a, b; shr c, 1; je` tests the shift, and `bt` leaves ZF alone)."""
+        jump = ex.fetch(bl.insns[-1].addr)
+        need = jump.rflags_read if jump is not None else 0
+        if not need:
+            return None
+        for ins in reversed(bl.insns[:-1]):
+            code = ex.fetch(ins.addr)
+            if code is None or ins.flow in ("call", "icall"):
+                return None  # flags do not survive a call
+            if code.rflags_modified & need:
+                defined = code.rflags_written | code.rflags_cleared | code.rflags_set
+                return ins if defined & need == need and ins.mnemonic in _READ else None
+        return None
+
+    setters: dict[int, object] = {}
 
     def edge(bl) -> dict[int, tuple[int, str]] | None:
-        """For a block ending in a two-way branch: successor -> (branch address, condition that leads there)."""
+        """For a block ending in a two-way branch: successor -> (the compare's address, its outcome that leads there)."""
         last = bl.insns[-1]
-        if last.flow != "cjump" or len(bl.succs) != 2 or last.target not in bl.succs:
+        if last.flow != "cjump" or len(bl.succs) != 2 or last.target not in bl.succs or bl.start in opened:
             return None
         if any(cfg._chk_fail_block(blocks, s, names) is not None for s in bl.succs):
             return None  # the stack protector's check, not program logic
         op = cfg.JCC.get(last.mnemonic)
-        setter = None
-        for ins in bl.insns[:-1]:
-            if ins.mnemonic in cfg.FLAG_SETTERS:
-                setter = ins
-            if ins.flow in ("call", "icall"):
-                setter = None
-        if op is None or setter is None:
+        setter = setter_of(bl) if op is not None else None
+        if setter is None or (setter.mnemonic == "cmp" and op in ("<0", ">=0")):  # the sign of a difference that may wrap
             return None
         other = next(s for s in bl.succs if s != last.target)
         taken = cfg.condition(setter, last)
         fall = cfg.condition(setter, _Jcc(_REP[_NEG[op]]))
         if any(w in c for c in (taken, fall) for w in (" taken", " after ", "canary")):
             return None
-        return {last.target: (last.addr, taken), other: (last.addr, fall)}
+        setters[bl.start] = setter
+        return {last.target: (setter.addr, taken), other: (setter.addr, fall)}
 
     edges = {bl.start: edge(bl) for bl in blocks}
     notes: dict[int, str] = {}
 
     def where(start: int) -> str:
-        """", where r is ..." for the compare that ends the block at start, when the block alone shows it."""
+        """", where r is ..." for the compare that closes the block at start, when the block alone shows it."""
         if start not in notes:
             notes[start] = ""
-            bl = index[start]
-            setter = [i for i in bl.insns[:-1] if i.mnemonic in cfg.FLAG_SETTERS][-1]
+            bl, setter = index[start], setters[start]
             ops = [cfg._strip_size(o) for o in cfg._split_operands(setter.text)]
-            s = stepped(bl) if ops and ops[0] in _FAMILY and setter.mnemonic in ("cmp", "test") else None
+            s = stepped(bl, setter.addr) if ops and ops[0] in _FAMILY and setter.mnemonic in ("cmp", "test") else None
             if s is not None and s.flags is not None:
-                held = _held(s.flags[1], start == f.lo, call_name, regs)
+                held = _held(s.flags[1], first(bl), call_name, regs)
                 if held:
                     notes[start] = f", where {ops[0]} is {held}"
         return notes[start]
@@ -364,7 +415,9 @@ def build(binary, f, names, call_lines: dict[int, str] | None = None) -> list[Fa
                 break
             preds = index[node].preds
             outside = [p for p in preds if not _dominates(idom, node, p)]  # the others are loops back to it
-            if len(outside) == 1 and node != f.lo:
+            if node == f.lo or node in opened:
+                break  # a way into the function: nothing in it comes first
+            if len(outside) == 1:
                 e = edges.get(outside[0])
                 if e and node in e:
                     return e[node][0], e[node][1], where(outside[0])
@@ -381,7 +434,7 @@ def build(binary, f, names, call_lines: dict[int, str] | None = None) -> list[Fa
 
     def keeps_eax(bl) -> bool:
         s = stepped(bl)
-        return s is not None and s.regs["rax"] is S("rax in" if bl.start != f.lo else "rax0")
+        return s is not None and s.regs["rax"] is S("rax0" if first(bl) else "rax in")
 
     def to_return(start: int, depth: int = 0) -> int | None:
         """The return a block's path reaches with eax untouched (through the canary check), or None."""
@@ -433,28 +486,29 @@ def build(binary, f, names, call_lines: dict[int, str] | None = None) -> list[Fa
         # a constant the block leaves in eax on its way to a return: stated when one branch outcome leads to it
         if not lo <= last.addr < hi:
             continue
-        ways = []  # (outcome that leads here, the return reached)
+        outs = []  # (outcome that leads here, the return reached)
         if last.flow == "cjump" and edges.get(bl.start):
-            ways = [(e, to_return(succ)) for succ, e in edges[bl.start].items()]
-            ways = [((at, cond, where(bl.start)), ret) for (at, cond), ret in ways if ret is not None]
+            outs = [(e, to_return(succ)) for succ, e in edges[bl.start].items()]
+            outs = [((at, cond, where(bl.start)), ret) for (at, cond), ret in outs if ret is not None]
         elif last.flow == "ret" or len(bl.succs) == 1:
             d = guard(bl.start, direct=True)
             ret = last.addr if last.flow == "ret" else to_return(bl.succs[0])
             if d and ret is not None and not any(i.flow in ("call", "icall") for i in bl.insns[-1:]):
-                ways = [(d, ret)]
-        if not ways:
+                outs = [(d, ret)]
+        if not outs:
             continue
         if used is None:
             used = value_used(binary, ex, f)
         if not used:
             continue
         s = stepped(bl)
-        v = sx.trunc(s.regs["rax"], 32) if s is not None else None
-        if v is None or v.const is None:
+        v = s.regs["rax"] if s is not None else None
+        # all of rax, and small: 0x100000001 is 1 as an int, and 0xffffffff is -1 or 4294967295 by the type
+        if v is None or v.const is None or not 0 <= v.const < 1 << 31:
             continue
         k = sx.show(v)
-        for w, ret in ways[:1]:
-            out.append(Fact(last.addr, f"{last.addr:#x}: returns {k} (eax when the return at {ret:#x} is reached)"
+        for w, ret in outs[:1]:
+            out.append(Fact(last.addr, f"{last.addr:#x}: returns {k} (rax when the return at {ret:#x} is reached)"
                             f"  ; when {said(w)[0]}",
                             f"{fn} returns {k} when {said(w)[1]}, through the return at {ret:#x}."))
     out.sort(key=lambda x: x.addr)

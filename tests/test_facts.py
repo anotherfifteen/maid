@@ -220,3 +220,34 @@ def test_a_string_argument_is_quoted_as_its_bytes_say():
     # a string that holds "; " does not end its argument
     assert facts._parts('1st rdi = 0x0: a constant, the string "a; b"; 2nd rsi = 0x5 = 5: a constant') == [
         '1st rdi = 0x0: a constant, the string "a; b"', "2nd rsi = 0x5 = 5: a constant"]
+
+
+def test_shapes_that_would_make_a_fact_false(tmp_path):
+    """tests/fixtures/facts.s: a jump that tests a later instruction's flags, a compared register overwritten
+    before the jump, a 64-bit returned constant, a block another function jumps into."""
+    import os
+    import shutil
+    import subprocess
+
+    from conftest import CC, HERE
+
+    if shutil.which(CC) is None:
+        import pytest
+        pytest.skip("no C compiler")
+    path = str(tmp_path / "shapes")
+    subprocess.run([CC, "-o", path, os.path.join(HERE, "fixtures", "facts.s")], check=True)
+    b, _, tools, _, _ = setup(path, tmp_path)
+    by = {i.name: i for i in inventory(b) if i.kind == "func"}
+    said = {n: [x.claim for x in facts.build(b, by[n], tools.name)] for n in ("shifted", "moved", "bit", "wide", "opened")}
+    assert said["shifted"] == []  # `cmp edi, 0; shr esi, 1; je`: nothing is said about edi
+    # the compare's own address is named, where edi still is what was compared
+    assert len(said["moved"]) == 1 and re.fullmatch(rf"`moved` calls `helper` at {A} only when edi != 5 at {A} "
+                                                    r"\(edi is this function's 1st argument\)\.", said["moved"][0])
+    cmp_at = next(i.addr for insns in b.sweep().values() for i in insns
+                  if by["moved"].lo <= i.addr < by["moved"].hi and i.mnemonic == "cmp")
+    assert f"at {cmp_at:#x} " in said["moved"][0]
+    assert len(said["bit"]) == 1 and "only when edi != 3 at" in said["bit"][0]
+    # 0x100000001 is not "returns 1"; the small constant on the other outcome is stated
+    assert [c for c in said["wide"] if "returns" in c] == [c for c in said["wide"] if re.search(r"returns 7 when edi != 0 at", c)]
+    assert len(said["wide"]) == 1
+    assert said["opened"] == []  # `intruder` jumps to the call without passing the test

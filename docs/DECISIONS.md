@@ -1946,14 +1946,20 @@ loop and a call target. The computed values were already in the prompt for most 
   claim or a repair round, and the 9B's repairs are no better than its first tries (iteration 11). A line the model
   picks cannot say anything code did not compute, so the model's part is only the choice of what matters.
 - **What a line may say.** "Only when (c) at X" is said of a call when the branch edge dominates the call's block:
-  every path from the function's entry takes the branch at X with that outcome. The condition is read off the
-  compare in the branch's own block, and nothing is said when the compare is elsewhere, when the branch is the
-  stack protector's, or when the block can be reached from code whose way in is not seen. Arguments are given
-  only for a callee whose argument count is known. A returned constant is given as "returns K when c" (enough
-  for it, not the only way) and only when some direct caller reads the value: eax at the return of a function
-  that returns nothing is a leftover.
-- **Checked a second way.** On 33 real tools (about 10,600 lines) no line was contradicted by an independent
-  check: the branch edge removed and the call tested for being reachable, the returns by following paths.
+  on every path from the function's entry the compare at X came out that way. X is the compare, not the jump,
+  because c is about the values there (a compiler may overwrite the register in between). The decoder's flag
+  tables decide which instruction the jump tests: the nearest one before it that touches a flag the jump
+  reads must define all of them, so `cmp a, b; shr c, 1; je` says nothing. Nothing is said either when the
+  branch is the stack protector's, when the function holds an indirect jump whose targets are not all known,
+  or below a block that code outside the function jumps into. Arguments are given only for a callee whose
+  argument count is known. A returned constant is given as "returns K when c" (enough for it, not the only
+  way), only when some direct caller reads the value (rax at the return of a function that returns nothing is
+  a leftover) and only below 2^31, where an int and a 64-bit result read the same.
+- **Checked by other means.** On 33 real tools (10,463 lines) no line was contradicted by three checks that
+  share no code with the builder: the branch edge removed and the call tested for being reachable, the
+  symbolic executor's own condition for that edge compared with the line's relation, and the returns by
+  following paths. The first version passed the first and third and still held a false line for
+  `cmp; shr; je`, which a review found; the second check is there because of it.
 - **Proved, so not judged.** Review marks a picked claim as proved only when the record it names is an intact
   `facts.view` record holding that exact sentence. A model's reply cannot carry the mark: its items are cut down
   to the schema's own fields.
