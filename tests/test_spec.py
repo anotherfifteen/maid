@@ -167,7 +167,7 @@ def test_the_report_is_there_when_the_contracts_fail_or_are_interrupted(tmp_path
         def fail(*a, how=how, **kw):
             there.append(os.path.exists(tmp_path / str(k) / "report.md"))  # written before, whatever happens now
             raise how
-        monkeypatch.setattr(spec, "build", fail)
+        monkeypatch.setattr(spec, "describe", fail)
         assert main(["--no-confine", "run", exe, "--out", str(tmp_path / str(k)), "--quiet"]) == 0
         assert "contracts not computed" in capsys.readouterr().err and lines_of(tmp_path / str(k) / "report.md")
     assert there == [True, True]

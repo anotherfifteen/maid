@@ -63,6 +63,10 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 - `maid spec FILE` prints the same for any file without a run; `maid spec FILE --db maid.db` adds it to a finished run.
 - The report's coverage table counts the functions with a contract, those a model reading describes and the options whose
   effect is shown. `bench/coverscore.py` puts them beside the graded truth of the claims and the rebuild score.
+- `maid explain FILE --db maid.db` (experimental, off in `maid run`): the model says in words what each option does along
+  its whole path (`--option-paths on`) and writes a cited report of the whole program (`--program-report on`), from the
+  computed contracts after the run. Every sentence passes the validator and the judge; none changes a claim of the run.
+  Not measured yet: `bench/explain/PLAN.md` has the blind test it must pass first.
 - The README charts how many of maid's claims are true on real programs, by version of its defaults:
   `scripts/accuracy_chart.py` counts the graded claims named in `docs/paper/data/accuracy-history.csv`, and a test fails
   when chart and claims disagree. The technical report has a new section on the fifteen real tools and the goal of 90%.

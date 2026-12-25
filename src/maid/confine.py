@@ -59,7 +59,8 @@ KB_READERS = frozenset({"run", "worker", "bench", "eval", "compare-agents", "dif
 WORD_DESTS = frozenset({"cmd", "action", "provider", "judge_provider", "synth_provider", "model", "model_name",
                         "judge_model_name", "synth_model_name", "fallback_model_name", "judge", "effort", "agents",
                         "memory_safe", "symbolic", "judge_style", "trace_evidence", "values", "facts",
-                        "name", "role", "note", "claims", "verdict", "label", "contracts", "function"})
+                        "name", "role", "note", "claims", "verdict", "label", "contracts", "function",
+                        "option_paths", "program_report"})
 # commands that run a trusted program under gdb + unshare: nested namespaces and ptrace stay allowed
 TRACING = frozenset({"trace"})
 LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})

@@ -44,15 +44,19 @@ stack status stderr stdout tail takes test tests text than that the them then th
 way ways what when where whether which while with without write writes""".split())
 
 
+_STRING = r'"(?:[^"\\]|\\.)*"'  # skipped: a program's text may say ", only when " too
+
+
 def shorter(text: str, room: int) -> str:
     """The line with fewer of its conditions: each is needed, so what is left still holds."""
-    head, sep, when = text.partition(", only when ")
     if len(text) <= room:
         return text
-    if not sep:
+    at = next((m.start() for m in re.finditer(_STRING + "|, only when ", text) if m[0][0] == ","), None)
+    if at is None:
         return re.sub(r"^(v\d+ is ).*", r"\1a value too long to write out", text)
+    head, sep, when = text[:at], ", only when ", text[at + len(", only when "):]
     depth, cuts = 0, []
-    for m in re.finditer(r"[()]| and ", when):
+    for m in re.finditer(_STRING + r"|[()]| and ", when):
         depth += {"(": 1, ")": -1}.get(m[0], 0)
         if m[0] == " and " and depth == 0:
             cuts.append(m.start())
@@ -115,6 +119,11 @@ class _Shown:
 
 def build(con: sqlite3.Connection, b, seconds: float = SECONDS) -> dict:
     """Computes and stores it all; returns the counts (load() gives them back)."""
+    return describe(con, b, seconds)[0]
+
+
+def describe(con: sqlite3.Connection, b, seconds: float = SECONDS) -> tuple[dict, tuple]:
+    """build(), and what it was built from: (program, contracts, behaviour), which explain.py goes on with."""
     t0 = time.monotonic()
     lib = set(getattr(b, "go_library", None) or getattr(b, "library", None) or ()) | _covered(con)
     p, cs = contracts.compute(b, t0 + 0.6 * seconds, lib)
@@ -168,7 +177,7 @@ def build(con: sqlite3.Connection, b, seconds: float = SECONDS) -> dict:
         con.executemany("INSERT INTO specs(kind, addr, name, ev, detail) VALUES(?,?,?,?,?)",
                         [(k, to_db(a), n, ev, json.dumps(d)) for k, a, n, ev, d in rows])
         set_meta(con, "spec", json.dumps(s))
-    return s
+    return s, (p, good, out)
 
 
 def line(s: dict) -> str:

@@ -535,7 +535,8 @@ def cmd_run(args) -> int:
             print(f"decompiled functions imported: {n}")
     res = coord.run()
     md, js = write(coord.con, args.out)  # before the contracts: whatever happens to them, the report is there
-    if getattr(args, "contracts", "on") == "on" and res.status != "interrupted" and _describe(coord.con, coord.binary, args.quiet):
+    if getattr(args, "contracts", "on") == "on" and res.status != "interrupted" and \
+            _describe(coord.con, coord.binary, args.quiet, args, model, coord.judge_model):
         md, js = write(coord.con, args.out)
     story = _story(coord.con, args.out)
     cov = res.coverage
@@ -1432,13 +1433,15 @@ def _story(con, out: str) -> str | None:
         return None
 
 
-def _describe(con, binary, quiet: bool = False) -> bool:
-    """The computed description of the program (spec.py), after the analysis: no model sees it. The run is
-    done, so whatever goes wrong here is a warning. True when there is one to report."""
-    from . import spec
+def _describe(con, binary, quiet: bool = False, args=None, model=None, judge=None) -> bool:
+    """The computed description of the program (spec.py), after the analysis: no model sees it. Then, if asked
+    for, the model's explanation of it (explain.py). The run is done, so whatever goes wrong here is a warning.
+    True when there is something to report."""
+    from . import explain, spec
 
+    want = {k: getattr(args, a, "off") == "on" for k, a in (("options", "option_paths"), ("program", "program_report"))}
     try:
-        s = spec.build(con, binary)
+        s, found = spec.describe(con, binary)
     except Exception as e:  # noqa: BLE001 - see _story
         print(f"maid: contracts not computed: {type(e).__name__}: {e}", file=sys.stderr)
         return False
@@ -1447,7 +1450,43 @@ def _describe(con, binary, quiet: bool = False) -> bool:
         return False
     if not quiet:
         print(spec.line(s))
+    if any(want.values()) and args.model != "heuristic":
+        try:
+            explain.run(con, binary, found, model, judge, **want, log=(lambda *_: None) if quiet else print)
+        except Exception as e:  # noqa: BLE001 - see _story
+            print(f"maid: the program is not explained: {type(e).__name__}: {e}", file=sys.stderr)
+        except KeyboardInterrupt:
+            print("maid: the program is not explained: interrupted (`maid explain --db` does it later)", file=sys.stderr)
     return True
+
+
+def cmd_explain(args) -> int:
+    """The model explains each option along its path, and the program as a whole, for a finished run."""
+    from . import explain, spec
+    from .db import get_meta
+
+    con = existing_run(args.db)
+    try:
+        binary = open_binary(args.binary)
+    except (OSError, UnsupportedBinary) as e:
+        print(f"maid: cannot open {args.binary!r}: {e}", file=sys.stderr)
+        return 2
+    if binary.sha256 != get_meta(con, "sha256"):
+        print(f"maid: {args.binary} is not the file this run analysed", file=sys.stderr)
+        return 2
+    model = _model(args)
+    if args.model == "heuristic":
+        print("maid: maid explain needs a model: --model openai with --endpoint, or --provider", file=sys.stderr)
+        return 2
+    if gone := _unreachable(model):
+        print(f"maid: the model server {gone}", file=sys.stderr)
+        return 2
+    s, found = spec.describe(con, binary)
+    print(spec.line(s))
+    done = explain.run(con, binary, found, model, _judge_model(args), options=args.option_paths != "off",
+                       program=args.program_report != "off", seconds=args.seconds, log=print)
+    print(f"`maid report --db {args.db}` shows it")
+    return 3 if done["stopped"] else 0
 
 
 def cmd_spec(args) -> int:
@@ -1830,6 +1869,12 @@ def main(argv: list[str] | None = None) -> int:
                              "never return, which jumps are tail calls, where a function's address is only taken, where "
                              "a function's loops are, and what each fixed data address is (its width, where it is "
                              "stored to, whether it holds a pointer). std (default): as before (docs/ACCURACY.md)")
+        sp.add_argument("--option-paths", choices=["on", "off"],
+                        help="experimental, off: after the run the model explains each command-line option from the "
+                             "code's own path through the program (explain.py); not measured yet")
+        sp.add_argument("--program-report", choices=["on", "off"],
+                        help="experimental, off: after the run the model writes a cited report on the whole program "
+                             "from computed facts, shown only where the judge is sure; not measured yet")
         sp.add_argument("--model-seed", type=int, help="the author's sampling seed (default 1); another seed repeats "
                                                        "a measurement against run-to-run writer variance")
         sp.add_argument("--reason-first", action=argparse.BooleanOptionalAction, default=None,
@@ -1928,6 +1973,14 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("--function", action="append", metavar="NAME", help="print only this function (name or 0x address; repeatable)")
     sc.add_argument("--seconds", type=float, default=120, help="time limit (default 120); the biggest functions are left out first")
     sc.set_defaults(fn=cmd_spec)
+
+    xp = sub.add_parser("explain", help="experimental: the model explains a finished run's options along their path, and the "
+                        "program as a whole, from computed facts")
+    xp.add_argument("binary", help="the analysed file")
+    xp.add_argument("--db", required=True, help="the finished run's maid.db")
+    xp.add_argument("--seconds", type=float, default=3600, help="time limit (default 3600)")
+    model_opts(xp)
+    xp.set_defaults(fn=cmd_explain)
 
     b = sub.add_parser("board", help="show the kanban board and coverage")
     b.add_argument("--db", required=True)
