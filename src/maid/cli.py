@@ -505,6 +505,7 @@ def cmd_run(args) -> int:
     with tx(coord.con):
         set_meta(coord.con, "agents", "single" if single else "multi")
         set_meta(coord.con, "emulate", emulate)  # this invocation only: a resumed run asks again
+        set_meta(coord.con, "guesses", getattr(args, "guesses", "show"))  # `maid report` writes it the same way
         from . import unsafe
         set_meta(coord.con, "memory_safe", json.dumps({k: v for k, v in unsafe.status().items() if k != "warning"}))
         set_meta(coord.con, "values", _values(args, model))  # tools read it (Tools.values)
@@ -534,10 +535,11 @@ def cmd_run(args) -> int:
         if not args.quiet:
             print(f"decompiled functions imported: {n}")
     res = coord.run()
-    md, js = write(coord.con, args.out)  # before the contracts: whatever happens to them, the report is there
+    shown = getattr(args, "guesses", "show")
+    md, js = write(coord.con, args.out, shown)  # before the contracts: whatever happens to them, the report is there
     if getattr(args, "contracts", "on") == "on" and res.status != "interrupted" and \
             _describe(coord.con, coord.binary, args.quiet, args, model, coord.judge_model):
-        md, js = write(coord.con, args.out)
+        md, js = write(coord.con, args.out, shown)
     story = _story(coord.con, args.out)
     cov = res.coverage
     print(f"status: {res.status} in {res.elapsed:.1f}s | functions {cov.functions_done}/{cov.functions_total} "
@@ -1561,9 +1563,15 @@ def cmd_recheck(args) -> int:
     return 0
 
 
+GUESSES_HELP = ("show (default): the model's claims that are not listed as facts stay in the report, under each task's "
+                "guesses. hide: they go to report-guesses.md only, so the report says less and more of it is true "
+                "(docs/ACCURACY.md). Applies where the report keeps the two apart: a run judged by the measured 9B")
+
+
 def cmd_report(args) -> int:
     con = existing_run(args.db)
-    md, js = write(con, args.out)
+    from .db import get_meta
+    md, js = write(con, args.out, args.guesses or get_meta(con, "guesses", "show"))
     story = _story(con, args.out)
     print(md, js, *([story] if story else []))
     return 0
@@ -1893,6 +1901,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--workers", help="per-role counts, e.g. function=4,verify=2")
     r.add_argument("--timeout", type=float)
     r.add_argument("--quiet", action="store_true")
+    r.add_argument("--guesses", choices=["show", "hide"], default="show", help=GUESSES_HELP)
     r.add_argument("--contracts", choices=["on", "off"], default="on",
                    help="after the analysis, compute a contract for every function (arguments, results, what it changes and "
                         "calls) and what each option does, and add them to the report (default on; no model sees them; "
@@ -2140,6 +2149,7 @@ def main(argv: list[str] | None = None) -> int:
     rp = sub.add_parser("report", help="regenerate report.md and report.json")
     rp.add_argument("--db", required=True)
     rp.add_argument("--out", default="maid-out")
+    rp.add_argument("--guesses", choices=["show", "hide"], help=GUESSES_HELP + ". Default: as the run was started")
     rp.set_defaults(fn=cmd_report)
 
     st = sub.add_parser("story", help="tell the run as a timeline from the entry point, each step cited")

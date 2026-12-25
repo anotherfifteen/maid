@@ -81,6 +81,7 @@ def collect(con: sqlite3.Connection) -> dict:
             claims = [dict(c, sure_by=scorer) if c.get("sure") is not None and "sure_by" not in c else c for c in claims]
             claims = [dict(c, unsure=why) if (why := unsure.reason(c)) else dict(c, is_sure=True) if unsure.is_sure(c)
                       else c for c in claims]
+            claims = [dict(c, fact=unsure.is_fact(c)) for c in claims]
         out.append({"id": t["id"], "kind": t["kind"], "key": t["key"], "state": t["state"],
                     "name": t["payload"].get("name"), "lo": t["lo"], "hi": t["hi"], "attempts": t["attempts"],
                     "rework": t["rework"], "claims": claims, "disputed": disputed,
@@ -108,8 +109,13 @@ def collect(con: sqlite3.Connection) -> dict:
         t["grade"] = grades.of_task(t)
         t["callsites"] = sites.get(t["lo"], []) if t["kind"] == "func" else (
             [x for x in sites.get(None, []) if t["lo"] <= x["addr"] < t["hi"]] if t["kind"] == "region" else [])
+    # facts and guesses apart (unsure.is_fact) only where the judge's score means what was measured. A claim
+    # that judge doubts carries its score too: a run where it doubted every claim it scored is still split
+    split = any(c.get("by", "model") == "model" and c.get("sure") is not None
+                and unsure.measured(c.get("sure_by") or scorer)
+                for t in out for c in t["claims"] + [d for d in t["disputed"] if doubted(d)])
     return {"binary": {"path": get_meta(con, "path"), "sha256": get_meta(con, "sha256"),
-                       "image_base": get_meta(con, "image_base")},
+                       "image_base": get_meta(con, "image_base")}, "split": split,
             "model": get_meta(con, "model"), "model_pin": json.loads(get_meta(con, "model_pin") or "null"),
             "usage": json.loads(get_meta(con, "usage") or "{}"),
             "coverage": compute(con).as_dict(), "tasks": out, "status": get_meta(con, "status"),
@@ -201,8 +207,9 @@ def _summary(data: dict) -> list[str]:
     anti = [(t, c) for t in data["tasks"] for c in t["claims"] if "; this looks like " in c["claim"]]
     model = [(t, c) for t in data["tasks"] if t["kind"] in ("func", "chunk", "module", "special", "rollup", "triage")
              for c in t["claims"] if c.get("by", "model") == "model" and c.get("kind") in grades.INTERPRETIVE
-             and c.get("judge") != "unjudged" and not MECHANICAL.search(c["claim"])]  # wiring: in its function
-    model.sort(key=lambda tc: ("unsure" in tc[1], tc[0]["kind"] != "rollup", not tc[1].get("is_sure"),
+             and c.get("judge") != "unjudged" and not MECHANICAL.search(c["claim"])  # wiring: in its function
+             and not (data.get("guesses") == "hide" and is_guess(data, c))]
+    model.sort(key=lambda tc: (is_guess(data, tc[1]), "unsure" in tc[1], tc[0]["kind"] != "rollup", not tc[1].get("is_sure"),
                                tc[1].get("confidence") != "high", tc[0]["lo"] or 0))
     k = (data.get("knowledge") or {}).get("functions") or {}
     out = ["## Summary", ""]
@@ -225,7 +232,8 @@ def _summary(data: dict) -> list[str]:
     if model:
         out += ["The model's readings (interpretations that passed review; see each function below):", ""]
         out += [f"- {_md(c['claim'])} _({c['kind']}, {c.get('confidence', 'medium')}"
-                f"{', **unsure**' if c.get('unsure') else ', **sure**' if c.get('is_sure') else ''})_{first_cite(c)}" for _, c in model[:SUMMARY_CLAIMS]]
+                f"{', **unsure**' if c.get('unsure') else ', guess' if is_guess(data, c) else ', **sure**' if c.get('is_sure') else ''}"
+                f")_{first_cite(c)}" for _, c in model[:SUMMARY_CLAIMS]]
         out += ([f"- and {len(model) - SUMMARY_CLAIMS} more in report-model.md"] if len(model) > SUMMARY_CLAIMS
                 else []) + [""]
     else:
@@ -241,35 +249,108 @@ def _summary(data: dict) -> list[str]:
     return out
 
 
+def is_guess(data: dict, c: dict) -> bool:
+    """Is a kept claim listed under its task's guesses? Only in a report that keeps the two apart."""
+    return bool(data.get("split")) and not c.get("fact", True)
+
+
+def doubted(c: dict) -> bool:
+    """A disputed claim that stays in the report as unsure: only the judge doubts it."""
+    return not refuted(c) and c.get("analyst") != "wrong" and c.get("struck_by") != "calibration"
+
+
+def guesses(data: dict) -> list[tuple[dict, dict]]:
+    """(task, claim) of every guess of a report that keeps facts and guesses apart: kept claims that are no
+    fact, and those the judge doubts."""
+    if not data.get("split"):
+        return []
+    return [(t, c) for t in data["tasks"] for c in [c for c in t["claims"] if not c.get("fact", True)]
+            + [c for c in t.get("disputed", []) if doubted(c)]]
+
+
+def _why_guess(c: dict) -> str:
+    n = len(c.get("claim", "").split())
+    if c.get("judge") == "unjudged" or c.get("unsure"):
+        return ""  # the unsure mark beside it says why
+    if c.get("sure") is None:
+        return "no second look scored it"
+    if not unsure.measured(c.get("sure_by")):
+        return "scored by a model the cut was not measured on"
+    if c.get("swayed"):
+        return "the program's own text may have moved its score"
+    if c["sure"] < unsure.FACT:
+        return f"scored {int(c['sure'] * 100) / 100:.2f}, under {unsure.FACT:.2f}"  # cut off, never rounded up to the cut
+    return f"it says many things at once, in {n} words" if n > unsure.MAX_WORDS else ""
+
+
+def _claim_lines(c: dict, guess: bool = False) -> list[str]:
+    """One kept claim and its citations. A guess is not set in bold and says why it is one."""
+    chk = c.get("check") or {}
+    proved = ((", verified by running the program" if chk.get("by") == "trace" else
+               ", written by code from a computed fact the model picked" if chk.get("by") == "facts" else
+               ", verified by symbolic execution") if chk.get("result") == "proved" else "")
+    ok = ", confirmed by the analyst" if c.get("analyst") == "right" else ""
+    nj = (f", **unsure**, unjudged: the entailment check gave no verdict ({_md(c.get('judge_reason') or '')})"
+          if c.get("judge") == "unjudged" else f", **unsure**: {_md(c['unsure'])}" if c.get("unsure")
+          else ", **sure**" if c.get("is_sure") and not guess else "")
+    why = (f", guess: {_md(w)}" if (w := _why_guess(c)) else ", guess") if guess else ""
+    text = _md(c["claim"]) if guess else f"**{_md(c['claim'])}**"
+    return [f"- {text} _({c['kind']}, {c.get('confidence', 'medium')}, by {c.get('by', 'model')}{proved}{ok}{nj}{why})_"
+            + (f" `{c['id']}`" if c.get("id") else "")] + [f"  - {_cite(ci)}" for ci in c["cites"]]
+
+
+def _doubted_lines(c: dict) -> list[str]:
+    """A claim only the judge doubts. The judge labels, it does not delete (docs/ABLATION.md): the claim stays
+    in the report, marked, with the judge's reason and the line it relied on; later tasks do not build on it."""
+    why = f": {_md(c['judge_reason'])}" if c.get("judge_reason") else ""
+    on = f" (relied on {_code(c['judge_line'])})" if c.get("judge_line") else ""
+    return [f"- {_md(c['claim'])} _({c.get('kind', '?')}; **unsure**, judge disputes{why}{on}; unconfirmed)_"] + [
+        f"  - {_cite(ci)}" for ci in c.get("cites", [])]
+
+
 def refuted(c: dict) -> bool:
     """Is a disputed claim struck out? Code or the critic refuted it; one that only the judge doubts stays, as unsure."""
     return (c.get("check") or {}).get("result") == "refuted" or c.get("struck_by") not in (None, "judge")
 
 
-def model_only(data: dict) -> str:
-    """The model's claims alone, by task: the view that the rules' many facts otherwise bury (U2)."""
-    lines = [f"# maid report, model claims only: {os.path.basename(data['binary']['path'] or '?')}", ""]
+def model_only(data: dict, only_guesses: bool = False) -> str:
+    """The model's claims alone, by task: the view that the rules' many facts otherwise bury (U2). In a
+    report that keeps guesses out (`--guesses hide`) this holds the facts, and only_guesses gives the rest."""
+    hide = data.get("guesses") == "hide" and bool(data.get("split"))
+    lines = [f"# maid report, model {'guesses' if only_guesses else 'claims'} only: "
+             f"{os.path.basename(data['binary']['path'] or '?')}", ""]
+    if only_guesses:
+        lines += ["What the model read into the code and maid does not list as fact: claims its second look scored "
+                  f"under {unsure.FACT:.2f}, longer ones, and those the judge doubts. Each is cited; check it against "
+                  "the code before relying on it.", ""]
     n = 0
     for t in data["tasks"]:
-        mine = [c for c in t["claims"] if c.get("by", "model") == "model"]
-        gone = [c for c in t.get("disputed", []) if c.get("by", "model") == "model"]
+        mine = [c for c in t["claims"] if c.get("by", "model") == "model"
+                and (is_guess(data, c) if only_guesses else not (hide and is_guess(data, c)))]
+        gone = [c for c in t.get("disputed", []) if c.get("by", "model") == "model"
+                and (doubted(c) if only_guesses else not (hide and doubted(c)))]
         if not mine and not gone:
             continue
         rng = f" [{t['lo']:#x}, {t['hi']:#x})" if t["lo"] is not None else ""
         lines += ["", f"## {t['kind']} {_md(t['name'] or t['key'])}{rng} · {t.get('grade', t['state'])}"]
         for c in mine:
             n += 1
-            mark = f", **unsure**: {_md(c['unsure'])}" if c.get("unsure") else ", **sure**" if c.get("is_sure") else ""
-            lines.append(f"- **{_md(c['claim'])}** _({c['kind']}, {c.get('confidence', 'medium')}{mark})_")
+            g = is_guess(data, c)
+            mark = f", **unsure**: {_md(c['unsure'])}" if c.get("unsure") else ", **sure**" if c.get("is_sure") and not g else ""
+            mark += (f", guess: {_md(w)}" if (w := _why_guess(c)) else ", guess") if g else ""
+            lines.append(f"- {_md(c['claim']) if g else '**' + _md(c['claim']) + '**'} "
+                         f"_({c['kind']}, {c.get('confidence', 'medium')}{mark})_")
             lines += [f"  - {_cite(ci)}" for ci in c["cites"]]
         for c in gone:
             if refuted(c):
                 lines.append(f"- ~~{_md(c['claim'])}~~ _({_md(c.get('judge_reason') or 'struck')})_")
             else:
+                n += only_guesses
                 lines.append(f"- {_md(c['claim'])} _(**unsure**, judge disputes: {_md(c.get('judge_reason') or 'no reason given')}; "
                              f"unconfirmed)_")
+                lines += [f"  - {_cite(ci)}" for ci in c.get("cites", [])]  # write() makes their evidence files too
     if not n:
-        lines += ["", "The model wrote no claim that passed review in this run."]
+        lines += ["", "No guess in this run." if only_guesses else "The model wrote no claim that passed review in this run."]
     return "\n".join(lines) + "\n"
 
 
@@ -319,13 +400,24 @@ def _model_lines(data: dict) -> list[str]:
             and c.get("analyst") != "wrong"]
     odd = sum(1 for t in data["tasks"] for c in t.get("disputed", []) if any(c is x for x in mine))
     n = odd + sum(1 for c in mine if c.get("unsure"))
+    hide = data.get("guesses") == "hide" and bool(data.get("split"))
     if n:
-        out.append(f"- **unsure of {n} of the model's {len(mine)} claims**: they are marked **unsure** below, with "
+        out.append(f"- **unsure of {n} of the model's {len(mine)} claims**: they are marked **unsure** "
+                   + ("in [report-guesses.md](report-guesses.md)" if hide else "below") + ", with "
                    "the reason. Check those against the code before relying on them")
     n = sum(1 for c in mine if c.get("is_sure"))
     if n:
         out.append(f"- **sure of {n} of the model's {len(mine)} claims**: they are marked **sure**. That is a high score "
                    "from the model's second look at the whole code, not a proof")
+    if data.get("split"):
+        facts = sum(1 for c in mine if c.get("fact"))
+        out.append(f"- **the model's {len(mine)} claims: {facts} listed as facts, {len(mine) - facts} as guesses**"
+                   + (", which are in [report-guesses.md](report-guesses.md) and not here" if hide else
+                      ", which follow the facts under each task")
+                   + f". A fact is a claim code proved or the analyst confirmed, or one of at most {unsure.MAX_WORDS} "
+                   f"words that the second look scored {unsure.FACT:.2f} or more. The second kind is a measured rate, "
+                   "not a proof: about 19 in 20 were true on unread programs, against about 7 in 10 of the guesses "
+                   "(docs/ACCURACY.md)")
     other = [c for c in mine if (c.get("sure") or 0) >= unsure.SURE and not unsure.measured(c.get("sure_by"))
              and not c.get("unsure") and c.get("struck_by") is None]
     if other:
@@ -672,19 +764,11 @@ def markdown(data: dict) -> str:
             lines.append(f"_Done in degraded mode: {'; '.join(t['degraded'])}._")
         if t["state"] != "done" and t["last_review"] and not t["last_review"].get("approved"):
             lines.append(f"_Last review: {_md('; '.join(t['last_review'].get('reasons', [])))}_")
+        mine = [c for c in t["claims"] if is_guess(data, c)]  # the model's guesses: after the facts, apart
+        later = [ln for c in mine for ln in _claim_lines(c, guess=True)]
         for c in t["claims"]:
-            chk = c.get("check") or {}
-            proved = ((", verified by running the program" if chk.get("by") == "trace" else
-                       ", written by code from a computed fact the model picked" if chk.get("by") == "facts" else
-                       ", verified by symbolic execution") if chk.get("result") == "proved" else "")
-            ok = ", confirmed by the analyst" if c.get("analyst") == "right" else ""
-            nj = (f", **unsure**, unjudged: the entailment check gave no verdict ({_md(c.get('judge_reason') or '')})"
-                  if c.get("judge") == "unjudged" else f", **unsure**: {_md(c['unsure'])}" if c.get("unsure")
-                  else ", **sure**" if c.get("is_sure") else "")
-            lines.append(f"- **{_md(c['claim'])}** _({c['kind']}, {c.get('confidence', 'medium')}, "
-                         f"by {c.get('by', 'model')}{proved}{ok}{nj})_" + (f" `{c['id']}`" if c.get("id") else ""))
-            for ci in c["cites"]:
-                lines.append(f"  - {_cite(ci)}")
+            if not is_guess(data, c):
+                lines += _claim_lines(c)
         for x in t.get("callsites", [])[:12]:
             what = "target unknown" if x["status"] == "unresolved" else "candidate targets only"
             lines.append(f"- _call site {x['addr']:#x} {_code(x['text'])}: {what} ({x['kind']}; {_md(x['detail'])})_")
@@ -702,15 +786,20 @@ def markdown(data: dict) -> str:
             if c.get("struck_by") == "calibration":  # older runs with a calibrated keep gate
                 lines.append(f"- _held back: {_md(c['claim'])} ({_md(c.get('judge_reason') or '')})_")
                 continue
-            why = f": {_md(c['judge_reason'])}" if c.get("judge_reason") else ""
-            on = f" (relied on {_code(c['judge_line'])})" if c.get("judge_line") else ""
             if c.get("struck_by") not in (None, "judge"):  # older runs: the critic, blind questions
+                why = f": {_md(c['judge_reason'])}" if c.get("judge_reason") else ""
                 lines.append(f"- ~~{_md(c['claim'])}~~ _(struck by the {c['struck_by']}{why}; not verified)_")
                 continue
-            # The judge labels, it does not delete (docs/ABLATION.md): the claim stays in the report,
-            # marked, with the judge's reason and the line it relied on; it is not a note later tasks build on
-            lines.append(f"- {_md(c['claim'])} _({c.get('kind', '?')}; **unsure**, judge disputes{why}{on}; unconfirmed)_")
-            lines += [f"  - {_cite(ci)}" for ci in c.get("cites", [])]
+            if data.get("split"):
+                mine.append(c)
+                later += _doubted_lines(c)
+            else:
+                lines += _doubted_lines(c)
+        if mine and data.get("guesses") == "hide":
+            lines.append(f"- _{len(mine)} guess{'es' if len(mine) != 1 else ''} by the model, in "
+                         "[report-guesses.md](report-guesses.md)_")
+        elif mine:
+            lines += ["", "_Guesses, the model's reading and not facts:_", ""] + later
     groups = structures(data)
     if groups:
         lines += ["", "## Shared structures", "",
@@ -915,9 +1004,12 @@ def _cpp_names(text: str) -> list[tuple[str, str]]:
     return sorted(out.items())
 
 
-def write(con: sqlite3.Connection, out_dir: str) -> tuple[str, str]:
+def write(con: sqlite3.Connection, out_dir: str, guess_view: str = "show") -> tuple[str, str]:
+    """guess_view "hide" keeps the model's guesses out of report.md and report-model.md (they stay in
+    report-guesses.md and report.json), where the report keeps facts and guesses apart at all."""
     os.makedirs(out_dir, exist_ok=True)
     data = collect(con)
+    data["guesses"] = guess_view if data["split"] else "show"
     jp, mp = os.path.join(out_dir, "report.json"), os.path.join(out_dir, "report.md")
     with open(jp, "w") as f:
         json.dump({**data, "behaviour": behaviour(data)}, f, indent=2)
@@ -930,17 +1022,24 @@ def write(con: sqlite3.Connection, out_dir: str) -> tuple[str, str]:
                 f.write(text + "\n")
             what, start = ("functions", "### ") if title == "contracts" else ("claims", "- **")
             n = sum(1 for ln in text.splitlines() if ln.startswith(start))
-            text = f"## {title}\n\n{n} {what}, in [{side}]({side}) (citations link to the same evidence files)."
+            g = 0 if data["guesses"] == "hide" else sum(1 for t, _ in guesses(data) if t["kind"] == title)
+            more = f" and {g} guess{'es' if g != 1 else ''} by the model" if g else ""  # not set in bold: counted apart
+            text = f"## {title}\n\n{n} {what}{more}, in [{side}]({side}) (citations link to the same evidence files)."
         parts.append(text)
     with open(mp, "w") as f:
         f.write("\n".join(parts) + "\n")
     with open(os.path.join(out_dir, "report-model.md"), "w") as f:
         f.write(model_only(data))
+    if data["split"]:
+        with open(os.path.join(out_dir, "report-guesses.md"), "w") as f:
+            f.write(model_only(data, only_guesses=True))
     # One file per cited record, so every citation in the report opens the exact tool output.
     sha = data["binary"]["sha256"]
     store = EvidenceStore(con, sha or "")
     os.makedirs(os.path.join(out_dir, "evidence"), exist_ok=True)
     cited = {ci["ev"] for t in data["tasks"] for c in t["claims"] for ci in c["cites"]}
+    # a claim only the judge doubts stays in the report with its citations: they must open too
+    cited |= {ci["ev"] for t in data["tasks"] for c in t.get("disputed", []) if doubted(c) for ci in c.get("cites", [])}
     if data["spec"]:
         cited |= {f["ev"] for f in data["spec"]["functions"]} | {b["ev"] for b in [data["spec"]["behaviour"]] if b}
     if data.get("explained"):

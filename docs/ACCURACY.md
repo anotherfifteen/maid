@@ -1089,9 +1089,30 @@ are true.
 | with pseudo-C, judge reading C | 47/49 (96%) | 88 to 100% | 47 of 87 (54%) | 40/71 (56%) |
 
 - **Both arms pass, on a minority of what maid says**: the facts hold about half of the true claims. The plan asks for
-  a second set of tools (the plain-claims sheet) before this is called settled, and the report does not have the
-  two sections yet.
+  a second set of tools (the plain-claims sheet) before this is called settled.
 - This does not move the target, which counts every claim whatever its mark: 80.8% on this sheet.
+
+**The report keeps facts and guesses apart.** The report now has the two sections, by that rule
+(`unsure.is_fact`, the first row of the table). Under each task it lists the facts first: what a rule wrote, what
+code proved or the analyst confirmed, and the model's claims that meet the rule. The model's other claims follow
+under "Guesses", each with the reason: its score, its length, or that the judge disputes it. Only a run judged by
+the model the cut was measured on is split, and nothing is removed.
+
+`--guesses hide` leaves the guesses out of `report.md`. What that trade costs, on the 340 claims graded so far
+under the default settings (the 220 the rule was chosen on and the 120 above, so not a fresh test):
+
+| shown | true | share of the 245 true claims |
+|---|---|---|
+| every claim (the default) | 245/340 (72.1%) | all |
+| not marked unsure | 182/209 (87.1%) | 74% |
+| score 0.80 or more | 142/154 (92.2%) | 58% |
+| facts by the rule | 108/115 (93.9%) | 44% |
+
+- **Leaving guesses out does not meet the target.** The target forbids reaching 90% by saying less: every cut that
+  reaches it drops more than a fifth of what maid says that is true. So the default shows everything, the accuracy
+  log counts every claim, and hiding is a reader's choice for a short report that is more often right.
+- `maid accuracy score` now counts the facts of each arm in a column of their own, so the next sheets test the rule
+  without a script of their own.
 
 **How this grading compares with the earlier one.** The 240 claims were graded in another session than the 220 before
 them, by the same model family. As a check that session graded 40 of the earlier default-arm claims again, four a

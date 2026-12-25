@@ -2269,3 +2269,24 @@ the evidence, and the claim passes. So a note is held to a stricter rule than a 
   gives low confidence.
 - **A list of words, not a model of language.** Mangled names, module paths and base64 are strange by letters too. Whether the pieces are words
   that programs use tells them apart, and anyone can rebuild the list with `scripts/word_list.py`.
+
+## The report keeps facts and guesses apart (2026-12-25)
+
+Heather asked for reports that keep facts and guesses apart. The marks **sure** and **unsure** already said how far to
+trust a claim, but a reader met facts and guesses in one list, in the order the model wrote them.
+
+- **One rule, fixed before its test** (`unsure.is_fact`). A fact is a rule's own claim, one code proved, one the
+  analyst confirmed, or a claim by the model of at most 25 words that the whole-code judge scored 0.86 or more. The
+  cut and the length were chosen on claims graded earlier and written down before the pseudo-C sheet was graded. On
+  that sheet's default arm 45 of 47 such claims were true (ACCURACY.md).
+- **A guess is shown, not removed.** It keeps its citations and says why it is a guess. The default report loses
+  nothing: on the same sheet the guesses held 52 of the 97 true claims, and withholding them would cut what maid
+  says that is true by more than half. The target forbids reaching 90% by saying less, so hiding is a reader's
+  choice (`--guesses hide`), and the accuracy log counts every claim either way.
+- **0.86 beside the 0.85 of the sure mark.** The sure mark was measured at 0.85 and stays. A claim between the two, or a
+  long one, is a guess and is not marked sure in the report, so no line says both.
+- **Only where the score means what was measured.** A run judged by another model, by the cited-lines judge, or
+  without a judge has no split: its report is as before. Scores the program's own text may have moved count as guesses.
+- **Picked claims** (`--claims picked`) are written by code from a computed fact, so they are facts here.
+- A claim the judge doubts now also gets its evidence files written. Before, a citation only such a claim used
+  linked to a file that was not there.
