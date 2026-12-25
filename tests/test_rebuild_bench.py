@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -383,6 +384,40 @@ def test_cases_that_are_not_there_stop_the_scoring_before_a_rewrite_runs(tmp_pat
     with pytest.raises(SystemExit, match="no cases of lru in .*--cases"):
         rebuild.main(["compare", "--rebuilt", str(tmp_path / "r"), "--cases", str(tmp_path / "cases")])
     assert not (tmp_path / "r" / "scores.json").exists()
+
+
+def test_the_paid_job_compares_with_reports_that_kept_their_summary(tmp_path):
+    """Two programs, a python that only writes down what it is asked: lru lost its summary in job v3, glob did not."""
+    v3, v4 = tmp_path / "rebuild-v3", tmp_path / "rebuild-v4"
+    for p in ("lru", "glob"):
+        for d in (v3 / "maid" / p, v4 / "computed" / p, v4 / "explained" / p):
+            d.mkdir(parents=True)
+            (d / "report.json").write_text("{}")
+        (v3 / "rebuilt-sonnet" / "v3" / "report" / p).mkdir(parents=True)
+        (v3 / "rebuilt-sonnet" / "v3" / "report" / p / "done.json").write_text(f'"old {p}"')
+    (tmp_path / "cases").mkdir()
+    for p in ("lru", "glob"):
+        (tmp_path / "cases" / f"{p}.jsonl").write_text("{}\n")
+    py, who = tmp_path / "py", tmp_path / "bin" / "id"
+    who.parent.mkdir()
+    py.write_text(f'#!/bin/bash\necho "${{@:2}}" >> "{tmp_path}/asked"\n')
+    who.write_text("#!/bin/bash\necho 1000\n")  # (the job refuses root, and starts nothing here)
+    for x in (py, who):
+        x.chmod(0o755)
+    env = {**os.environ, "PATH": f"{who.parent}:{os.environ['PATH']}", "REBUILD_REPO": os.path.abspath(os.path.join(HERE, "..")), "E": str(tmp_path), "PY": str(py), "MODEL": "none",
+           "PROGS": "lru glob", "LOST": "lru", "REBUILD_CASES": str(tmp_path / "cases")}
+    job = ["bash", os.path.join(BENCH, "jobs", "job-rebuild-v4-sonnet.sh")]
+    r = subprocess.run(job, env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    asked = (tmp_path / "asked").read_text().splitlines()
+    at = [(re.search(r"--programs (\w+)", x)[1], re.search(r"--runs (\S+)", x)[1]) for x in asked if x.startswith("rebuild ")]
+    assert at == [("lru", str(v3 / "maid")), ("lru", str(v4 / "computed")), ("lru", str(v4 / "explained")),
+                  ("glob", str(v4 / "computed")), ("glob", str(v4 / "explained"))]
+    whole = v4 / "rebuilt-sonnet" / "whole" / "report"
+    assert (whole / "glob" / "done.json").read_text() == '"old glob"' and not (whole / "lru").exists()
+    (v3 / "rebuilt-sonnet" / "v3" / "report" / "glob" / "done.json").unlink()  # nothing to take over: said before anything is paid for
+    (tmp_path / "asked").unlink()
+    assert subprocess.run(job, env=env, capture_output=True, timeout=60).returncode == 1 and not (tmp_path / "asked").exists()
 
 
 @pytest.mark.parametrize("job", ["job-rebuild-v4.sh", "job-rebuild-v4-sonnet.sh"])

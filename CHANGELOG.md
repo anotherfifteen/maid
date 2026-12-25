@@ -122,7 +122,8 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   all it changes is an argument of a call that runs anyway. `bench/optioncheck.py` keeps this score, and `bench/optionfuzz.py` tests the
   lines on random programs: of 1,000 new ones 21 had a wrong line before and none has now, and 76% of what the options change is told (18% before).
 - Two options that getopt tells apart (`-r` and `-R` of fdupes) were merged when the help text's names looked alike.
-- The rebuild bench left out a report's summary whole when it was longer than its share. It is cut at a line now.
+- The rebuild bench left out a report's summary whole when it was longer than its share. It is cut at a line now. It had hit 6 of the
+  twelve newest reports, so the next paid round (`job-rebuild-v4-sonnet.sh`) also rewrites those 6 as they should have been shown and compares with them.
 - Computed contracts and option lines that were wrong. `bench/runcheck.py` runs each function on made-up arguments in maid's
   own interpreter and holds its lines against what happens: over 90 builds of 15 real tools 27 results and 185 option
   lines were wrong, over 84 builds of programs kept aside 26 results. Now none is.
