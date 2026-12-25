@@ -71,6 +71,101 @@ intruder:
     jmp opened_mid
     .size intruder, .-intruder
 
+# the address of the call is kept in the data: a call through it arrives without passing the test
+    .globl kept
+    .type kept, @function
+kept:
+    test edi, edi
+    je 2f
+kept_mid:
+    call helper
+2:  ret
+    .size kept, .-kept
+
+# the same, with the address loaded by a lea in another function
+    .globl lent
+    .type lent, @function
+lent:
+    test edi, edi
+    je 2f
+lent_mid:
+    call helper
+2:  ret
+    .size lent, .-lent
+
+    .globl lender
+    .type lender, @function
+lender:
+    lea rax, [rip+lent_mid]
+    ret
+    .size lender, .-lender
+
+# the slot's address goes to a callee, which may change the 1 before it is read back and returned
+    .globl reload
+    .type reload, @function
+reload:
+    sub rsp, 24
+    test edi, edi
+    je 1f
+    mov dword ptr [rsp+8], 1
+    lea rdi, [rsp+8]
+    call helper
+    mov eax, dword ptr [rsp+8]
+    add rsp, 24
+    ret
+1:  mov eax, 7
+    add rsp, 24
+    ret
+    .size reload, .-reload
+
+# the same for a test: the value read back after the second call need not be what the first call returned
+    .globl regloss
+    .type regloss, @function
+regloss:
+    sub rsp, 24
+    call helper
+    mov dword ptr [rsp+8], eax
+    lea rdi, [rsp+8]
+    call helper
+    mov eax, dword ptr [rsp+8]
+    test eax, eax
+    je 1f
+    call helper
+1:  add rsp, 24
+    ret
+    .size regloss, .-regloss
+
+# a store through a pointer may land on the slot: nothing is said about what comes back
+    .globl aliased
+    .type aliased, @function
+aliased:
+    sub rsp, 24
+    test edi, edi
+    je 1f
+    mov dword ptr [rsp+8], 1
+    mov dword ptr [rsi], 2
+    mov eax, dword ptr [rsp+8]
+    add rsp, 24
+    ret
+1:  mov eax, 7
+    add rsp, 24
+    ret
+    .size aliased, .-aliased
+
+# the string is in writable data and is changed before the call: its bytes in the file are not what puts gets
+    .globl speak
+    .type speak, @function
+speak:
+    sub rsp, 8
+    mov byte ptr [rip+greeting], 0x6a
+    lea rdi, [rip+greeting]
+    call puts@PLT
+    lea rdi, [rip+fixed]
+    call puts@PLT
+    add rsp, 8
+    ret
+    .size speak, .-speak
+
     .globl main
     .type main, @function
 main:
@@ -87,8 +182,34 @@ main:
     je 1f
     mov edi, ebx
     call opened
-1:  xor eax, eax
+1:  mov edi, ebx
+    call reload
+    test eax, eax
+    je 2f
+    call regloss
+2:  mov edi, ebx
+    lea rsi, [rip+greeting]
+    call aliased
+    test eax, eax
+    je 3f
+    call speak
+3:  mov edi, ebx
+    call kept
+    mov edi, ebx
+    call lent
+    call lender
+    xor eax, eax
     pop rbx
     ret
     .size main, .-main
+
+    .data
+greeting:
+    .string "hello, world"
+    .balign 8
+kept_ptr:
+    .quad kept_mid
+    .section .rodata
+fixed:
+    .string "fixed words"
     .section .note.GNU-stack,"",@progbits

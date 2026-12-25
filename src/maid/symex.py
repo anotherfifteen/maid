@@ -42,6 +42,8 @@ _MN = {getattr(ix.Mnemonic, n): n.lower() for n in dir(ix.Mnemonic) if not n.sta
 _CC = {getattr(ix.ConditionCode, n): n.lower() for n in dir(ix.ConditionCode) if not n.startswith("_")}
 _REGNAME = {getattr(ix.Register, n): n.lower() for n in dir(ix.Register) if not n.startswith("_")}
 _IMM = {getattr(ix.OpKind, n) for n in dir(ix.OpKind) if n.startswith("IMMEDIATE")}
+_CANARY = ("fs:0x28", "gs:0x14")
+_WRITES = (ix.OpAccess.WRITE, ix.OpAccess.READ_WRITE, ix.OpAccess.COND_WRITE, ix.OpAccess.READ_COND_WRITE)
 _BRANCH = {ix.OpKind.NEAR_BRANCH16, ix.OpKind.NEAR_BRANCH32, ix.OpKind.NEAR_BRANCH64}
 _HIGH8 = {ix.Register.AH, ix.Register.CH, ix.Register.DH, ix.Register.BH}
 GPR64 = ("rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13",
@@ -1396,17 +1398,32 @@ class Executor:
         s.flags = None
 
     def _havoc(self, s: _State, ins, at: int, mn: str) -> None:
-        """An instruction not modelled: whatever it writes becomes unknown."""
+        """An instruction not modelled: whatever it writes becomes unknown. That is its first operand, every
+        register the decoder says it writes without naming it (`rep stos` moves rdi and rcx, `mul dl` writes
+        ax), and, when it writes memory some other way than through that operand, all that was stored but
+        the stack protector's value."""
         s.unk.append(f"{at:#x}: {mn}")
+        plain = False  # a store through the first operand, which the state records as one
+        done = None
         for i in range(ins.op_count):
             if ins.op_kind(i) == ix.OpKind.REGISTER:
                 info = ix.RegisterInfo(ins.op_register(i))
                 fam = _REGNAME.get(info.full_register)
                 if fam in s.regs and i == 0:
                     s.regs[fam] = self.fresh(f"{mn}@{at:#x}")
+                    done = fam
             elif ins.op_kind(i) == ix.OpKind.MEMORY and i == 0:
                 nb = ix.MemorySizeInfo(ins.memory_size).size or 8
                 self.store(s, self.addr_of(s, ins), nb, self.fresh(f"{mn}@{at:#x}", nb * 8), at)
+                plain = True
+        used = ix.InstructionInfoFactory().info(ins)  # one per call: executors run on several threads
+        for u in used.used_registers():
+            fam = _REGNAME.get(ix.RegisterInfo(u.register).full_register)
+            if u.access in _WRITES and fam in s.regs and fam != done:
+                s.regs[fam] = self.fresh(f"{mn}@{at:#x}")
+        if not plain and any(m.access in _WRITES for m in used.used_memory()):
+            # the stack protector's slot is taken as intact: a fill that ran over it ends in __stack_chk_fail
+            s.mem = [m for m in s.mem if m[2].op == "s" and m[2].a[0] in _CANARY]
         s.flags = None
 
     def _ijump(self, s: _State, ins, at: int, case):

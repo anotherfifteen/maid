@@ -1951,22 +1951,40 @@ loop and a call target. The computed values were already in the prompt for most 
   tables decide which instruction the jump tests: the nearest one before it that touches a flag the jump
   reads must define all of them, so `cmp a, b; shr c, 1; je` says nothing. Nothing is said either when the
   branch is the stack protector's, when the function holds an indirect jump whose targets are not all known,
-  or below a block that code outside the function jumps into. Arguments are given only for a callee whose
-  argument count is known. A returned constant is given as "returns K when c" (enough for it, not the only
-  way), only when some direct caller reads the value (rax at the return of a function that returns nothing is
-  a leftover) and only below 2^31, where an int and a 64-bit result read the same.
-- **Checked by other means.** On 33 real tools (10,463 lines) no line was contradicted by three checks that
+  or below a block that code outside the function jumps into or that something holds the address of (a call
+  names it, a `lea` loads it, a relocation or, in an image linked where it runs, an immediate or a word of
+  the data points at it: a call through that address arrives without passing the branch). Arguments are given
+  only for a callee whose argument count is known, and a string argument is quoted only from a section the
+  program cannot write: the bytes of a writable one are what the file holds, not what the call gets. A
+  returned constant is given as "returns K when c" (enough for it, not the only way), only when some direct
+  caller reads the value (rax at the return of a function that returns nothing is a leftover) and only below
+  2^31, where an int and a 64-bit result read the same.
+- **What a block knows of memory.** A value the block stored is good until a call, an instruction the
+  executor does not model, or a store through a pointer; after that the slot is read as unknown. A callee
+  that was handed the slot's address may have changed it, so `mov [rsp+8], 1; lea rdi, [rsp+8]; call f;
+  mov eax, [rsp+8]; ret` does not "return 1". The executor itself (symex.py) was changed with this: an
+  instruction it does not model now makes unknown every register the decoder says it writes, not only its
+  first operand (`rep stos` moves rdi and rcx, `mul dl` writes ax), and when it writes memory some other way
+  than through that operand, everything stored but the stack protector's value. The symbolic checker's
+  verdicts on the 4,853 function claims of the repeat test did not change by one.
+- **A pick is not voted on.** With `--author-votes`, the later samples are asked under the same schema, and
+  a claim code wrote from a pick stays whatever they hold: every sample that picks the line gets the same
+  sentence, so a vote on it would only count how often the model chose it.
+- **Checked by other means.** On 33 real tools (10,461 lines) no line was contradicted by three checks that
   share no code with the builder: the branch edge removed and the call tested for being reachable, the
   symbolic executor's own condition for that edge compared with the line's relation, and the returns by
   following paths. The first version passed the first and third and still held a false line for
-  `cmp; shr; je`, which a review found; the second check is there because of it.
+  `cmp; shr; je`, which a review found; the second check is there because of it. A second review found the
+  memory, string and vote cases above; each is a function in tests/fixtures/facts.s that gave a false line
+  before its fix. Real tools held none of them, which is why the checks on real tools did not find them.
 - **Proved, so not judged.** Review marks a picked claim as proved only when the record it names is an intact
   `facts.view` record holding that exact sentence. A model's reply cannot carry the mark: its items are cut down
   to the schema's own fields.
 - **They count toward the target, and the model's own share is shown beside it.** The owner decided this on
   2026-12-25, before any model had run the switch. A picked claim is written by code and chosen by the model, so
   counting it alone could hide a writer that reads no better; a measurement gives both numbers.
-- **Not done:** switch cases, loops, argument counts of the program's own functions, 32-bit code.
+- **Not done:** switch cases, loops, argument counts of the program's own functions, 32-bit code, unlinked
+  object files.
 
 ## The relay checks requests, and links are not followed (2026-12-25)
 

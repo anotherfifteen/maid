@@ -381,7 +381,8 @@ def run_agent(ctx: TaskContext, model: Any, validator: Validator,
         if n > 1 and claims and getattr(model, "name", "") != "heuristic":  # self-consistency (vote.py)
             shown_ids = [ev for ev, _ in shown_evidence(ctx)[0]]
             claims, outvoted, agreed = vote.consensus(
-                model, build_messages(ctx), batch_schema(shown_ids, ctx.kinds, ctx.max_claims), ctx, claims, n)
+                model, build_messages(ctx), batch_schema(shown_ids, ctx.kinds, ctx.max_claims, sorted(offered)), ctx,
+                claims, n)
             res.dropped += outvoted
         said = {c["claim"] for c in res.accepted}
         for claim in claims:

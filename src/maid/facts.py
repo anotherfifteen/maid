@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import bisect
 import re
+import struct
 from dataclasses import dataclass
 
 from . import cfg, symex as sx, values
@@ -51,6 +52,7 @@ _SUB = {"rax": ("rax", "eax", "ax", "al"), "rcx": ("rcx", "ecx", "cx", "cl"), "r
         **{f"r{n}": (f"r{n}", f"r{n}d", f"r{n}w", f"r{n}b") for n in range(8, 16)}}
 _FAMILY = {sub: fam for fam, subs in _SUB.items() for sub in subs}
 _READ = frozenset({"cmp", "test", "sub", "and", "or", "xor", "add", "inc", "dec", "neg"})  # cfg.condition words these
+_UNLINKED = ("ET_REL", "MH_OBJECT", "COFF_OBJ")
 _PART = re.compile(r"^(1st|2nd|3rd|4th) (\w+) = (.*?)(?:: (a constant.*|this function's own \w+ argument, passed on|"
                    r"from .*|not from its arguments|a buffer in this function's stack frame))?$")
 
@@ -120,10 +122,46 @@ def _idoms(blocks: list, entry: int, ways_in: tuple[int, ...] = ()) -> dict[int,
     return idom
 
 
+def _taken(binary) -> list[int]:
+    """Code addresses that something holds without jumping there, sorted, once per binary: what a call names,
+    what a `lea` loads, what a relocation points at and, in an image linked at an address it can run at, what
+    a `mov` or `push` loads as an immediate and what a pointer-sized word of the data holds. (An image linked at
+    zero is moved when it is loaded, so an address it stores has a relocation; there 0x2000 is a number.) A
+    call or an indirect jump may arrive at any of them, so one that lies inside a function is a way into it
+    that its branches do not show. A number that only looks like an address costs the facts of one block,
+    never a false one."""
+    out = getattr(binary, "_facts_taken", None)
+    if out is None:
+        spans = sorted((s.addr, s.end) for s in binary.exec_sections)
+        low, high = (spans[0][0], spans[-1][1]) if spans else (0, 0)
+        fixed = low >= 0x10000
+        got = {a for a in binary.reloc_targets if low <= a < high}
+        for insns in binary.sweep().values():
+            for i in insns:
+                if i.flow == "call":
+                    if i.target is not None and i.target != i.end:  # (call-next-instruction reads the PC)
+                        got.add(i.target)
+                elif i.mnemonic == "lea" or (fixed and i.mnemonic in ("mov", "push")):
+                    got.update(r for r in i.refs if low <= r < high)
+        if fixed and binary.bitness == 64:
+            # the entries of a switch table that was read in full are the switch's own edges, not ways in
+            own = {t.table + 8 * k for t in binary.jump_table_details().values()
+                   if t.kind == "switch" and t.status == "resolved" for k in range(len(t.targets))}
+            for s in binary.sections:
+                if s.exec or s.nobits:
+                    continue
+                buf = binary.read(s.addr, s.size)
+                for (v,), at in zip(struct.iter_unpack("<Q", buf[:len(buf) - len(buf) % 8]), range(s.addr, s.end, 8)):
+                    if low <= v < high and at not in own:
+                        got.add(v)
+        out = binary._facts_taken = sorted(a for a in got if any(lo <= a < hi for lo, hi in spans))
+    return out
+
+
 def _ways_in(binary, f, blocks: list) -> set[int] | None:
-    """Addresses inside f that code outside it jumps to; None when f holds an indirect jump whose targets are not
-    all known (a table without a proven bound may hold more). The tests values.flow_values makes before it
-    says anything about every path."""
+    """Addresses inside f that code outside it jumps to or that something holds (_taken); None when f holds an
+    indirect jump whose targets are not all known (a table without a proven bound may hold more). The tests
+    values.flow_values makes before it says anything about every path, and one more: an address taken."""
     details = binary.jump_table_details()
     tables = set(binary.jump_tables()) | {a for a, t in details.items() if t.kind == "calls" and t.status == "resolved"}
     if any(i.flow == "ijump" and i.addr not in tables for bl in blocks for i in bl.insns):
@@ -138,6 +176,8 @@ def _ways_in(binary, f, blocks: list) -> set[int] | None:
         if not f.lo <= jumps[k][1] < f.hi:
             out.add(jumps[k][0])
         k += 1
+    taken = _taken(binary)
+    out.update(taken[bisect.bisect_right(taken, f.lo):bisect.bisect_left(taken, f.hi)])
     return out | {t for a, d in details.items() if not f.lo <= a < f.hi for t in d.targets if f.lo < t < f.hi}
 
 
@@ -158,17 +198,24 @@ def _local(ex: sx.Executor, bl, lo: int, hi: int, entry: bool, upto: int | None 
     s = ex.entry_state()
     if not entry:
         s.regs = {r: S(f"{r} in") for r in sx.GPR64}
+    frame = {S("rsp0" if entry else "rsp in"): 1}
     for ins in bl.insns:
         if ins.flow in ("jump", "cjump", "ijump", "ret") or (upto is not None and ins.addr > upto):
             break
         code = ex.fetch(ins.addr)
         if code is None:
             return None
+        stores, odd = len(s.stored), len(s.unk)
         try:
             if ex.step(s, code, lo, hi, None) is not None and ins.flow not in ("call", "icall"):
                 return None
         except Exception:  # noqa: BLE001 - an instruction the executor does not model: nothing is said
             return None
+        # what the block stored is known until a call, an instruction not modelled or a store through a pointer,
+        # each of which may change any memory (values.flow_values has the same rule)
+        if ins.flow in ("call", "icall") or len(s.unk) > odd or \
+                any(sx._lin_parts(a)[1] != frame for _, a, _ in s.stored[stores:]):
+            s.mem = []
     return s
 
 
@@ -240,7 +287,10 @@ def _string(binary, addr: int) -> str | None:
     """The C string at addr as a line quotes it: its bytes up to the NUL, escaped as strings are everywhere
     else, so a trailing line break is part of it. One longer than MAX_STR is "a string that starts with"."""
     run = binary.string_at(addr)
-    if not run:
+    sec = binary.section_for(addr) if run else None
+    # only bytes the program cannot change are what the callee gets: a string in writable data may have been
+    # rewritten by the time of the call
+    if not run or sec is None or sec.nobits or "w" in (sec.flags or "").lower():
         return None
     buf = binary.read(addr, 4 * MAX_STR)
     end = buf.find(b"\0")
@@ -303,8 +353,8 @@ def _words(cond: str) -> str:
 def build(binary, f, names, call_lines: dict[int, str] | None = None) -> list[Fact]:
     """Every fact of function f, in address order. names(addr) -> the name of a call target, or None.
     call_lines: values.flow_values' call lines for f, when the caller has them (they cost the most here)."""
-    if binary.bitness != 64:
-        return []
+    if binary.bitness != 64 or getattr(binary, "file_type", "") in _UNLINKED:
+        return []  # (in an unlinked file an address is a relocation against a symbol, which _taken does not read)
     lo, hi = f.lo, f.hi
     blocks = [bl for bl in cfg.build(binary, f.lo, f.hi, names, None) if not bl.pad]
     if not blocks or blocks[0].start != f.lo:

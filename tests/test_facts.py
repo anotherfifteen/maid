@@ -5,7 +5,7 @@ from collections import deque
 
 from maid import cfg, facts, symex as sx
 from maid.agent import PICK_NOTE, batch_schema, build_messages, picks_offered, run_agent, shown_evidence
-from maid.binary import Binary
+from maid.binary import Binary, Section
 from maid.db import connect
 from maid.evidence import EvidenceStore
 from maid.inventory import inventory
@@ -187,6 +187,41 @@ def test_the_writer_picks_a_line_and_code_writes_the_claim(elf_pair, tmp_path):
     assert own["claim"] in Checker.asked
 
 
+def test_a_picked_claim_is_not_put_to_the_self_consistency_vote(elf_pair, tmp_path):
+    """`--author-votes 3`: the later samples are asked under the same schema, and what code wrote from a pick
+    stays whatever they hold; the writer's own claim still needs two of three."""
+    b, store, tools, task, main = setup(elf_pair[0], tmp_path)
+    tools.picked = tools.plain = True
+    ctx = make_context(tools, task)
+    ev = next(e for e in ctx.evidence if store.get(e)["tool"] == "facts.view")
+    listed = store.get(ev)["result"]["facts"]
+    denied = next(x for x in listed if "Access denied" in x["claim"])
+    page = next(e for e in ctx.evidence if store.get(e)["tool"] == "disasm.range")
+    line = next(ln for ln in store.get(page)["text"].splitlines() if "<puts@plt>" in ln)
+    addr, insn = line.split("  ;")[0].split(": ", 1)
+    own = {"claim": f"`main` calls puts@plt at {addr}.", "kind": "behavior", "confidence": "high",
+           "cites": [{"ev": page, "addr": addr, "quote": f"{addr}: {insn}"}, {"ev": page, "quote": "<puts@plt>"}]}
+
+    class Voting:
+        name = "scripted"
+        author_votes = 3
+        seed = 1
+        schemas = []
+
+        def act(self, messages, schema, ctx, seed=None, temperature=None):
+            self.schemas.append(schema)
+            if seed is None:
+                return {"claims": [{"pick": denied["addr"]}, dict(own)], "next": "done"}
+            return {"claims": [{"pick": denied["addr"]}], "next": "done"}  # the later samples: the pick alone
+
+    res = run_agent(ctx, Voting(), Validator(store, b.known_names()))
+    assert [c["claim"] for c in res.accepted] == [denied["claim"]]
+    assert [d["claim"]["claim"] for d in res.dropped] == [own["claim"]] and "self-consistency" in res.dropped[0]["errors"][0]
+    assert len(Voting.schemas) == 3
+    for schema in Voting.schemas[1:]:  # a sample may pick too
+        assert schema["properties"]["claims"]["items"]["anyOf"][0]["properties"]["pick"]["enum"]
+
+
 def test_a_part_of_a_long_function_gets_its_own_lines(elf_pair, tmp_path):
     b, store, tools, task, main = setup(elf_pair[0], tmp_path)
     whole = facts.build(b, main, tools.name)
@@ -210,6 +245,16 @@ def test_a_string_argument_is_quoted_as_its_bytes_say():
         def read(self, addr, n):
             return self.data[addr:addr + n]
 
+        def section_for(self, addr):
+            return Section(".rodata", 0, len(self.data), 0, "A", False, False)
+
+    class Writable(Bin):
+        def section_for(self, addr):
+            return Section(".data", 0, len(self.data), 0, "AW", False, False)
+
+    # in writable data the bytes in the file are not what a call gets: the address stays, the words go
+    assert facts._string(Writable(), 0) is None
+    assert facts._arg_words(Writable(), '1st rdi = 0x0: a constant, the string "\t- File"', {}) == ("1st rdi = 0x0: a constant", None)
     assert facts._string(Bin(), 0) == r'the string "\t- File\n"'  # to the NUL, the line break included
     assert facts._string(Bin(), 9) == 'a string that starts with "' + "x" * facts.MAX_STR + '"'
     assert facts._string(Bin(), 310) == 'the string "wide"' or facts._string(Bin(), 310).startswith("a string that")
@@ -224,7 +269,9 @@ def test_a_string_argument_is_quoted_as_its_bytes_say():
 
 def test_shapes_that_would_make_a_fact_false(tmp_path):
     """tests/fixtures/facts.s: a jump that tests a later instruction's flags, a compared register overwritten
-    before the jump, a 64-bit returned constant, a block another function jumps into."""
+    before the jump, a 64-bit returned constant, a block entered from outside by a jump or through an address
+    that is kept, memory that a callee or a store through a pointer may have changed, a string in writable data.
+    Built as the compiler does by default and at a fixed address, where an address is a plain number."""
     import os
     import shutil
     import subprocess
@@ -234,11 +281,18 @@ def test_shapes_that_would_make_a_fact_false(tmp_path):
     if shutil.which(CC) is None:
         import pytest
         pytest.skip("no C compiler")
-    path = str(tmp_path / "shapes")
-    subprocess.run([CC, "-o", path, os.path.join(HERE, "fixtures", "facts.s")], check=True)
+    for k, flags in enumerate(([], ["-no-pie"])):
+        path = str(tmp_path / f"shapes{k}")
+        subprocess.run([CC, *flags, "-o", path, os.path.join(HERE, "fixtures", "facts.s")], check=True)
+        _shapes(path, tmp_path / str(k))
+
+
+def _shapes(path, tmp_path):
+    tmp_path.mkdir()
     b, _, tools, _, _ = setup(path, tmp_path)
     by = {i.name: i for i in inventory(b) if i.kind == "func"}
-    said = {n: [x.claim for x in facts.build(b, by[n], tools.name)] for n in ("shifted", "moved", "bit", "wide", "opened")}
+    said = {n: [x.claim for x in facts.build(b, by[n], tools.name)]
+            for n in ("shifted", "moved", "bit", "wide", "opened", "kept", "lent", "reload", "regloss", "aliased", "speak")}
     assert said["shifted"] == []  # `cmp edi, 0; shr esi, 1; je`: nothing is said about edi
     # the compare's own address is named, where edi still is what was compared
     assert len(said["moved"]) == 1 and re.fullmatch(rf"`moved` calls `helper` at {A} only when edi != 5 at {A} "
@@ -251,3 +305,12 @@ def test_shapes_that_would_make_a_fact_false(tmp_path):
     assert [c for c in said["wide"] if "returns" in c] == [c for c in said["wide"] if re.search(r"returns 7 when edi != 0 at", c)]
     assert len(said["wide"]) == 1
     assert said["opened"] == []  # `intruder` jumps to the call without passing the test
+    assert said["kept"] == [] and said["lent"] == []  # so may a call through the address the data or a lea holds
+    # a slot whose address a callee got, or that a store through a pointer may have hit, is not known afterwards
+    for name in ("reload", "aliased"):
+        assert [c for c in said[name] if "returns" in c] and all(
+            re.search(r"returns 7 when edi == 0 at", c) for c in said[name] if "returns" in c), said[name]
+    last = [c for c in said["regloss"] if "only when" in c]
+    assert len(last) == 1 and re.fullmatch(rf"`regloss` calls `helper` at {A} only when eax != 0 at {A}\.", last[0]), last
+    # the writable string is named by its address at most; the one in read-only data is quoted
+    assert not any("hello" in c for c in said["speak"]) and len([c for c in said["speak"] if '"fixed words"' in c]) == 1

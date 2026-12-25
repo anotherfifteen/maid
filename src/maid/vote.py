@@ -68,6 +68,12 @@ def votes_of(model: Any) -> int:
         return 1
 
 
+def _voted(c: Any) -> bool:
+    """A claim the vote is on: one the writer worded. A claim code wrote from a computed fact the writer picked
+    (`--claims picked`, facts.py) says the same whichever sample picks it, so the samples have nothing to add."""
+    return isinstance(c, dict) and c.get("kind") in VOTED_KINDS and "picked" not in c
+
+
 def consensus(model: Any, messages: list[dict], schema: dict, ctx: Any, first: list[dict],
               n: int) -> tuple[list[dict], list[dict], dict[int, str]]:
     """(claims to go on with, claims voted out as {"claim", "errors"}, id(claim) -> "k of n samples").
@@ -75,7 +81,7 @@ def consensus(model: Any, messages: list[dict], schema: dict, ctx: Any, first: l
     first is the batch the writer already gave (sample 1). n - 1 more batches are asked for; a sample
     that fails (a bad reply) counts as a batch with no claims, so a flaky server makes the vote
     stricter, never looser. ModelUnavailable is raised: the worker gives the task back."""
-    voted = [c for c in first if isinstance(c, dict) and c.get("kind") in VOTED_KINDS]
+    voted = [c for c in first if _voted(c)]
     if n <= 1 or not voted:
         return first, [], {}
     samples: list[list[dict]] = [voted]
@@ -95,7 +101,7 @@ def consensus(model: Any, messages: list[dict], schema: dict, ctx: Any, first: l
     out_claims: list[dict] = []
     dropped: list[dict] = []
     for c in first:
-        if not isinstance(c, dict) or c.get("kind") not in VOTED_KINDS:
+        if not _voted(c):
             out_claims.append(c)
             continue
         hits = 1 + sum(any(same(c, d) for d in s) for s in samples[1:])

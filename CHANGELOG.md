@@ -60,6 +60,10 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Fixed
 
+- The symbolic executor made only the first operand of an instruction it does not model unknown. Registers such
+  an instruction writes without naming them kept their old values (`rep stos` moves rdi and rcx, `mul dl` writes
+  ax), and so did memory a string instruction filled. All of these are unknown afterwards. No verdict of the
+  symbolic checker changed on 4,853 claims of the repeat test.
 - Confined runs with a hosted model: the run was refused its own endpoint, a gateway given as `--endpoint` was
   ignored, and a ChatGPT sign-in used a request form that flow does not take. An endpoint on another machine
   named by `$MAID_ENDPOINT` or as `--endpoint=URL` was not reachable from inside.

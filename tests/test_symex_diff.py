@@ -188,3 +188,24 @@ def test_a_32_bit_shift_by_zero_clears_the_upper_half():
         m = emulate.Machine(Flat(code), fast=fast)
         assert m.run(0x1000, 0x1000 + len(code)).reached
         assert m.get_reg(R.RAX) == 0x9abcdef0
+
+
+def test_an_instruction_not_modelled_leaves_nothing_it_writes_known():
+    """`rep stosq` moves rdi and rcx and fills memory, `mul bl` writes ax: none of these is an operand the
+    instruction names, and each is unknown afterwards (the 1 stored before the fill is not read back)."""
+    code = bytes.fromhex("c744240801000000"  # mov dword ptr [rsp+8], 1
+                         "488d3c24"          # lea rdi, [rsp]
+                         "b904000000"        # mov ecx, 4
+                         "31c0"              # xor eax, eax
+                         "f348ab"            # rep stosq
+                         "8b542408"          # mov edx, [rsp+8]
+                         "b805000000"        # mov eax, 5
+                         "b303"              # mov bl, 3
+                         "f6e3")             # mul bl
+    end = 0x1000 + len(code)
+    paths = sx.Executor(Flat(code)).run(0x1000, 0x1000, end, stop=lambda pc, n: pc == end)
+    assert [p.end for p in paths] == ["stop"] and len(paths[0].unmodelled) == 2
+    regs = paths[0].regs
+    assert regs["rdi"].opaque and regs["rcx"].opaque and regs["rax"].opaque
+    assert regs["rdx"].const is None
+    assert regs["rsi"].syms() == {"rsi0"} and regs["r8"].syms() == {"r80"}  # what neither touches stays known
