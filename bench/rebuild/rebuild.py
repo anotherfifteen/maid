@@ -250,8 +250,14 @@ def write_cases(build_dir: str, out: str, seed: int, programs: list[str] | None 
 
 
 def load_cases(d: str, p: str) -> list[dict]:
-    with open(os.path.join(d, p + ".jsonl")) as f:
-        return [json.loads(x) for x in f]
+    try:
+        with open(os.path.join(d, p + ".jsonl")) as f:
+            rows = [json.loads(x) for x in f]
+    except FileNotFoundError:
+        rows = []
+    if not rows:  # git does not keep build/: a fresh checkout has no cases
+        raise SystemExit(f"no cases of {p} in {d}: run `rebuild.py cases`, or give --cases the folder that has them")
+    return rows
 
 
 # ---------------------------------------------------------------- key (per-function I/O and effects)
@@ -865,11 +871,9 @@ def compare_one(d: str, cs: list[dict]) -> dict:
 
 def do_compare(a) -> None:
     out = {}
-    for p in sorted(os.listdir(a.rebuilt)):
-        d = os.path.join(a.rebuilt, p)
-        if p not in ALL or not os.path.isdir(d):
-            continue
-        out[p] = compare_one(d, load_cases(a.cases, p))
+    cs = {p: load_cases(a.cases, p) for p in sorted(os.listdir(a.rebuilt)) if p in ALL and os.path.isdir(os.path.join(a.rebuilt, p))}
+    for p in cs:
+        out[p] = compare_one(os.path.join(a.rebuilt, p), cs[p])
         r = out[p]
         if "harness_error" in r:
             print(f"{p:8s} not rebuilt: {r['harness_error'][:120]}")
