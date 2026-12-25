@@ -115,3 +115,53 @@ def test_hybrid_arm_has_a_frontier_judge_and_summary(tmp_path):
     hy = frontier.estimate("hybrid-claude", 13, "claude-opus-5-5", "medium", "key")["usd"]
     assert frontier.estimate("local+claude", 13, "claude-opus-5-5", "medium", "key")["usd"] < hy < \
         frontier.estimate("claude", 13, "claude-opus-5-5", "medium", "key")["usd"]
+
+
+def test_each_run_gets_what_is_left_of_the_cap(tmp_path, monkeypatch, capsys):
+    """A run's own limit is the rest of the cap, and a run the relay cut short is no measurement."""
+    from maid import confine
+    from maid.relay import Budget
+    argvs = []
+
+    def fake_main(argv, log):
+        argvs.append(argv)
+        b = confine.last_budget = Budget(float(argv[argv.index("--max-usd") + 1]))
+        b.spent, b.refused = 7.0, 3
+        open(argv[argv.index("--out") + 1] + "/maid.db", "w").close()
+        open(log, "w").close()
+        return 0
+
+    monkeypatch.setattr(frontier, "_quiet_main", fake_main)
+    monkeypatch.setattr(frontier, "measure", lambda *a: pytest.fail("measured a run that was cut short"))
+    rc = cli.main(["frontier", "--out", str(tmp_path / "o"), "--programs", "rle,tok", "--arms", "claude",
+                   "--yes-spend-up-to", "1000", "--max-usd", "10"])
+    assert rc == 1 and "left out of the results" in capsys.readouterr().err
+    assert [float(a[a.index("--max-usd") + 1]) for a in argvs] == [10.0, 3.0]
+    assert not list((tmp_path / "o").glob("claude/*/eval.log"))  # so a rerun does them again
+
+
+def test_what_the_relay_counted_is_spent_whatever_became_of_the_run(tmp_path, monkeypatch):
+    """The database holds only the calls that were answered: a call lost on the way, and a failed run, cost too."""
+    from maid import confine
+    from maid.relay import Budget
+    left = []
+
+    def fake_main(argv, log):
+        if argv[0] != "eval":
+            return 0
+        cap = float(argv[argv.index("--max-usd") + 1])
+        left.append(cap)
+        b = confine.last_budget = Budget(cap)
+        b.spent = 3.0
+        open(argv[argv.index("--out") + 1] + "/maid.db", "w").close()
+        open(log, "w").close()
+        return 2 if len(left) == 1 else 0
+
+    monkeypatch.setattr(frontier, "_quiet_main", fake_main)
+    monkeypatch.setattr(frontier, "run_cost", lambda db: 1.0)
+    monkeypatch.setattr(frontier, "measure", lambda *a: {
+        "accuracy": {}, "usage_total": {"prompt_tokens": 1, "completion_tokens": 1}, "structure": {},
+        "model_claims": 0, "kept": 0, "cost_usd": 1.0})
+    cli.main(["--max-memory", "0", "frontier", "--out", str(tmp_path / "o"), "--programs", "rle,tok,combo", "--arms", "claude",
+              "--yes-spend-up-to", "1000", "--max-usd", "10"])
+    assert left == [10.0, 7.0, 4.0]

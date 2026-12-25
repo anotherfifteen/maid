@@ -35,7 +35,9 @@ output folder, with no network but the model server, no terminal and no keys
 off), nothing runs and maid says why. `maid --no-confine <command>` (or `MAID_NO_CONFINE=1`) runs
 it unconfined, with a warning: only for files you trust, or inside a disposable VM. `maid doctor`
 shows whether confinement works here. With `maid mcp`, binaries are readable only under the
-folders in `$MAID_MCP_ROOTS` (default: the folder the server starts in).
+folders in `$MAID_MCP_ROOTS` (default: the folder the server starts in, unless that holds your home
+folder). Output folders and links maid refuses are listed in
+[CONFINE.md](CONFINE.md#folders-an-analysis-may-write).
 
 `maid --memory-safe on|off|off-flagged <command>` is the memory-safe switch (default `on`, or
 `$MAID_MEMORY_SAFE`). maid is aimed to be memory safe; `off` lets the optional C/C++ backends you
@@ -110,6 +112,7 @@ These apply to `run`, `eval` and `worker`.
 | `--judge-provider local\|anthropic\|openai` | run the judge on another provider than the author (`$MAID_JUDGE_PROVIDER`) |
 | `--synth-provider local\|anthropic\|openai` | provider of the big-model pass (`--synth-endpoint`) |
 | `--effort low\|medium\|high\|xhigh\|max` | hosted providers: how much the model thinks (default medium, or `$MAID_EFFORT`) |
+| `--max-usd N` | hosted providers: the most a run may cost (default 25, or `$MAID_MAX_USD`), counted outside the confined analysis at list prices; at the limit the rest of the run uses the rules alone. Not applied with `--no-confine` or to a ChatGPT plan |
 | `--synth-endpoint URL`, `--synth-model-name NAME` | the big-model pass: a larger model writes the final summary (the rollup) only, still bound by the validator. Off unless given; every run needs your confirmation (`maid grant big-model-pass`) |
 | `--symbolic on\|off` | check the model's claims about constants, arithmetic, branches, pointers and loop direction by symbolic execution of the code, before the judge; refuted claims are struck with the counter-evidence, fully checked ones skip the judge (default `on`). See [SYMBOLIC.md](SYMBOLIC.md) |
 | `--model-seed N` | the author's sampling seed (default 1), recorded in the model pin; a second seed repeats a measurement against run-to-run variance |

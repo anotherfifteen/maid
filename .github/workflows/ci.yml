@@ -19,7 +19,9 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Toolchains for test fixtures (64- and 32-bit ELF, Mach-O objects)
         run: sudo apt-get update && sudo apt-get install -y gcc-multilib clang lld llvm upx-ucl
-      - run: pip install -e '.[dev]'
+      # without these two the confinement tests skip: bubblewrap, and the user namespaces it needs
+      - run: sudo apt-get install -y bubblewrap && sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: pip install -e '.[dev,hosted]'
       - run: pytest -q
   # Rules that hold for one compiler's code generation only are detection gaps. The build tests run
   # again with clang so such a gap shows up as a named failure (docs/REVIEW.md T1).

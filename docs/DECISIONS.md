@@ -1935,3 +1935,31 @@ Heather asked for accuracy without more training of the 9B, and for maid to say 
   A second check on 8 real tools (87/96 true) did not move it either.
 - **No repair of doubtful claims.** The 9B's rewrites were 88% true and passed its own second look, so they would
   have lowered the rate of the stated claims (ACCURACY.md, iteration 11).
+
+## The relay checks requests, and links are not followed (2026-12-25)
+
+The fourth outside review found that the confinement kept files and network away from the sample but let
+two things out. Both were reproduced on main 9f22276 before anything was changed.
+
+- **The relay forwarded anything** (S1): any path, body and beta header, with the user's key on it. A process
+  taken over by a sample could list the account's files or have the provider's own tools fetch a URL.
+  It now has a list of what maid asks (relay.py) and refuses the rest. A list of what to forbid was not
+  considered enough: providers add endpoints and fields faster than maid is released. The cost is that a new
+  field in a request must be added in two places; the refusal names the field.
+- **A spend limit in the supervisor**, $25 a run by default. The confined side reports its own costs, so a
+  limit there protects nothing. Before each call the most it could cost is set aside, and calls wait for
+  each other only near the limit. `maid frontier` hands each run what is left of its cap, so the cap is now
+  a limit and no longer a check between runs.
+- **The supervisor followed links that a confined run had left** in its output folder (S2). The next run
+  with the same `--db` got write access to the target; in the test that was `~/.config/systemd/user`. maid
+  now resolves paths itself and refuses such a link. Remembering which folders were ever writable would be
+  more exact, but earlier runs left no record, so the rule goes by where the link sits.
+- **Refused output folders**: a rule (hidden folders in `~`, system folders, maid's own state) and a short list
+  (`~/bin`, `~/Library`) instead of a long list of programs' folders.
+- **`--no-risky` alone no longer loosens the seccomp filter** (S4); the file must be on the trusted list, which
+  the supervisor can check from its hash.
+- **`maid trust add` and `check` parsed the file outside the fence**, against what CONFINE.md said. Found while
+  checking the review.
+- Two faults in confined hosted runs came out on the way: with a gateway as `--endpoint` the run went to the
+  provider's own address, and the broker refused the confined side its own hosted endpoint. A run through a
+  ChatGPT sign-in did not use the streamed form that flow needs.

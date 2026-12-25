@@ -535,7 +535,8 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | authority.py | permission levels, user-only actions, grants, audit log, fences for sample text |
 | `__main__.py` | `python -m maid`, used to start worker processes (`maid run --procs`) |
 | procs.py | starts and stops maid's own worker processes (`python -m maid worker` only) and the confined analysis (bwrap / sandbox-exec) |
-| confine.py | OS confinement of the analysis: supervisor, file view, seccomp, model relay, permission broker ([CONFINE.md](CONFINE.md)) |
+| confine.py | OS confinement of the analysis: supervisor, file view, seccomp, permission broker ([CONFINE.md](CONFINE.md)) |
+| relay.py | the supervisor's model relay: which requests a confined analysis may send with your key, and the run's spend limit |
 | entry.py | the `maid` command: runs `maid doctor` before importing the dependencies it checks |
 | doctor.py | `maid doctor`: versions, helper programs, state-folder modes, audit chain |
 | heuristic.py | the rules |

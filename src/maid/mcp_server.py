@@ -199,9 +199,10 @@ class Server:
     # ------------------------------------------------------------------ tools
     def open(self, args: dict) -> dict:
         path = os.path.realpath(os.path.expanduser(str(args["path"])))
-        roots = [os.path.realpath(os.path.expanduser(r)) for r in os.environ.get("MAID_ROOTS", "").split(os.pathsep) if r]
+        from .confine import mcp_roots
+        roots = mcp_roots()
         if roots and not any(path == r or path.startswith(r.rstrip(os.sep) + os.sep) for r in roots):
-            raise ToolError("path is outside MAID_ROOTS")  # the user's allowlist of sample folders
+            raise ToolError("path is outside the folders in MAID_MCP_ROOTS (or MAID_ROOTS)")  # the user's allowlist of sample folders
         try:
             b = open_binary(path)
         except (UnsupportedBinary, OSError) as e:
