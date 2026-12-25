@@ -108,7 +108,8 @@ def test_idioms_that_look_like_reads_and_writes(raw):
     assert raw("f", f="83caff 89d0 c3") == (frozenset(), frozenset())  # or edx, -1
     # sete sil; mov rax, rsi: the upper bytes are still the caller's, which may or may not matter
     assert raw("f", f="400f94c6 4889f0 c3") == ({1}, frozenset())
-    assert raw("f", f="0f44d0 89d0 c3") == ({2}, {2})  # cmove edx, eax keeps edx when the condition fails
+    # cmove edx, eax keeps edx when the condition fails: the caller's, or a variable that no path has set by then
+    assert raw("f", f="0f44d0 89d0 c3") == ({2}, frozenset())
     # push rcx; pop rcx: gcc -Os lines the stack up this way, and other code passes a seventh argument so
     assert raw("f", f="51 59 c3") == ({3}, frozenset())
     # mov eax, 1; syscall: the kernel reads rdi, rsi, rdx, ... though the decoder names none of them
