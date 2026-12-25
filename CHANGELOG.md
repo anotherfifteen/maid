@@ -47,6 +47,9 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- The README charts how many of maid's claims are true on real programs, by version of its defaults:
+  `scripts/accuracy_chart.py` counts the graded claims named in `docs/paper/data/accuracy-history.csv`, and a test fails
+  when chart and claims disagree. The technical report has a new section on the fifteen real tools and the goal of 90%.
 - `--claims picked` (experimental, off): `--claims plain`, and for the kinds of claim code can compute the writer no
   longer writes the sentence. Each function, and each part of a long one, gets a `facts.view` record (`facts.py`): one
   line per call with the values it receives and the branch outcome every path to it takes, and one per constant

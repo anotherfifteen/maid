@@ -1089,6 +1089,9 @@ would give about 83%. `--claims picked` (off) is built for them: the writer pick
 writes those claims. It has not been run on a model. Dropping the claims that name a purpose would have given
 121/163 (74%) at the cost of 36 of the 157 true claims.
 
+The README charts this number for each version of the defaults. After a graded run, add a row to
+[accuracy-history.csv](paper/data/accuracy-history.csv) and run `python scripts/accuracy_chart.py`; its docstring says what may go in.
+
 ## Log
 
 One row per measurement. "Kept true" is the headline number; "false kept" is the count a reader
