@@ -29,7 +29,7 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   through the function, and one that does not fit is held back. On 15 real tools the contracts agree with the source
   on 1,296 of 1,298 facts that debug information can settle; on ten programs kept aside for testing, on 73 of 73.
   `--contracts off` leaves it out. x86-64 only, and not for Go.
-- `maid spec FILE` prints the same for any file without a run; `maid spec --db maid.db` adds it to a finished run.
+- `maid spec FILE` prints the same for any file without a run; `maid spec FILE --db maid.db` adds it to a finished run.
 - The report's coverage table counts the functions with a contract, those a model reading describes and the options whose
   effect is shown. `bench/coverscore.py` puts them beside the graded truth of the claims and the rebuild score.
 - `--facts more` (experimental, off): computed notes beside the code the writer reads: the meaning of C-library

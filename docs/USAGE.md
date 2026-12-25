@@ -260,7 +260,7 @@ command does it for any file, or adds it to an older run.
 ```bash
 maid spec path/to/file                     # print it all
 maid spec path/to/file --function sub_1200 # one function's contract (name or 0x address; repeatable)
-maid spec --db out/maid.db                 # add it to a finished run; then `maid report`
+maid spec path/to/file --db out/maid.db    # add it to a finished run; then `maid report`
 ```
 
 Reading a contract: `argN` is the Nth argument, `dword[a]` the 4 bytes at address a, `f(x)` the result of that
