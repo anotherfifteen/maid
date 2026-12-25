@@ -142,8 +142,9 @@ same 311, but the rebuilding was done once, by a model that had read a one-line 
 sign and not yet a result.
 
 **What is weak about it.** Twelve small programs make the intervals wide. When a report was shortened for these rounds, a
-summary of more than about 2,600 characters was left out whole, and the lists of 21 December stand in the summary, so
-that version may score lower than it should. We tried five real tools too, and there the test says nothing: they are too
+summary of more than 2,580 characters was left out whole. That hit 3 of the twelve reports of 16 December and 6 of the
+twelve of 21 December, whose new lists stand in the summary. The whole fall from 25% to 19% is in those 6 programs, most
+of it in one of them, so the 19% says little about the lists. The next round shows those reports with their summary. We tried five real tools too, and there the test says nothing: they are too
 long to write again in one answer, and a report did about as well as the program's name alone.
 
 **To add a point:** copy the scores into [docs/paper/data/rebuild/](docs/paper/data/rebuild/), append a row to
