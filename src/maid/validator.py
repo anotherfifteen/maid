@@ -389,6 +389,10 @@ class Validator:
                     claim["kind"] = "hypothesis"
                     notes.append(f"identity claim downgraded to hypothesis: it names {', '.join(loose)}, which no "
                                  "cited signature, match or note names")
+        claim.pop("lead", None)
+        if claim["kind"] == "hypothesis" and not purpose.leads(recs).isdisjoint(
+                purpose.quoted_lines(claim, {r["ev_id"]: r for r in recs})):
+            claim["lead"] = True  # so that no later claim rests on it (purpose.conclusion)
         return Verdict(True, claim, [], notes)
 
     @staticmethod

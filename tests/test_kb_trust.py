@@ -534,10 +534,15 @@ def test_a_lead_backs_nothing_through_the_rules_record_or_a_note(builds, tmp_pat
     assert line.startswith("similar encrypt")
     claim = {"claim": f"sub_{f.lo:x} may be a version of `encrypt` from crypt 1.0: the knowledge base holds similar code, "
              "not the same code.", "kind": "hypothesis", "confidence": "low", "cites": [{"ev": rec["ev_id"], "quote": line}]}
-    assert purpose.lead(claim) and Validator(st).check(claim).ok
-    note = st.put("note.write", 1, {"task": 1}, claim["claim"], claim, f.lo, f.hi, derived_from=[rec["ev_id"]])
-    assert purpose.conclusion(st.get(note)) == ""
-    for ev, quote in ((rec["ev_id"], line), (note, claim["claim"])):
+    claim["cites"][0]["quote"] = line.removeprefix("similar ")  # part of the line is enough
+    first = Validator(st).check(claim).claim
+    note = st.put("note.write", "1", {"task": 1}, claim["claim"], first, f.lo, f.hi, derived_from=[rec["ev_id"]])
+    again = Validator(st).check({"claim": f"sub_{f.lo:x} is perhaps `encrypt`.", "kind": "hypothesis", "confidence": "low",
+                                 "cites": [{"ev": note, "quote": claim["claim"]}]}).claim
+    second = st.put("note.write", "1", {"task": 2}, again["claim"], again, f.lo, f.hi, derived_from=[note])
+    assert purpose.lead(first) and purpose.lead(again)
+    assert purpose.conclusion(st.get(note)) == "" and purpose.conclusion(st.get(second)) == ""
+    for ev, quote in ((rec["ev_id"], line), (note, claim["claim"]), (second, again["claim"])):
         v = Validator(st).check({"claim": f"sub_{f.lo:x} encrypts the buffer.", "kind": "behavior", "confidence": "medium",
                                  "cites": [{"ev": ev, "quote": quote}]})
         assert not v.ok or v.claim["kind"] == "hypothesis"
@@ -585,3 +590,13 @@ def test_verdicts_apply_with_the_knowledge_base_off(monkeypatch, capsys):
     monkeypatch.setattr("maid.db.get_meta", lambda con, k, d=None: "ab" if k == "sha256" else __file__)
     b, con = c._feedback_kb(SimpleNamespace(binary=None, kb=None), None)
     assert b.sha256 == "ab" and con is None and "this run only" in capsys.readouterr().err
+
+
+def test_a_pack_made_again_adds_nothing(builds, tmp_path):  # noqa: F811
+    con = kb.connect(create=True)
+    again = str(tmp_path / "again")  # a pack is compiled in a new folder each time, which some compilers write down
+    shutil.copy(builds["one"], again)
+    with open(again, "ab") as f:
+        f.write(b"/tmp/other")
+    assert kb.add_binary(con, Binary(builds["one"]), "C library", "1", code_only=True, by="kb pack")[0]
+    assert kb.add_binary(con, Binary(again), "C library", "1", code_only=True, by="kb pack")[0] == 0

@@ -167,7 +167,7 @@ class SameCode:
             if cases is None:
                 return None
             if cases:
-                return ("cases", cases), True
+                return ("cases", cases), False  # where it ends is a guess
         end = min(a + width, sec.end)
         if (a, end) not in self._webs:
             self._webs[a, end] = self._web(a, end, width == MAX_DATA)
@@ -277,7 +277,8 @@ class SameCode:
                 raw = self.b.read(a, MAX_DATA)
             n = raw.find(0)
             s = None
-            if n >= 0 and self._address(a, raw[:self.b.bitness // 8]) is None and all(c >= 0x20 and c != 0x7F or c in b"\a\b\t\n\v\f\r\x1b" for c in raw[:n]) \
+            if n >= 0 and self._address(a, raw[:self.b.bitness // 8]) is None \
+                    and all(c >= 0x20 and c != 0x7F or c in b"\a\b\t\n\v\f\r\x1b" for c in raw[:n]) \
                     and not any(self.b.read(a + n, self._next(a) - a - n)):
                 try:
                     s = raw[:n].decode("utf-8")
@@ -329,6 +330,7 @@ class SameCode:
                 if None in cases:
                     return None  # nowhere known
                 out.append(("switch", t.status, t.bias, cases))
+                sure = sure and t.status == "resolved"  # else its size is not proven: later cases may differ
                 continue
             refs = self._refs(i, text)
             if refs is None:

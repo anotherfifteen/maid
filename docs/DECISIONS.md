@@ -2050,7 +2050,8 @@ names a match gave were wrong (ACCURACY.md, "Knowledge-base matches").
   recall in static binaries and never a wrong name.
 - **A table counts as compared only when a symbol says where it ends.** In a stripped file a reference into the middle of a table looks
   like the start of the next one, so two tables that differ later could get one digest. The digest stays the same with and without
-  symbols, and the known build's symbols say whether it is sure (`sure` in the file). That took 243 of 1,512 right identities
+  symbols, and the known build's symbols say whether it is sure (`sure` in the file). It is
+  not sure of a switch of unproven size either. That took 352 of 1,512 right identities
   and no measured wrong one; an independent review built the twins that show why. A verdict of "wrong" needs only equal digests,
   because refusing a name costs less than giving a wrong one.
 - **What a run found does not name code later.** `kb learn` stores it as an earlier finding, after checking it again on the file. Nothing

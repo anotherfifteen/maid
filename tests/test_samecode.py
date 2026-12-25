@@ -196,8 +196,8 @@ F int bytes1(int i) { puts("bytes"); return bytes_a[i] + 0x777; }
 F int bytes2(int i) { puts("bytes"); return bytes_b[i] + 0x777; }
 F void clear1(void) { puts("clear"); for (volatile int *p = clear_a; p != clear_a + 25; p++) *p = 7; }
 F void clear2(void) { puts("clear"); for (volatile int *p = clear_b; p != clear_b + 50; p++) *p = 7; }
-F void wide1(void *p) { puts("wide"); __asm__("movdqu (%0), %%xmm0; paddd %1, %%xmm0; movdqu %%xmm0, (%0)" :: "r"(p), "m"(wide_a) : "xmm0", "memory"); }
-F void wide2(void *p) { puts("wide"); __asm__("movdqu (%0), %%xmm0; paddd %1, %%xmm0; movdqu %%xmm0, (%0)" :: "r"(p), "m"(wide_b) : "xmm0", "memory"); }
+F void wide1(void *p) { puts("wide"); __asm__("movdqu (%0), %%xmm0; pmaxsd %1, %%xmm0; movdqu %%xmm0, (%0)" :: "r"(p), "m"(wide_a) : "xmm0", "memory"); }
+F void wide2(void *p) { puts("wide"); __asm__("movdqu (%0), %%xmm0; pmaxsd %1, %%xmm0; movdqu %%xmm0, (%0)" :: "r"(p), "m"(wide_b) : "xmm0", "memory"); }
 F int mul1(int x) { puts("mul"); return x * 0x404100; }
 F int mul2(int x) { puts("mul"); return x * 0x404140; }
 int main(int c, char **v) {
@@ -261,6 +261,12 @@ def test_a_switch_that_leads_to_unknown_code_has_no_digest(builds, monkeypatch):
     known = b.jump_table_details()
     if not any(f.lo <= a < f.hi for a in known):
         pytest.skip("this compiler made no jump table")
+    assert compared(b, f.lo)[1]
+    guessed = Binary(builds["one"])
+    monkeypatch.setattr(guessed, "jump_table_details", lambda: {
+        a: dataclasses.replace(t, status="candidates") for a, t in known.items()})
+    assert compared(guessed, f.lo)[0] and not compared(guessed, f.lo)[1]  # its later cases may differ
+    b = Binary(builds["one"])
     outside = next(s.end for s in b.sections if s.exec) + 0x1000000
     changed = {a: dataclasses.replace(t, targets=(*t.targets[:-1], outside)) for a, t in known.items()}
     monkeypatch.setattr(b, "jump_table_details", lambda: changed)

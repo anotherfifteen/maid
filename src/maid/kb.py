@@ -416,17 +416,18 @@ def describe_code(b, lo: int, hi: int) -> Desc | None:
 
 # ----------------------------------------------------------------------------------------- entries
 def add(con: sqlite3.Connection, label: str, desc, library: str | None, version: str | None, source: str,
-        provenance: dict) -> bool:
+        provenance: dict, per_file: bool = True) -> bool:
     """One known function, inside a revision(). provenance: the sha256 of the file it was read in and its
     address there, and for a learned fact the note and evidence behind it. source: "symbols" (the
     name in a build with symbols), "analyst" (a name the analyst gave), "analysis" (what an earlier
-    run found, a sentence). False when it is known already."""
+    run found, a sentence). per_file: the same fact read in another file is another entry; not for a library
+    pack, whose file is made anew each time. False when it is known already."""
     rev = _current(con)
     code, prof, n, _ = desc
     digest, sure = getattr(desc, "compared", (None, False))
     # the file is part of it: each one a fact was read in counts, and can be forgotten alone
     key = hashlib.sha256(_canon([_pack(code).hex(), _pack(prof).hex(), digest, sure, label, library, version, source,
-                                 provenance.get("sha256")]).encode()).hexdigest()
+                                 provenance.get("sha256") if per_file else None]).encode()).hexdigest()
     cur = con.execute("INSERT OR IGNORE INTO entries(label, library, version, source, provenance, insns, code, "
                       "profile, key, added, digest, sure, rev) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                       (label, library, version, source, json.dumps(provenance), n, _pack(code), _pack(prof), key,
@@ -565,7 +566,8 @@ def add_binary(con, b, library: str, version: str | None = None, code_only: bool
             if keep is not None and not keep(f.name):
                 continue
             d = describe_code(b, f.lo, f.hi) if code_only else describe(b, f.lo, f.hi)
-            if d is None or not add(con, f.name, d, library, version, "symbols", {"sha256": b.sha256, "addr": hex(f.lo)}):
+            if d is None or not add(con, f.name, d, library, version, "symbols", {"sha256": b.sha256, "addr": hex(f.lo)},
+                                    per_file=not code_only):
                 skipped += 1
                 continue
             added += 1

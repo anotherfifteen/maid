@@ -140,8 +140,9 @@ def learn(con: sqlite3.Connection, run: sqlite3.Connection, b) -> dict:
             if d is None or said is None:
                 out["about this file only"] += 1
                 continue
+            no = kb.refused(con, d)[0]
             old = [x["label"] for x in con.execute("SELECT label FROM entries WHERE digest = ? AND retired IS NULL",
-                                                   (d.digest,))]
+                                                   (d.digest,)) if base_name(x["label"]) not in no]
             if named and any(a and not a & named for a in map(algorithms, old)):
                 out["conflict"] += 1
                 continue
