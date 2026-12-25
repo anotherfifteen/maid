@@ -94,18 +94,18 @@ def _around(b, addr: int) -> list:
 _ARG_RE = re.compile(r"(\d)(?:st|nd|rd|th) (\w+) = (address 0x[0-9a-f]+|0x[0-9a-f]+|-?\d+)")
 
 
-_REG_ARG_RE = re.compile(r"(\d)(?:st|nd|rd|th) (\w+) = (r\w+|e\w+)\b(?! computed)")
+_REG_ARG_RE = re.compile(r"(\d)(?:st|nd|rd|th) (\w+) = (r\w+|e\w+)(?=,|\})")  # the register itself, as it is at the call
 _LEA_RE = re.compile(r"^lea (\w+), \[")
 _FULL = {"ebx": "rbx", "ebp": "rbp", "r12d": "r12", "r13d": "r13", "r14d": "r14", "r15d": "r15"}
 
 
-def _args(insns: list, k: int, win64: bool) -> dict[int, str]:
+def _args(b, insns: list, k: int) -> dict[int, str]:
     """Argument number (1-based) -> "address 0x..." or a constant, from glosses.call_args. An argument
     copied from a callee-saved register (an option string kept in r14 across a getopt loop) is followed
     back to the last `lea` of an address into that register, with no other write to it in between."""
     if insns[k].flow != "call":  # a call through the import's GOT slot reads its arguments the same way
         insns = [*insns[:k], dataclasses.replace(insns[k], flow="call")]
-    text = call_args(insns, k, win64) or ""
+    text = call_args(b, insns, k) or ""
     out = {int(m[1]): m[3] for m in _ARG_RE.finditer(text)}
     for m in _REG_ARG_RE.finditer(text):
         n, reg = int(m[1]), _FULL.get(m[3], m[3])
@@ -189,10 +189,9 @@ def scan(b) -> list[str]:
     """The evidence lines, one fact per line, each with its address."""
     if b.arch not in ("x86-64", "x86", "amd64", "i386") and getattr(b, "bitness", 64) not in (32, 64):
         return []
-    win64 = getattr(b, "format", "") in ("PE32+", "COFF")
     lines: list[str] = []
     for name, site, insns, k in _import_sites(b, GETOPT):
-        a = _args(insns, k, win64)
+        a = _args(b, insns, k)
         opt_p, long_p = _addr(a.get(3)), _addr(a.get(4))
         where = f"{name} call at {site:#x} in {_owner(b, site)}"
         s = _cstr(b, opt_p) if opt_p is not None else None
@@ -229,7 +228,7 @@ def scan(b) -> list[str]:
     lines += opts + usage
     exits: dict[str, list[str]] = {}
     for name, site, insns, k in _import_sites(b, EXITS)[: MAX_EXIT_SITES * 4]:
-        st = _int(_args(insns, k, win64).get(1))
+        st = _int(_args(b, insns, k).get(1))
         if st is None:
             continue
         exits.setdefault(f"{name}({st})", []).append(f"{site:#x} in {_owner(b, site)}")

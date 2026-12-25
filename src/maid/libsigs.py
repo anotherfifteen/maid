@@ -98,8 +98,10 @@ memchr memcmp memrchr mkdir mkfifo ntohl ntohs open open64 openat opendir pause 
 random remove rename rewind rmdir send sendto setenv setgid setlocale setpgid setsid setuid shutdown signal sleep socket srand srandom
 strcasecmp strchr strchrnul strcmp strcoll strcspn strdup strerror strlen strncasecmp strncmp strndup strnlen strpbrk strrchr strspn
 strstr symlink sysconf syslog tcgetpgrp tcsetattr tolower toupper truncate umask ungetc unlink usleep utime utimes vfprintf vprintf
-warn warnx wctomb write __assert_fail __ctype_b_loc __ctype_tolower_loc __ctype_toupper_loc __errno_location __fprintf_chk __printf_chk
+warn warnx write __assert_fail __ctype_b_loc __ctype_tolower_loc __ctype_toupper_loc __errno_location __fprintf_chk __printf_chk
 __stack_chk_fail __vfprintf_chk __vprintf_chk _exit _IO_getc _IO_putc dcgettext dgettext gettext bindtextdomain textdomain""".split())
+
+INTO_FIRST = frozenset("strchr strchrnul strrchr strstr strpbrk memchr memrchr".split())  # return a place in their first argument
 
 CHAR_ARG = {"putchar": 0, "putc": 0, "fputc": 0, "_IO_putc": 0, "strchr": 1, "strrchr": 1, "memchr": 1, "index": 1, "rindex": 1,
             "ungetc": 0, "putchar_unlocked": 0, "putc_unlocked": 0, "fputc_unlocked": 0, "strchrnul": 1, "memrchr": 1, "getdelim": 2}

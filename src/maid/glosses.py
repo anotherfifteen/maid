@@ -19,6 +19,10 @@ from __future__ import annotations
 
 import re
 
+import iced_x86 as ix
+
+from . import operands
+
 # Thread-local stack-protector canary slots: x86-64 Linux/BSD (fs:0x28), i386 Linux (gs:0x14).
 CANARY_RE = re.compile(r"\b(?:fs:\[0x28\]|fs:0x28|gs:\[0x14\]|gs:0x14)")
 CANARY_NOTE = "{stack-protector canary: compiler-inserted, not program data}"
@@ -250,8 +254,6 @@ _ARGS_SYSV = (("rdi", "edi", "di", "dil"), ("rsi", "esi", "si", "sil"), ("rdx", 
               ("rcx", "ecx", "cx", "cl"), ("r8", "r8d", "r8w", "r8b"), ("r9", "r9d", "r9w", "r9b"))
 _ARGS_WIN64 = (_ARGS_SYSV[3], _ARGS_SYSV[2], _ARGS_SYSV[4], _ARGS_SYSV[5])
 _ORDINALS = ("1st", "2nd", "3rd", "4th", "5th", "6th")
-_DEST_RE = re.compile(r"^(\w+) (\w+)(?:, (.+))?$")
-_KEEPS_DEST = {"cmp", "test", "push", "bt"}  # read their first operand, never write it
 _BACK = 12  # instructions to look back from a call
 
 
@@ -260,73 +262,83 @@ def _family(reg: str) -> str:
     return m[0].rstrip("dwb") if m else reg.lstrip("re")[:2].rstrip("lhx")
 
 
-# registers an instruction writes without naming them, by family
-_IMPLICIT = {**dict.fromkeys(("mul", "imul", "div", "idiv", "cdq", "cqo", "rdtsc"), {"a", "d"}), "cpuid": set("abcd"),
-             **dict.fromkeys(("cdqe", "cwde", "lahf"), {"a"})}
+_M = ix.Mnemonic
+_COPIES = (_M.MOV, _M.MOVZX, _M.MOVSX, _M.MOVSXD)  # the destination becomes the source, nothing else
 
 
-def _changed(insns: list, j: int, k: int, src: str) -> str | None:
-    """src when a register it names is written between insns[j], which copies it, and the call at insns[k]:
-    after `mov rcx, rax; mov rax, [slot]` the argument is the old rax, not the one the call line shows."""
-    if "[" in src and not re.match(r"\[", src):
-        return None  # a load: what it read stays read
-    fams = {_family(r) for r in re.findall(r"\b(?:r\d+[dwb]?|[re]?[abcd]x|[re]?[sd]i|[re]?[sb]p)\b", src)}
-    for ins in insns[j + 1:k]:
-        m = _DEST_RE.match(ins.text)
-        if m and m[1] not in _KEEPS_DEST and _family(m[2]) in fams:
-            return src
-        op, _, rest = ins.text.partition(" ")
-        both = {_family(r) for r in rest.split(", ")} if op in ("xchg", "xadd") else _IMPLICIT.get(op, set())
-        if both & fams and not (op == "imul" and "," in rest):
-            return src
-    return None
-
-
-def call_args(insns: list, k: int, win64: bool = False, limit: int | None = None) -> str | None:
-    """Which value each argument register gets before the call at insns[k], read back to the previous
-    call or jump: {args: 1st edi = 3, 2nd rsi = rdi}. The graded 4B run swapped argument order
+def call_args(b, insns: list, k: int, takes=None) -> str | None:
+    """Which value each argument register gets before the call at insns[k] of binary b, read back to the
+    previous call or jump: {args: 1st edi = 3, 2nd rsi = rdi}. The graded 4B run swapped argument order
     ("passes the pointer as the first argument (rsi)") and read an int as a pointer; System V passes
     rdi, rsi, rdx, rcx, r8, r9 and Windows x64 rcx, rdx, r8, r9, which a small model does not keep
     straight. Only registers set in that window are named: one not listed is passed through unchanged
-    or set before an earlier branch, and the note says nothing about it. limit: the callee reads only this
-    many argument registers (morefacts.reads), so a register past them is not one of its arguments, whatever
-    the caller left in it: a compiler that knows the callee keeps rdi loads it early for the call after."""
+    or set before an earlier branch, and the note says nothing about it.
+
+    The window ends where a jump lands (Binary.landings): after `lea rdi, [A]; jmp L; lea rdi, [B]; L: call f`
+    the first argument is B only when control falls through, so nothing is said about it. An indirect jump whose
+    targets were not found is the one way in that this does not see.
+
+    What an instruction writes is the decoder's word. A value is stated only for a plain copy, an address or a
+    zeroing: `sub edx, esi` and `cmove rdx, rax` are "computed at" their address, and so is a register an
+    instruction writes without naming it (`cdq`, `rep stosq`) or in part (`or dh, 8`). When what the value was
+    made from has changed since, or may have, the note says as of when it holds.
+
+    takes: the argument positions the callee can read (argregs.at_call), when that is known. A register
+    set in the window that the callee never reads is scratch, or set early for a later call, whatever the
+    caller left in it: not an argument of this one."""
     if insns[k].flow not in ("call", "icall"):
         return None
-    order = _ARGS_WIN64 if win64 else _ARGS_SYSV
+    order = _ARGS_WIN64 if b.format in ("PE32+", "COFF") else _ARGS_SYSV
+    lands = b.landings()
+    full = {_REGS[regs[0]]: n for n, regs in enumerate(order)}
     found: dict[int, str] = {}
     for j in range(k - 1, max(-1, k - 1 - _BACK), -1):
+        if insns[j + 1].addr in lands:
+            break  # another path joins after insns[j], with values this window does not see
         ins = insns[j]
-        if ins.flow in ("call", "icall", "jump", "ijump", "cjump", "ret"):
+        d = b.machine(ins.addr)
+        if d is None or ins.flow in ("call", "icall", "jump", "ijump", "cjump", "ret"):
             break
-        m = _DEST_RE.match(ins.text)
-        if not m or m[1] in _KEEPS_DEST:
-            continue
-        mn, dest, src = m[1], m[2], m[3] or ""
-        slot = next((n for n, regs in enumerate(order) if dest in regs), None)
-        if slot is None or slot in found or limit is not None and slot >= limit:
-            continue
-        if mn == "xor" and src == dest:
-            found[slot] = f"{dest} = 0"
-        elif mn == "lea" and ("rip" in src or re.fullmatch(r"\[0x[0-9a-f]+\]", src)):
-            found[slot] = f"{dest} = address {ins.refs[0]:#x}" if ins.refs else f"{dest} = address {src.strip('[]')}"
-        elif mn == "lea" and re.match(r"\[(?:rsp|rbp|esp|ebp)\b", src):
-            found[slot] = f"{dest} = address of stack {src.strip('[]')}"
-        elif (old := _changed(insns, j, k, src)) is not None:
-            found[slot] = f"{dest} = {src.strip('[]') if mn == 'lea' else old} as it was at {ins.addr:#x}"
-        elif mn == "lea":  # arithmetic on registers, no memory read: [rdi+1] is rdi + 1
-            found[slot] = f"{dest} = {src.strip('[]')}"
-        elif mn in ("mov", "movzx", "movsx", "movsxd") and src.startswith(("[", "qword", "dword", "word", "byte")):
-            found[slot] = f"{dest} = value at {src[src.index('['):] if '[' in src else src}"
-        elif mn == "mov" and src in ("rsp", "esp"):
-            found[slot] = f"{dest} = address of stack {src}"
-        elif mn in ("mov", "movzx", "movsx", "movsxd"):
-            found[slot] = f"{dest} = {src}"
-        else:
-            found[slot] = f"{dest} computed at {ins.addr:#x}"
+        for reg in operands.written(d):
+            slot = full.get(reg)
+            if slot is not None and slot not in found:
+                found[slot] = _value(b, insns, j, k, d, reg, order[slot])
+    if takes is not None:
+        found = {n: v for n, v in found.items() if n in takes}
     if not found:
         return None
     return "{args: " + ", ".join(f"{_ORDINALS[n]} {found[n]}" for n in sorted(found)) + "}"
+
+
+_REGS = {regs[0]: getattr(ix.Register, regs[0].upper()) for regs in _ARGS_SYSV}
+
+
+def _value(b, insns: list, j: int, k: int, d, reg: int, names: tuple) -> str:
+    """What insns[j] (d, as the decoder has it) puts into the argument register reg, as it stands at insns[k]."""
+    ins = insns[j]
+    dest = operands.name(d.op_register(0)) if d.op_count and d.op_kind(0) == ix.OpKind.REGISTER else ""
+    if dest not in names:  # another operand, a part such as dh, or no operand at all
+        return f"{names[0]} computed at {ins.addr:#x}"
+    src = ins.text.split(", ", 1)[1] if ", " in ins.text else ""
+    if d.mnemonic in (_M.XOR, _M.SUB) and d.op1_kind == ix.OpKind.REGISTER and d.op_register(1) == d.op_register(0):
+        return f"{dest} = 0"
+    lea = d.mnemonic == _M.LEA
+    if not (lea or d.mnemonic in _COPIES) or b.reloc_in(ins):  # or the linker fills in what it is
+        return f"{dest} computed at {ins.addr:#x}"
+    if lea and d.memory_base in operands.PC and d.memory_index == ix.Register.NONE:
+        return f"{dest} = address {ins.refs[0]:#x}" if ins.refs else f"{dest} = address {src.strip('[]')}"
+    regs, memory = operands.changed(b, insns, j, k, True)
+    # `mov rdi, [rdi+8]`: the rdi it was read through is gone
+    old = f" as it was at {ins.addr:#x}" if regs or memory or reg in operands.named(d, True) else ""
+    if lea and re.match(r"\[(?:rsp|rbp|esp|ebp)\b", src):
+        return f"{dest} = address of stack {src.strip('[]')}{old}"
+    if lea:  # arithmetic on registers, no memory read: [rdi+1] is rdi + 1
+        return f"{dest} = {src.strip('[]')}{old}"
+    if "[" in src:
+        return f"{dest} = value at {src.split(' ptr ')[-1]}{old}"
+    if src in ("rsp", "esp"):
+        return f"{dest} = address of stack {src}{old}"
+    return f"{dest} = {src}{old}"
 
 
 _MORE_ARITY = {"open": 2, "fclose": 1, "fgetc": 1, "getc": 1, "ferror": 1, "feof": 1, "fflush": 1, "strerror": 1, "atoi": 1, "strdup": 1,

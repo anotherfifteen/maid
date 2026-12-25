@@ -132,6 +132,58 @@ def entropy(buf: bytes) -> float:
     return max(0.0, -sum(c / n * math.log2(c / n) for c in counts if c))  # never "-0.00"
 
 
+def caught_calls(raw: bytes, start: int, size: int, bits: int) -> list[tuple[int, int]]:
+    """The code ranges whose calls have a handler that catches, from the table at raw of the function part at start. A
+    handler that only cleans up and unwinds on is left out. All of the part when the table cannot be read."""
+    p = 0
+
+    def leb(signed: bool = False) -> int:
+        nonlocal p
+        v = shift = 0
+        while True:
+            b = raw[p]
+            p += 1
+            v |= (b & 0x7F) << shift
+            shift += 7
+            if not b & 0x80 or shift > 70:
+                return v - (1 << shift) if signed and b & 0x40 else v
+
+    def field(enc: int) -> int:
+        nonlocal p
+        if enc & 0x0F in (1, 9):
+            return leb(enc & 0x0F == 9)
+        n = {0: bits // 8, 2: 2, 3: 4, 4: 8, 10: 2, 11: 4, 12: 8}[enc & 0x0F]
+        p += n
+        return int.from_bytes(raw[p - n:p], "little")
+
+    try:
+        for skip in (field, lambda _: leb()):  # where landing pads are counted from; where the types are
+            enc = raw[p]
+            p += 1
+            if enc != 0xFF:
+                skip(enc)
+        enc = raw[p]
+        p += 1
+        end = leb()
+        end += p
+        rows, out = [], []
+        while p < end:
+            rows.append((field(enc), field(enc), field(enc), leb()))
+        for lo, n, pad, action in rows:
+            p = end + action - 1
+            for _ in range(64 if pad and action else 0):  # the chain of what it catches; 0 is "clean up only"
+                kind, at = leb(True), p
+                nxt = leb(True)
+                if kind:
+                    out.append((start + lo, start + lo + n))
+                if kind or not nxt:
+                    break
+                p = at + nxt
+        return out
+    except (IndexError, KeyError):
+        return [(start, start + size)]
+
+
 class Binary:
     def __init__(self, path: str, data: bytes | None = None):
         """path: the file, or only a label when data (the bytes, already in memory) is given."""
@@ -148,6 +200,8 @@ class Binary:
         # where a Go or MSVC program keeps its .bss. (start, end); not a Section, so file scans skip it
         self.zero_fill: list[tuple[int, int]] = []
         self.symbols: dict[int, tuple[str, int]] = {}  # addr -> (name, size)
+        self.lsda: dict[int, int] = {}  # function part -> its table of exception handlers (.gcc_except_table)
+        self._caught: list[tuple[int, int]] | None = None
         self.got_names: dict[int, str] = {}  # import slot (ELF GOT / PE IAT) -> imported symbol
         self.slot_suffix = "@got"
         self.stub_suffix = "@plt"
@@ -514,6 +568,8 @@ class Binary:
                     start, size = entry.header["initial_location"], entry.header["address_range"]
                     if size and self.section_for(start) is not None:
                         self.func_ranges.setdefault(start, size)
+                        if entry.lsda_pointer:
+                            self.lsda[start] = entry.lsda_pointer
             self.func_range_source = "eh_frame"
         except Exception:  # noqa: BLE001 - unwind data is a hint; a malformed table is ignored
             self.func_ranges.clear()
@@ -662,6 +718,20 @@ class Binary:
             if a in self.reloc_names:
                 return self.reloc_names[a]
         return None
+
+    def machine(self, addr: int):
+        """The decoder's own instruction at addr (its registers, flags and operands), or None. In an object file
+        the fields that refer to the file's own sections are filled in, as decode() shows them."""
+        raw = self.read(addr, 15)
+        if self.reloc_ptrs:
+            raw = bytearray(raw)
+            for a in range(addr, addr + len(raw) - 3):
+                if a in self.reloc_ptrs:
+                    val, pcrel = self.reloc_ptrs[a]
+                    raw[a - addr:a - addr + 4] = (val - a * pcrel & 0xFFFFFFFF).to_bytes(4, "little")
+            raw = bytes(raw)
+        ins = next(iter(ix.Decoder(self.bitness, raw, ip=addr)), None)
+        return None if ins is None or ins.code == ix.Code.INVALID else ins
 
     def in_code(self, a: int) -> bool:
         return any(s.contains(a) for s in self.code_sections)
@@ -866,6 +936,28 @@ class Binary:
                 break
             lo = hi
         return out
+
+    def caught(self, addr: int) -> bool:
+        """Whether an exception thrown out of the call at addr is caught in the same function (ELF, C++ and the like):
+        the code then goes on at a place no jump leads to."""
+        with self._lock:
+            if self._caught is None:
+                self._caught = sorted(r for start, at in self.lsda.items()
+                                      for r in caught_calls(self.read(at, 1 << 14), start, self.func_ranges.get(start, 0), self.bitness))
+        k = bisect.bisect_right(self._caught, (addr, 1 << 64)) - 1
+        return k >= 0 and self._caught[k][0] <= addr < self._caught[k][1]
+
+    def landings(self) -> frozenset[int]:
+        """Every address a direct jump or a recovered jump table goes to (computed once). Straight-line
+        reading of the code must stop at one: another path joins there with its own register values."""
+        if getattr(self, "_landings", None) is None:
+            hit = {i.target for insns in self.sweep().values() for i in insns
+                   if i.flow in ("jump", "cjump") and i.target is not None and self.reloc_in(i) is None}
+            for t in self.jump_table_details().values():
+                hit.update(t.targets)
+            with self._lock:
+                self._landings = frozenset(hit)
+        return self._landings
 
     def jump_tables(self) -> dict[int, tuple[int, list[int]]]:
         """Indirect jump address -> (table address, case targets), for switch tables whose size is proven."""

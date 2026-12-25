@@ -14,7 +14,7 @@ import pytest
 
 import maid.db as db
 from conftest import CC
-from maid import morefacts
+from maid import argregs, morefacts
 from maid.binary import Binary
 from maid.evidence import EvidenceStore
 from maid.inventory import function_starting
@@ -33,6 +33,10 @@ class Prog:
 
     def f(self, name):
         return function_starting(self.b, self.names[name])
+
+    def reads(self, name):
+        """The argument positions the function reads, or None when that is not known."""
+        return argregs.exact(self.b, self.names[name])
 
     def text(self, name, tool="disasm"):
         f = self.f(name)
@@ -102,41 +106,38 @@ def test_argument_counts(prog):
     assert "reads no argument registers" in prog.line("main", "<no_args>")
     assert "reads no argument registers" in prog.line("main", "<setup>")
     assert "reads only rdi}" in prog.line("main", "<xmalloc>")
-    name = prog.tools.name
-    assert morefacts.arity(prog.b, prog.f("three"), name) == 3  # clang drops main's call to it, so ask directly
-    assert morefacts.arity(prog.b, prog.f("two"), name) == 2
-    assert morefacts.arity(prog.b, prog.f("tail"), name) == 1  # the second argument of two() is its own constant
-    assert morefacts.arity(prog.b, prog.f("die"), name) == 1
+    assert prog.reads("three") == {0, 1, 2}  # clang drops main's call to it, so ask directly
+    assert prog.reads("two") == {0, 1}
+    assert prog.reads("tail") == {0}  # the second argument of two() is its own constant
+    assert prog.reads("die") == {0}
 
 
 def test_call_lines_name_only_the_arguments_the_callee_reads(prog, built):
     """The repeat run's three "passes rdi to a function that takes none" claims: the {args: ...} note listed
-    every register set before the call. With --facts more it stops at the registers the callee reads."""
+    every register set before the call. It stops at the registers the callee reads, with or without --facts more."""
     import dataclasses
 
     from maid import glosses
-    std = Prog(built, more=False)
-    assert "args:" not in prog.line("main", "<ignores>")
-    assert "2nd" not in prog.line("main", "<first_only>")
-    if "args:" in std.line("main", "<ignores>"):  # gcc passes both; clang knows they are unused and sets neither
-        assert "edi = 5" in std.line("main", "<ignores>") or "esi = 7" in std.line("main", "<ignores>")
+    for p in (prog, Prog(built, more=False)):
+        assert "args:" not in p.line("main", "<ignores>")
+        assert "2nd" not in p.line("main", "<first_only>")
     f = prog.f("open_log")  # open(path, flags, mode): flags and mode are set, the path is passed through
     insns = prog.b.decode(f.lo, f.hi)
     k = next(i for i, x in enumerate(insns) if x.flow in ("call", "jump") and x.target is not None and "open" in (prog.tools.name(x.target) or ""))
     as_call = insns[:k] + [dataclasses.replace(insns[k], flow="call")]
-    assert "2nd esi" in glosses.call_args(as_call, k) and "3rd edx" in glosses.call_args(as_call, k)
-    assert "3rd" not in glosses.call_args(as_call, k, False, 2) and "2nd esi" in glosses.call_args(as_call, k, False, 2)
-    assert glosses.call_args(as_call, k, False, 1) is None
-    assert morefacts.reads(prog.b, as_call[k], prog.tools.name) is None  # open may read a third: no limit
-    name = prog.tools.name
+    assert "2nd esi" in glosses.call_args(prog.b, as_call, k) and "3rd edx" in glosses.call_args(prog.b, as_call, k)
+    two = glosses.call_args(prog.b, as_call, k, takes=frozenset({0, 1}))
+    assert "3rd" not in two and "2nd esi" in two
+    assert glosses.call_args(prog.b, as_call, k, takes=frozenset({0})) is None
+    assert argregs.at_call(prog.b, as_call[k]) == {0, 1, 2}  # open may read a third
     # gcc keeps x in edi across the call to bump(), which it knows leaves edi alone: after_call still reads rdi
-    assert morefacts.arity(prog.b, prog.f("after_call"), name) == 1
+    assert prog.reads("after_call") == {0}
     # gcc passes x on as the seventh argument with `push rdi` and drops it with `pop rdx`: a read, not padding
-    assert morefacts.arity(prog.b, prog.f("wrap7"), name) in (None, 1)
+    assert prog.reads("wrap7") in (None, {0})
     # gcc: `xor dil, dil; or rdi, 1; jmp ident` keeps the upper bytes of x: not "reads no argument registers"
-    assert morefacts.arity(prog.b, prog.f("low_byte"), name) in (None, 1)
-    assert morefacts.arity(prog.b, prog.f("ignores"), name) == 0
-    assert morefacts.arity(prog.b, prog.f("first_only"), name) == 1
+    assert prog.reads("low_byte") in (None, {0})
+    assert prog.reads("ignores") == frozenset()
+    assert prog.reads("first_only") == {0}
 
 
 def test_a_function_that_always_exits_never_returns(prog):
@@ -230,10 +231,9 @@ def test_the_high_byte_of_the_class_word_is_not_read_as_its_low_bits(prog):
 def test_a_wrapper_of_open_passes_the_mode_on(prog):
     """open reads its third argument when the flags create a file: a wrapper that passes its own flags on
     is not said to read two registers only, while open(p, O_RDONLY) is known to read two."""
-    name = prog.tools.name
-    assert morefacts.arity(prog.b, prog.f("open_as"), name) in (None, 3)
-    assert morefacts.arity(prog.b, prog.f("open_read"), name) == 1
-    assert morefacts.arity(prog.b, prog.f("open_log"), name) == 1  # O_CREAT: flags and mode are its own constants
+    assert prog.reads("open_as") in (None, {0, 1, 2})
+    assert prog.reads("open_read") == {0}
+    assert prog.reads("open_log") == {0}  # O_CREAT: flags and mode are its own constants
 
 
 def test_open_flags():

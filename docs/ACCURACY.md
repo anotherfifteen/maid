@@ -1013,11 +1013,12 @@ the model was guessing (`morefacts.py`):
   a character compared against;
 - a note for about 75 more glibc imports that had none, and "address of X taken, not called here" where a
   function is passed as a handler;
-- how many argument registers a function of the program reads before it writes them, that a function never
+- which argument registers a function of the program reads before it writes them, that a function never
   returns (no path in it reaches a return), and that a jump out of a function is a tail call;
 - on a call line, `{args: ...}` names only the registers the callee reads. The blind repeat run had three
   false claims that passed "the first argument (rdi)" to a function that takes none: a compiler that knows the
-  callee leaves rdi alone loads it early, for the call after;
+  callee leaves rdi alone loads it early, for the call after. (Since the next section this is a correction, on for
+  every run, and not part of this option.)
 - whether the function's own code has a loop at all (a jump that leads back to itself, a `rep` instruction or
   a call to itself), and where. On the ten tools of the repeat run fewer than half of the backward jumps are
   loops (1037 of 2195): the rest return from a block laid out after the code it belongs to;
@@ -1084,6 +1085,74 @@ Claims are not graded on what the knowledge base told maid. `bench`, `eval` and 
 unless one is named, they grade no run whose knowledge base held the program or another build of it, and `accuracy sheet` leaves out functions with an
 earlier finding or a verdict. The runs in this file are older than that rule; none of the 42 replayed ones holds a
 `kb.match` record, so their grades did not come from one.
+
+## Wrong facts in what the writer reads (2026-12-25)
+
+The fifth outside review found that maid's own computed notes were sometimes false, so a model that copied them
+faithfully wrote a false claim. `bench/checks/viewcheck.py` now reads those lines back and judges them by the decoder. It
+evaluates each condition on pairs of numbers beside the flags the compare would set, asks whether what a line names still
+holds when the jump or the call is reached, and whether a return line names every way out of the function. Seventeen kinds of planted
+mistake (an opposite condition, a number off by one, a wrong register, a way out left out...) are each found, with two limits: a
+number that reaches a call through a jump or a saved register is not checked, nor a register that the function called reads only
+after a call of its own. A returned value that takes more than a load to compute is not checked either;
+`tests/test_symex_diff.py` covers those on another emulator. On 23 real tools used in earlier runs, 1,178 functions,
+before and after, by the same script:
+
+| | before | after |
+|---|---|---|
+| functions shown at least one wrong fact | 301 (26%) | 0 found |
+| argument notes wrong | 624 of 15,370 | 0 of 14,750 |
+| block conditions wrong | 69 of 10,395 | 0 of 10,395 |
+| conditions with no comparison named | 120 | 85 |
+| return lines wrong | 44 of 579 | 0 of 695 |
+| arguments of another function's calls listed as this one's (`values.view`) | 228 of 10,864 | 0 of 10,499 |
+| registers listed that the function called does not take: notes | 124 of 2,639 | 17 of 2,488 |
+| the same, `values.view` | 210 of 1,962 | 32 of 1,825 |
+
+The last two rows compare with the debug information the tools were built with. The repository's own test programs (gcc and clang,
+five levels, 220 builds) show none after the change either. Nor was one found among the notes of `--facts more`: 121 "never returns"
+and 1,387 "reads only".
+
+"0 found" is what this script can see. It would pass a store through one pointer over what was read through another, memory
+that a call changed and maid held to be the same, and a jump into the middle of a stretch whose table maid did not find. The other notes
+of `--facts more` are not checked at all. Catch blocks are known from the tables ELF files carry; in a Windows program they are
+not read, so a line there may leave out what a handler returns. What was wrong:
+
+- **Conditions.** `cmp` was taken as the setter over an `add` or `and` that came after it, and a register
+  changed between the compare and the jump was named as if it still held the value compared. Now: "eax == 5 (eax as it was at 0x…)".
+  A floating-point `jne` is not taken for a NaN, and the text says so.
+- **Argument notes.** They read the lines above the call, also across a place other code jumps to, where the register
+  may hold something else: 415 of the 624. A copied source that changed before the call is now marked with
+  the address it was copied at.
+- **Return lines.** A path that ends in a jump to another function was left out, so "returns 0" read as the whole
+  story. It now also reads "what sub_… returns".
+- **Registers.** A call line lists a register only if the function called may read it, by liveness over the call graph
+  (`argregs.py`). It replaces the count under `--facts more`, which could state only the first N registers and was off by default.
+- **String instructions in the symbolic executor.** Not in the review, found while checking it: after `rep stos` the
+  executor kept the old contents of the buffer it had filled and the old rdi and rcx, so a function that cleared a
+  field and read it back "returned" the value from before.
+- **Memory after a call.** Found by the review of this change: the executor kept what a local variable held across a call that
+  was given its address, so `int x = 0; sscanf(s, "%d", &x); return x;` "returned 0", and a true claim that it returns
+  the number read was refuted. Once a function has given away an address in its own frame, a call or a store through a pointer now
+  makes the whole frame unknown, and memory outside it always, and the line says "[a] as it was when read". Calls to a short list of
+  library functions that only read keep it (`strlen`, `puts`); `errno` is then unknown all the same.
+- **C++ catch blocks.** Found by the same review: no jump leads to one, so a function that ends in its handler was held never
+  to return, and what followed a call of it was left out. A function with a catch block now gets no return line, because
+  the ways through the handler are not followed.
+- **"Not from its arguments".** Said of 131 values read from the function's own stack frame, where it may have put an argument (a
+  seventh argument arrives there). Now it is said only of memory elsewhere that nothing has changed since.
+- **Switches whose first case is not 0.** Each case was tied to the wrong number (six was read as three) where the index is 64 bits
+  wide. No line showed it; claims about such a case could not be settled, and now can.
+
+Which registers a function reads, against debug information: of 985 functions of the twenty real tools, 611 equal,
+36 lower (parameters the code never reads, or on the stack), 336 not stated, 2 higher (both really read the register).
+The count it replaces: 541, 39, 403 and 2.
+
+What this does NOT show is a gain in claims. Of the 255 false claims among 820 graded ones from three earlier runs on these tools, about eight
+repeat one of these facts (one reader), so expect a point at most. The symbolic check, which settles only four of the 820, gives the same verdicts as before. These are corrections of false statements, so they are on without a
+graded test, and the next graded run has them in every arm. Every prompt for a changed function differs from
+before, so an old `--record-dir` recording no longer replays through it, and the evidence ids of those notes are new. The five graded banks
+replay to the same verdicts. Making the views of a large C program takes no longer (`git`, 600 functions, run side by side: 177 s before, 118 s now).
 
 ## The target (set 2026-12-24): nine in ten claims true on tools maid has never seen
 

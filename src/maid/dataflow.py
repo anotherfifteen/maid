@@ -22,7 +22,7 @@ import iced_x86 as ix
 
 from . import cfg, values
 from . import symex as sx
-from .symex import C, S, X
+from .symex import KERNEL, C, S, X, hidden_write, stack_base
 
 MAX_BLOCKS = 4000
 _SITE = re.compile(r"@(0x[0-9a-f]+)\b")
@@ -30,30 +30,6 @@ _WRITE = {ix.OpAccess.WRITE, ix.OpAccess.READ_WRITE, ix.OpAccess.COND_WRITE, ix.
 _READ = {ix.OpAccess.READ, ix.OpAccess.READ_WRITE, ix.OpAccess.COND_READ, ix.OpAccess.READ_COND_WRITE}
 _FAM = {getattr(ix.Register, r.upper()): r for r in sx.GPR64}
 _ENDS = ("jump", "cjump", "ijump", "ret")
-
-
-KERNEL = ("syscall", "sysenter", "int")
-
-
-def hidden_write(code) -> bool:
-    """Whether an instruction symex does not model writes memory beyond what its first operand says: through
-    rdi (movs, stos, ins, maskmovdqu), at many addresses (vpscatter), an unknown size (xsave), or the kernel."""
-    if sx._MN.get(code.mnemonic) in KERNEL:
-        return True
-    if not any(m.access in _WRITE for m in ix.InstructionInfoFactory().info(code).used_memory()):
-        return False
-    plain = code.op_count and code.op_kind(0) == ix.OpKind.MEMORY and not code.is_vsib
-    return not plain or not ix.MemorySizeInfo(code.memory_size).size
-
-
-def stack_base(a: X) -> tuple[X, int, bool] | None:
-    """(base, offset, exact) when a is an address in this function's frame: base is the stack pointer on
-    entry, or that rounded down to an alignment; exact is False when something else is added (an index)."""
-    c, terms = sx._lin_parts(a)
-    for t, k in terms.items():
-        if k == 1 and t.syms() == {"rsp0"}:
-            return t, sx.signed(c, a.w), len(terms) == 1
-    return None
 
 
 @dataclass

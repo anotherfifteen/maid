@@ -2112,3 +2112,31 @@ names a match gave were wrong (ACCURACY.md, "Knowledge-base matches").
 - **Library tasks still group by similarity.** That only decides which functions are library code, and no match crossed from
   one library into another in the measurement.
 - **Old files are read, not converted.** Their entries have no digest, so they are leads until the same `kb add` runs again.
+
+## A computed fact is checked before it is shown (2026-12-25)
+
+The fifth outside review checked maid's own notes against the decoder and found one false in about a quarter of the functions
+(numbers: ACCURACY.md, "Wrong facts in what the writer reads"). A small model repeats such a line, the gate finds it in
+the evidence, and the claim passes. So a note is held to a stricter rule than a claim:
+
+- **Say it only when it holds on every way in.** An argument note stops at the last place other code can
+  jump to. A condition names the last instruction that wrote the flags it needs, or none. This gives fewer notes (14,750 for 15,370).
+- **Say when.** A value whose source has changed since is given with the address where it held ("eax as it was at
+  0x1602"), and not dropped: most such notes are what the reader needs.
+- **Two bounds, not a guess, for a callee's registers** (`argregs.py`). `taken` may name one too many, `seen` one too few. A
+  call line uses `taken`, and leaves out a register only when no path maid can follow reads it. A jump or a call to somewhere unknown
+  counts as reading them all, and so does code that takes too long to settle. Only where both agree is the set stated as a fact.
+  The review came with its own version, and `--facts more` had a third; one engine is kept, so the call line and the note cannot
+  disagree. It names registers and not a count, because "takes 2 arguments" is false for a function that reads only rdi and rdx.
+- **On by default without a graded test.** The rule that nothing new is on by default before one is for new
+  notes. These replace or remove false statements.
+- **What a call may change is unknown after it.** The symbolic executor forgets all memory outside the function's own frame, and the frame too
+  once an address in it was given away. Keeping what lies below that address looked safe, and was not: a callee may write `p[-1]`, or reach the
+  struct around a member. It costs little (50 of 1,177 functions show a line that says less). A value read there later
+  is a value of its own, which no check may take for the old one, and `values.view` names the place: "[a] as it was when read". This
+  changes no verdict on the graded claims.
+- **The check shares no code with what writes the conditions and notes** (the decoder, the list of functions and the jump tables are common to both).
+  It reads the finished text, and `tests/test_viewcheck.py` plants seventeen kinds of mistake to see each one found. It is still only as good
+  as its list: a first version that asked fewer questions also counted none.
+  Run it on real tools after a change to cfg.py, glosses.py, argregs.py or values.py; the test runs it on small programs.
+- The review's other proposals (new judge layouts, conditions stated by code, a list of roles) stay out until measured.

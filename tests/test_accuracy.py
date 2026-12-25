@@ -186,21 +186,17 @@ def test_the_first_judge_reads_the_proven_facts_after_the_cited_lines(tmp_path):
 
 
 def test_call_lines_say_which_value_goes_in_which_argument():
-    from types import SimpleNamespace as I
+    from asmcode import Asm, note
     from maid.glosses import call_args
 
-    def ins(text, flow="other", refs=()):
-        return I(text=text, flow=flow, refs=list(refs), addr=0x1000)
-    outer = [ins("mov rsi, rdi"), ins("mov edi, 0x3"), ins("call 0x18ea", "call")]
-    assert call_args(outer, 2) == "{args: 1st edi = 0x3, 2nd rsi = rdi as it was at 0x1000}"  # edi is 3 by the time of the call
-    switch = [ins("lea esi, [rdi+0x1]"), ins("call 0x1974", "call")]
-    assert call_args(switch, 1) == "{args: 2nd esi = rdi+0x1}"  # arithmetic, not an address
-    flow = [ins("lea rsi, [rsp+0x40]"), ins("mov edx, 0xff"), ins("xor edi, edi"), ins("call 0x10a0", "call")]
-    assert call_args(flow, 3) == "{args: 1st edi = 0, 2nd rsi = address of stack rsp+0x40, 3rd edx = 0xff}"
+    assert note("mov rsi, rdi; mov edi, 3") == "{args: 1st edi = 3, 2nd rsi = rdi as it was at 0x1000}"  # edi is 3 by the time of the call
+    assert note("lea esi, [rdi+1]") == "{args: 2nd esi = rdi+1}"  # arithmetic, not an address
+    assert note("lea rsi, [rsp+0x40]; mov edx, 0xff; xor edi, edi") == \
+        "{args: 1st edi = 0, 2nd rsi = address of stack rsp+0x40, 3rd edx = 0xff}"
     # only what is set since the last call or jump, and Windows x64 puts the 1st argument in rcx
-    win = [ins("mov ecx, 0x5"), ins("call 0x2000", "call"), ins("mov ecx, 0x7"), ins("call 0x3000", "call")]
-    assert call_args(win, 3, win64=True) == "{args: 1st ecx = 0x7}"
-    assert call_args(win, 2) is None
+    win = Asm("mov ecx, 5; call .+0x100; mov ecx, 7; call .+0x100", format="PE32+")
+    assert call_args(win, win.insns, 3) == "{args: 1st ecx = 7}"
+    assert call_args(win, win.insns, 2) is None
 
 
 def test_argument_ordinals_must_fit_the_register(tmp_path):
