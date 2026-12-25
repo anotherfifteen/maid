@@ -1997,10 +1997,14 @@ one for each part of a report on the whole program.
 
 - **It reads records, not code.** The writer gets the path of one option or one part of the behaviour and cites its lines,
   so a wrong sentence is a wrong reading of a few lines, which the judge can see whole.
-- **Effects may not be turned round.** Records say `with -x`, `not with -x` or `depends on -x`. A sentence that quotes a
-  line of the wrong kind for what it says is refused by code, before the judge.
+- **Effects may not be turned round.** Records say `with -x`, `not with -x` or `depends on -x`. A sentence that rests on a
+  `not with -x` line, in whatever record it cites it, must say what happens without -x or what -x stops; code refuses
+  it otherwise, before the judge. This refuses some true sentences, such as "-x prints A instead of B".
 - **Its own gate, higher than the run's.** Shown from 0.85, the cut for **sure**, because these are read first. What the
-  program's text says for a sentence does not count for it, as in the run's review.
+  program's text says for a sentence does not count for it, as in the run's review. A judge that should give a score
+  and fails passes nothing: an earlier version asked it for a yes or no then, which has no cut.
+- **The program's words stay in quotes.** Help texts are escaped, and an option whose name is a sentence gets no part:
+  the name would stand in the task, outside the fence around the sample's text.
 - **After the run, and beside it.** It changes no claim, no prompt and no accuracy number, and it can be added to a finished run.
 - **Off until measured.** The bar was set before the first run on unseen programs (bench/explain/PLAN.md): at least 90% of the shown
   sentences true, and at least 70% of the options with a true sentence about what they do.

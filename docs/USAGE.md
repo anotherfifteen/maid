@@ -266,10 +266,14 @@ maid run path/to/file --option-paths on --program-report on --model openai ...  
 
 Each sentence cites the computed records and goes through the same validator as every claim. A sentence about an
 option must name it and cite its path, and may not say that an option causes what happens without it. Then the judge
-scores the sentence against the records, and the report shows it from 0.85 up. The rest are counted there, and kept
-in report.json. No claim of the run changes. `--option-paths off` or `--program-report off` leaves one part out,
-`--seconds` sets the time limit (default 3600). It takes one model call for each option and part, and two for each
-sentence to judge.
+scores the sentence against the records, with every line it cites in view, and the report shows it from 0.85 up. A
+hosted model gives no score, only yes or no, and the report says so beside each sentence. A guess is never shown. What
+is held back is counted there, and kept with the reason in report.json, and so are options that have no part of their
+own. No claim of the run changes.
+
+`--option-paths off` or `--program-report off` leaves one part out. `--seconds` sets the time limit (default 3600, also
+in `maid run`): no model call starts after it. Ctrl-C stops the same way, and what is done is kept. It takes one model
+call for each option and part, and two for each sentence to judge.
 
 ## maid spec
 
