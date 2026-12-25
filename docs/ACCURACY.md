@@ -1052,9 +1052,9 @@ next measurement so that no later result can pick its own definition.
 - **Met when** all such runs since the defaults last changed, taken together, hold at least 300 claims on 25 tools,
   90% or more of them are true, and the 95% interval with tools resampled starts at 85% or higher. The number of runs is
   stated.
-- **Not met by saying less.** The estimated number of true claims in the reports is given beside the share. A
-  change that reaches 90% while the reports lose more than a fifth of their true claims is reported as that
-  trade, not as the target met.
+- **Not met by saying less.** The estimated number of true claims in the reports, on the tasks that every arm finished, is
+  given beside the share. A change that reaches 90% while that number falls by more than a fifth is reported as that trade,
+  not as the target met.
 
 **Changed 2026-12-25**, after the fourth outside review and before any run that aims at it. The first rule asked for 90% in two runs of 120
 claims each. A model that is right 90% of the time passes that one time in three, and one at 88% passes it one time in

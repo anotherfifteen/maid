@@ -58,6 +58,21 @@ def test_claims_come_from_tasks_every_arm_finished(tmp_path, runs, capsys):
     assert "20 of" in capsys.readouterr().err
 
 
+def test_the_same_words_about_two_functions_are_two_claims(monkeypatch):
+    c = {"claim": "It returns 0.", "kind": "behavior", "cites": []}
+    task = {"kind": "func", "state": "done", "key": "k", "disputed": []}
+    monkeypatch.setattr("maid.report.collect", lambda con: {"tasks": [
+        {**task, "id": 1, "lo": 1, "hi": 2, "name": "a", "claims": [c, c]},
+        {**task, "id": 2, "lo": 3, "hi": 4, "name": "b", "claims": [dict(c, unsure="why")]}]})
+    assert [(r["func"], r["mark"]) for r in blind.claims_of(None)[0]] == [("a", "unmarked"), ("b", "unsure")]
+
+
+def test_what_a_report_says_is_counted_on_the_tasks_every_arm_finished(runs):
+    _, key, _ = blind.make([(a, "p", connect(db)) for a, db in zip(("old", "new"), runs)], 30, 1)
+    old, new = key["reports"]
+    assert old["stated"] == new["stated"] == new["stated_anywhere"] < old["stated_anywhere"]
+
+
 def test_a_program_one_arm_lacks_is_left_out(tmp_path, runs):
     con = connect(runs[0])
     s, key, notes = blind.make([("old", "a", con), ("new", "a", connect(runs[1])), ("old", "b", con)], 5, 1)
