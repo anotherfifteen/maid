@@ -1225,6 +1225,23 @@ The score reads the help text with a pattern, so it has mistakes of its own: it 
 diffstat's `-O`, which that program's help names and its code does not accept. An option counts as explained when a line says what
 its branch does or what it changes later; whether the line is right is what `runcheck.py` tests. It found none wrong in the 210 builds.
 
+`bench/optionfuzz.py` tests the same lines on programs nobody chose. It writes random C programs whose options set, count, flip and
+copy a few variables, compiles them with gcc and clang from `-O0` to `-Os`, runs each with no option and with every single one, and
+compares what is printed with what the lines say. On 1,000 programs that neither version had met (seeds 30000 to 30499, two builds each):
+
+| | PR 84 | now |
+|---|---|---|
+| programs with a wrong line | 21 | 0 |
+| programs with a line that leaves a condition out | 20 | 0 |
+| texts an option brings or stops that a line about it names | 1,106 of 6,208 (17.8%) | 4,724 of 6,208 (76.1%) |
+
+The first version of this change had a wrong line in 31 of 300. The causes were found and corrected batch by batch, and each batch was new when it
+was run: 3 wrong of 4,800, 4 of 5,000, 1 of 4,000, then none of 8,000, none of the 1,000 above and none of 3,000 built with clang 21 (the others:
+gcc 13 and clang 18; 69.8% of the effects told there). So expect about none, not never: with none in
+12,000 the true rate is most likely below 1 in 4,000 such programs. These programs are small, read their options through getopt, get one option at a time and
+print short texts; a real tool can still do something they do not. A line may leave a condition out
+(the report says "there may be others"), and that is counted apart: 4 of the 8,000 and 1 of the 3,000.
+
 ## The target (set 2026-12-24): nine in ten claims true on tools maid has never seen
 
 The project's owner set the goal: accuracy of at least 90%. This is what that means here, fixed before the

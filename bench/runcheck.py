@@ -34,7 +34,7 @@ import iced_x86 as ix
 
 from maid import contracts, libsigs, outside
 from maid import symex as sx
-from maid.binary import open_binary
+from maid.binary import escape, open_binary
 from maid.dataflow import In, Ways
 from maid.emulate import PAGE, Limits, Machine, Stop
 
@@ -246,12 +246,15 @@ class Run:
                 now = int.from_bytes(m.read(o["var"], o["size"]), "little")
             if now is None:
                 continue
+            now &= o["mask"]
             self.count["option line"] += 1
             if o["how"] == "changed by":  # a call that is told of the option
                 for j, *vs in o["told"]:
-                    got, want = self.reg(plan.p.regs[j]) & 0xFFFFFFFF, dict(zip((o["given"], o["first"]), vs)).get(now)
-                    if want is not None and got != want & 0xFFFFFFFF:
-                        self.note("option", pc, o["line"], f"was given {got:#x} as argument {j + 1} with the variable at {now:#x}")
+                    got, want = self.reg(plan.p.regs[j]), dict(zip((o["given"], o["first"]), vs)).get(now)
+                    if isinstance(want, str):
+                        got = escape(plan.p.text_at(got) or "")
+                    if want is not None and got != want and (isinstance(want, str) or (got ^ want) & 0xFFFFFFFF):
+                        self.note("option", pc, o["line"], f"was given {got if isinstance(got, str) else hex(got)} as argument {j + 1} with the variable at {now:#x}")
             elif o["first"] != o["given"] and now == (o["first"] if o["how"] == "with" else o["given"]):
                 self.note("option", pc, o["line"], f"ran with the variable at {now:#x}; the option gives it {o['given']:#x}, it starts as {o['first']:#x}")
         self.ways = [f for f in plan.facts.get(pc, ()) if f.way and not any(self.passed(q) is False for q, _ in f.conds)]
@@ -406,6 +409,15 @@ class Run:
             self.note("result", c.lo, "; ".join(f.text for f in plan.returns[:6]), f"returned {rax & 0xFFFFFFFF:#x} (its low 4 bytes), which no listed result allows")
 
 
+VALUE = r'"(?:[^"\\]|\\.)*"|-?(?:0x[0-9a-f]+|\d+)'
+
+
+def told(text: str) -> list[tuple]:
+    """(argument, what it is with the option, what it is without) of a "changed by" line: numbers, or texts."""
+    found = re.findall(rf"(?<![\w&])({VALUE}) as argument ([1-6]), not ({VALUE})(?= and |$)", text)
+    return [(int(j) - 1, *(k[1:-1] if k[0] == '"' else int(k, 0) for k in (x, y))) for x, j, y in found if (x[0] == '"') == (y[0] == '"')]
+
+
 def options(b, p, cs, beh) -> dict[int, dict[int, list[dict]]]:
     """Function -> instruction -> the option lines about it, with the variable and its two values."""
     out: dict[int, dict[int, list[dict]]] = defaultdict(lambda: defaultdict(list))
@@ -420,14 +432,14 @@ def options(b, p, cs, beh) -> dict[int, dict[int, list[dict]]]:
             if given is None:
                 continue
             if place[0] == ("reg", c.lo):  # what it is when its loop starts a round
-                w, first, where = sx.S(place[1]).w, beh.start[place], {"name": place[1]}
+                first, where = beh.start[place], {"name": place[1]}
+                w = 8 if isinstance(first, outside.Low) else sx.S(place[1]).w
             else:
                 size = next((k for a, k, _ in c.words.flow.ex.loads.values() if len(place) == 2 and a.const == place[1]), None)
                 if place[0] != ("mem",) or size is None:
                     continue
                 w, first, where = 8 * size, int.from_bytes((b.read(place[1], size) or b"").ljust(size, b"\0"), "little"), {"var": place[1], "size": size}
-            told = [(int(j) - 1, int(x, 0), int(y, 0)) for x, j, y in re.findall(r"(-?\w+) as argument ([1-6]), not (-?\w+)", row.text) if x[-1:].isdigit() and y[-1:].isdigit()]
-            out[c.lo][row.at].append({"how": m[1], **where, "told": told, "given": given & sx.mask(w), "first": first & sx.mask(w),
+            out[c.lo][row.at].append({"how": m[1], **where, "told": told(row.text), "mask": sx.mask(w), "given": given & sx.mask(w), "first": first & sx.mask(w),
                                       "line": f"{row.how.format(o.names[0])}: {row.text}{row.when}"})
     return out
 

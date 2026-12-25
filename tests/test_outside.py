@@ -9,6 +9,7 @@ import pytest
 from conftest import CC, HERE
 
 from maid import contracts, outside
+from maid import symex as sx
 from maid.binary import open_binary
 
 
@@ -116,6 +117,14 @@ def test_an_option_kept_in_a_local_variable_is_followed_to_what_it_changes(built
     assert not any("is given" in r.text for x in o.options for r in x.decides if x is not given), o.lines
 
 
+def test_a_flag_of_which_only_the_low_byte_is_known():
+    """clang -Os starts a flag with `mov al, 1` and stores all of eax: what looks at one byte of it is known, the rest is not."""
+    v, put = sx.S("v", 32), lambda x: outside.Outside._put(x, {"v": outside.Low(1)})
+    assert put(sx.trunc(v, 8)).const == 1 and put(sx.bitop("and", sx.trunc(v, 8), sx.C(1, 8))).const == 1
+    assert put(v).const is None and put(sx.bitop("and", v, sx.C(0x101, 32))).const is None
+    assert put(sx.S("v", 8)).const == 1 and outside.Outside._put(v, {"v": 1}).const == 1
+
+
 def test_options_whose_branches_end_in_one_write_each_have_their_own_bit(built):
     exe, o = built["bits"]
     base = set(run(exe)[1].split())
@@ -151,10 +160,13 @@ def test_an_option_found_by_a_function_of_the_program(built, request):
     """`if ((v = value_of(argv, i, &next, "--sort")) != NULL)`, and a function that returns !strncmp(...)."""
     exe, o = built["helper"]
     assert run(exe, "--limit", "4", "--sort=x", "--threads=2", "--level=9")[1] == "by x\n4 2 9 0\n" and run(exe, "+")[1] == "0 1 3 1\n"
-    assert {n.rstrip("=") for x in o.options for n in x.names} == {"--limit", "--sort", "--threads", "--level", "--time"}, o.lines
+    assert run(exe, "--verb")[1] == run(exe, "--verbose")[1] == "0 1 3 2\n"  # only so many characters are compared
+    names = {n.rstrip("=") for x in o.options for n in x.names}
+    assert names - {"--verb...", "--loud..."} == {"--limit", "--sort", "--threads", "--level", "--time"}, o.lines
     assert all(option(o, n).value == "a value" for n in ("--limit", "--time")), o.lines  # "--limit #  ...", "--time <f> ..."
     if CC.endswith("clang") and request.node.callspec.params["built"] == "-O0":
         return  # argv is read back from a frame that others have an address in
+    assert {"--verb...", "--loud..."} <= names, o.lines
     for n in ("--limit", "--sort", "--threads=", "--level="):
         assert any("writes data_" in r.text for r in option(o, n).does), (n, o.lines)
     assert any('"by %s' in r.text and r.how.startswith("with") for r in option(o, "--sort").decides), o.lines

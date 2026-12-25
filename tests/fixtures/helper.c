@@ -28,6 +28,10 @@ __attribute__((noinline)) static int starts(char **word, const char *name) {
     return same;
 }
 
+__attribute__((noinline)) static int begins(const char *word, const char *name) {
+    return strncmp(word, name, strlen(name)) == 0;
+}
+
 /* 2 when it is not there, so that "something" does not mean yes */
 __attribute__((noinline)) static int unlike(const char *word, const char *name) {
     return strcmp(word, name) == 0 ? 1 : 2;
@@ -59,6 +63,14 @@ int main(int argc, char **argv) {
         }
         if (starts(&word, "--level=")) {
             level = atoi(word);
+            continue;
+        }
+        if (begins(argv[i], "--verb")) { /* --verbose too, and the help does not say so */
+            odd += 2;
+            continue;
+        }
+        if (begins(argv[i], "--loud")) {
+            odd += 3;
             continue;
         }
         if (unlike(argv[i], "--odd") && argv[i][0] == '+') {

@@ -29,6 +29,14 @@ def build(tmp_path, name, opt, *more) -> str:
     return out
 
 
+def test_what_a_line_says_a_call_is_given_is_read_whole():
+    given = lambda s: runcheck.told("call f(v1) is given " + s)
+    assert given('0xffff as argument 2, not 0') == [(1, 0xFFFF, 0)] and given('-1 as argument 1, not 0x1f') == [(0, -1, 0x1F)]
+    assert given('"a \\" b" as argument 1, not "c" and 3 as argument 2, not 4') == [(0, 'a \\" b', "c"), (1, 3, 4)]
+    # an address by its name is no number, and neither is the end of the name
+    assert given("&data_4020 as argument 2, not 0") == given("0 as argument 2, not &data_4020") == given("data_4020 as argument 2, not 0") == []
+
+
 def of(path) -> dict:
     return {c.name: c for c in contracts.compute(open_binary(path))[1]}
 
