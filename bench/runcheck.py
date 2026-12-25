@@ -186,7 +186,7 @@ class Run:
         self.bad: list[tuple[str, int, str, str]] = []
         self.count: Counter = Counter()
         self.hit: set[int] = set()
-        self.end, self.touched, self.void = "", set(), None
+        self.end, self.touched, self.void, self.ways = "", set(), None, []
 
     def reg(self, r: str) -> int:
         return self.m.regs.get(REG[r], 0) & sx.mask(64)
@@ -238,13 +238,28 @@ class Run:
         if s is not None and s.tail and ins.is_jcc_short_or_near and not m.cond(ins.condition_code):
             return  # a branch into another function, not taken
         for o in plan.opts.get(pc, ()):
-            if o["var"] in self.touched:
+            if "name" in o:
+                now = seen.get(o["name"])
+            elif o["var"] in self.touched:
                 continue
-            now = int.from_bytes(m.read(o["var"], o["size"]), "little")
+            else:
+                now = int.from_bytes(m.read(o["var"], o["size"]), "little")
+            if now is None:
+                continue
             self.count["option line"] += 1
-            if o["first"] != o["given"] and now == (o["first"] if o["how"] == "with" else o["given"]):
+            if o["how"] == "changed by":  # a call that is told of the option
+                for j, *vs in o["told"]:
+                    got, want = self.reg(plan.p.regs[j]) & 0xFFFFFFFF, dict(zip((o["given"], o["first"]), vs)).get(now)
+                    if want is not None and got != want & 0xFFFFFFFF:
+                        self.note("option", pc, o["line"], f"was given {got:#x} as argument {j + 1} with the variable at {now:#x}")
+            elif o["first"] != o["given"] and now == (o["first"] if o["how"] == "with" else o["given"]):
                 self.note("option", pc, o["line"], f"ran with the variable at {now:#x}; the option gives it {o['given']:#x}, it starts as {o['first']:#x}")
+        self.ways = [f for f in plan.facts.get(pc, ()) if f.way and not any(self.passed(q) is False for q, _ in f.conds)]
+        if not self.ways and any(f.way for f in plan.facts.get(pc, ())):
+            self.note("when", pc, "a write with several places", "the conditions of none of them held")
         for f in plan.facts.get(pc, ()):
+            if f.way and f not in self.ways:
+                continue
             self.hit.add(id(f))
             self.count["reached"] += 1
             for q, _ in f.conds:
@@ -261,7 +276,10 @@ class Run:
                     self.note("argument", pc, f.text, f"argument {k + 1} was {got & sx.mask(x.w):#x}, not {want:#x}")
 
     def after(self, pc: int, ins, where: int | None) -> None:
-        for f in self.plan.facts.get(pc, ()):
+        rows = [f for f in self.plan.facts.get(pc, ()) if not f.way]
+        if self.ways:  # one of them it must be
+            rows += [f for f in self.ways if f.addr.const == where][:1] or self.ways[:1]
+        for f in rows:
             if f.kind not in ("write", "local") or f.addr is None or where is None:
                 continue
             try:
@@ -343,7 +361,7 @@ class Run:
                 where = m.addr_of(ins) if writes else None
                 if where is not None:
                     size = ix.MemorySizeInfo(ins.memory_size).size or 1
-                    self.touched |= {o["var"] for rows in plan.opts.values() for o in rows if where < o["var"] + o["size"] and o["var"] < where + size}
+                    self.touched |= {o["var"] for rows in plan.opts.values() for o in rows if "var" in o and where < o["var"] + o["size"] and o["var"] < where + size}
                 if ins.flow_control == ix.FlowControl.INDIRECT_BRANCH:
                     nxt = self.switch(ins)
                 else:
@@ -394,16 +412,23 @@ def options(b, p, cs, beh) -> dict[int, dict[int, list[dict]]]:
     by = {c.name: c for c in cs}
     for o in beh.options:
         for row in o.decides:
-            m, c = re.match(r"(with|not with) \{\}, through ([^,]*)$", row.how or ""), by.get(row.func)
-            if m is None or c is None or row.text.startswith(("return", "leaves in")):
+            m, c = re.match(r"(with|not with|changed by) ", row.how or ""), by.get(row.func)
+            if m is None or c is None or len(row.through) != 1 or row.text.startswith(("return", "leaves in")) or any(f.way and f.at == row.at for f in c.facts):
                 continue
-            for place, (name, given) in o.sets.items():
+            place = row.through[0]
+            given = o.sets[place][1]
+            if given is None:
+                continue
+            if place[0] == ("reg", c.lo):  # what it is when its loop starts a round
+                w, first, where = sx.S(place[1]).w, beh.start[place], {"name": place[1]}
+            else:
                 size = next((k for a, k, _ in c.words.flow.ex.loads.values() if len(place) == 2 and a.const == place[1]), None)
-                if name != m[2] or given is None or place[0] != ("mem",) or size is None:
+                if place[0] != ("mem",) or size is None:
                     continue
-                first = int.from_bytes((b.read(place[1], size) or b"").ljust(size, b"\0"), "little")
-                out[c.lo][row.at].append({"how": m[1], "var": place[1], "size": size, "given": given & sx.mask(8 * size), "first": first,
-                                          "line": f"{row.how.format(o.names[0])}: {row.text}{row.when}"})
+                w, first, where = 8 * size, int.from_bytes((b.read(place[1], size) or b"").ljust(size, b"\0"), "little"), {"var": place[1], "size": size}
+            told = [(int(j) - 1, int(x, 0), int(y, 0)) for x, j, y in re.findall(r"(-?\w+) as argument ([1-6]), not (-?\w+)", row.text) if x[-1:].isdigit() and y[-1:].isdigit()]
+            out[c.lo][row.at].append({"how": m[1], **where, "told": told, "given": given & sx.mask(w), "first": first & sx.mask(w),
+                                      "line": f"{row.how.format(o.names[0])}: {row.text}{row.when}"})
     return out
 
 

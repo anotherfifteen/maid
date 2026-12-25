@@ -2072,6 +2072,13 @@ named an option and did not say what it does, and most functions had no statemen
   compares them with the running function.
 - **An option is named only when every character of it was compared.** `argv[i][2] == 'v'` is `--v...` after two
   dashes; with nothing known of what stands before it, it names no option.
+- **An option is followed through a variable wherever the compiler keeps it**: in memory, in a register or in a stack slot, as long as
+  every value it can take in the loop over the options comes from an option's branch or from before the loop. One write that
+  several branches share is split, one line for each option. Where the value is not known the line says "depends on", and where a
+  call runs either way it says what argument changes ("changed by -l: ... is given 1 as argument 2, not 0").
+- **Two options stay two when getopt tells them apart**, whatever names a line of the help text puts side by side.
+- **Count options against the program's own help text** (`bench/optioncheck.py`), a list maid does not make. The earlier score, options
+  with an effect out of options listed, could not see an option that was never listed.
 - **Not modelled:** Go's registers, 32-bit code, results in two registers, what a call through an unknown pointer does.
 
 ## A model explains the computed description, off by default (2026-12-25)

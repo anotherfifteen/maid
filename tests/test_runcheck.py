@@ -70,6 +70,40 @@ def test_the_check_sees_an_option_line_that_is_wrong(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("opt", OPTS)
+def test_an_option_kept_in_a_register_is_checked_too(tmp_path, monkeypatch, opt):
+    path = build(tmp_path, "flags", opt)
+    good = runcheck.check((path, 100, ()))
+    assert good["bad"] == [] and good["count"]["option line"] > 10
+    real = runcheck.outside.compute
+
+    def wrong(*a):
+        beh = real(*a)
+        for o in beh.options:
+            for r in o.decides:
+                r.text, r.how = r.text.replace("argument 2, not 0", "argument 2, not 7"), r.how.replace("not with", "with")
+        return beh
+
+    monkeypatch.setattr(runcheck.outside, "compute", wrong)
+    bad = [b["text"] for b in runcheck.check((path, 100, ()))["bad"]]
+    assert any("not 7" in t for t in bad) and any('"starting"' in t for t in bad) and len({t for t in bad}) == 2
+
+
+@pytest.mark.parametrize("opt", OPTS)
+@pytest.mark.parametrize("name", ["bits", "helper", "steps", "attribution"])
+def test_no_line_about_an_option_is_wrong(tmp_path, name, opt):
+    r = runcheck.check((build(tmp_path, name, opt), 100, ()))
+    assert r["bad"] == [] and r["count"]["option line"] + r["count"]["argument"] > 100
+
+
+@pytest.mark.parametrize("opt", OPTS)
+def test_a_write_to_one_of_two_variables_is_said_of_each(tmp_path, opt):
+    path = build(tmp_path, "oneof", opt)
+    writes = [ln.split(": ", 1)[1] for ln in of(path)["mark"].outputs if "writes" in ln]
+    assert sorted(writes) == ["writes first = arg2, only when arg1 == 3", "writes second = arg2, only when arg1 != 3"]
+    assert runcheck.check((path, 40, ()))["bad"] == []
+
+
+@pytest.mark.parametrize("opt", OPTS)
 def test_a_call_may_change_what_lies_below_the_address_it_is_given(tmp_path, opt):
     """container_of: code with the address of a structure's member steps back to where the structure starts."""
     path = build(tmp_path, "below", opt, "-shared", "-fPIC", "-fno-semantic-interposition")

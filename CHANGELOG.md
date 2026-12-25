@@ -114,6 +114,12 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Fixed
 
+- `maid spec` says what more options do: 95% of those that the help texts of 15 real tools name (85% before), and 92% on six
+  other tools (57% before; 60% before their causes were looked at). An option is now followed when its variable stays in a register or on the stack, when several
+  options share one write or one variable with a bit for each, when a function of the program compares the name, and when
+  all it changes is an argument of a call that runs anyway. `bench/optioncheck.py` keeps this score.
+- Two options that getopt tells apart (`-r` and `-R` of fdupes) were merged when the help text's names looked alike.
+- The rebuild bench left out a report's summary whole when it was longer than its share. It is cut at a line now.
 - Computed contracts and option lines that were wrong. `bench/runcheck.py` runs each function on made-up arguments in maid's
   own interpreter and holds its lines against what happens: over 90 builds of 15 real tools 27 results and 185 option
   lines were wrong, over 84 builds of programs kept aside 26 results. Now none is.

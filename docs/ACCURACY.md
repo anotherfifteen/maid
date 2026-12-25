@@ -745,9 +745,9 @@ resampled). The scores are in [paper/data/rebuild/](paper/data/rebuild/), as `re
 - The changes of 21 December (`722e0ba`: options, effects, always a whole-program part) did not raise it: -7 points
   (-18 to 4) against both rounds on the older reports, -6 (-18 to 5) against the one made with the same settings.
 - The two rounds on the same reports of 16 December came out at 26% and 24%.
-- `digest()` shortens a report to 26,000 characters and takes the summary as one line, so one of more than 2,580 characters was left
-  out whole. The lists of 21 December stand in the summary: that version may score lower than it should. How many of the
-  twelve reports this hit has not been counted. Reports with the computed description are shortened line by line.
+- `digest()` shortens a report to 26,000 characters. In these rounds it took the summary as one line, so one of more than 2,580
+  characters was left out whole (it is cut at a line since). The lists of 21 December stand in the summary: that version may score lower than it should. How many of the
+  twelve reports this hit has not been counted.
 - The five real tools are left out: they are too long for one answer, and in both rounds a report did about as well as the name alone
   (15% and 16%; 18 to 24% and 20%).
 - **Not measured:** reports with the computed description of 25 December (`maid spec`; x86-64, not Go). `bench/rebuild/jobs/PLAN-v4.md` has the
@@ -1202,6 +1202,28 @@ information. Both on gcc and clang builds at -O1, -O2 and -Os; "before" is commi
 The mistakes were found on the 15 tools and corrected there; the held-out builds were only measured. The six argument
 counts left are a byte written into a register whose upper part nobody set, copied whole. What no run reaches, about half of
 the lines, has only the other checks behind it, and a made-up argument seldom passes a test for one exact text.
+
+### How many of a program's options are described
+
+`bench/optioncheck.py` asks for something the description cannot set for itself: of the options that the file's own help and
+usage texts name, how many does `maid spec` list, and for how many does it say what they do in the code. An outside review asked for
+such a denominator. "Before" is commit 42a2b4a, "PR 84" is commit 518a044:
+
+| builds, gcc and clang | options in the texts | listed: before | PR 84 | now | explained: before | PR 84 | now |
+|---|---|---|---|---|---|---|---|
+| 90 of the 15 tools maid was developed on | 1,524 | 98.0% | 98.0% | 98.8% | 84.8% | 84.8% | 94.9% |
+| 36 of six other tools (dos2unix ent fdupes genromfs mpage pcal) | 882 | 71.4% | 75.6% | 94.8% | 52.7% | 57.4% | 92.0% |
+| 84 held-out builds | 46 | 0% | 0% | 15.2% | 0% | 0% | 4.3% |
+
+**For a program maid has not seen, expect about 60%, not 92%.** The first version of this change explained 60.0% of the six tools'
+options at first sight. Only then were the causes looked up in two of them (fdupes keeps its flags in a register, mpage reads each
+letter through a pointer it puts aside), so those six are development tools from here on. What is known to be left: `-d` of
+genromfs, most of ent, 4 to 15 of mpage's 45, options written in a style of their own (pcal), programs that read their options through `argp` or a table of
+their own (GNU tar and curl: no option listed), and `-Os` builds more often than others.
+
+The score reads the help text with a pattern, so it has mistakes of its own: it takes `-p` out of "[-opath]" (unifdef), and it counts
+diffstat's `-O`, which that program's help names and its code does not accept. An option counts as explained when a line says what
+its branch does or what it changes later; whether the line is right is what `runcheck.py` tests. It found none wrong in the 210 builds.
 
 ## The target (set 2026-12-24): nine in ten claims true on tools maid has never seen
 

@@ -124,23 +124,29 @@ def check(p: Program, c: Contract, walker: _Walker) -> Checked:
         for env in sx.envs(SAMPLES, path.cond, tries=240):
             got += 1
             run = _Run(c, path, env)
+            ways: dict[int, list[str]] = {}  # writes with several places: what speaks against each
             for f in c.facts:
                 if f.kind == "return" or f.at not in seen or x.owner.get(f.at) in x.body.loop:
                     continue
+                told = ways.setdefault(f.at, []) if f.way else out.wrong
                 if f.site is not None and f.site.tail and not (path.end == "tail" and path.trace[-1] == f.at):
                     continue  # a branch into another function, not taken here
+                n = len(told)
                 bad = [q for q, _ in f.conds if run.holds(q) is False]
                 if bad:
-                    out.wrong.append(f"{f.at:#x}: {c.words.fill(f.text)}: reached on a path where a condition said to be needed does not hold")
+                    told.append(f"{f.at:#x}: {c.words.fill(f.text)}: reached on a path where a condition said to be needed does not hold")
                 elif f.kind in ("write", "local") and f.addr is not None and isinstance(f.value, X) and f.at in stores:
                     a, v = stores[f.at]
                     if not _strange(a) and not _strange(v):
                         try:
                             if run.value(f.addr) != sx.ev(a, env) or (run.value(f.value) ^ sx.ev(v, env)) & sx.mask(min(f.value.w, v.w)):
-                                out.wrong.append(f"{f.at:#x}: {c.words.fill(f.text)}: a path writes something else")
+                                told.append(f"{f.at:#x}: {c.words.fill(f.text)}: a path writes something else")
                         except _Open:
-                            continue
+                            pass
+                if f.way and len(told) == n:
+                    told.append("")  # this one fits
                 out.facts += 1
+            out.wrong += [bad[0] for bad in ways.values() if all(bad)]
             r = path.regs.get("rax")
             if cut is None and path.end == "ret" and c.known.get("outputs") and r is not None and not _strange(r) \
                     and not _nothing(p, c, r):
