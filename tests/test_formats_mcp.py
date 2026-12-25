@@ -263,7 +263,15 @@ def test_mcp_open_honours_roots_and_close_frees(elf_pair, tmp_path, monkeypatch)
     monkeypatch.setenv("MAID_ROOTS", str(tmp_path / "samples"))
     err, text = _call(s, "maid_open", {"path": elf_pair[0]})
     assert err and "MAID_ROOTS" in text
+    monkeypatch.setenv("MAID_MCP_ROOTS", os.path.dirname(elf_pair[0]))  # the newer name wins (review 4, S7)
+    err, _ = _call(s, "maid_open", {"path": elf_pair[0]})
+    assert not err
+    _call(s, "maid_close", {})
+    monkeypatch.setenv("MAID_MCP_ROOTS", str(tmp_path / "samples"))
+    err, text = _call(s, "maid_open", {"path": elf_pair[0]})
+    assert err and "MAID_MCP_ROOTS" in text
     monkeypatch.delenv("MAID_ROOTS")
+    monkeypatch.delenv("MAID_MCP_ROOTS")
     _call(s, "maid_open", {"path": elf_pair[0]})
     err, text = _call(s, "maid_close", {})
     assert not err and not s.sessions
