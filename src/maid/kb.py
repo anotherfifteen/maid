@@ -26,10 +26,11 @@ non-empty profile. Anything less is an abstention: nothing is shown to the model
 Similar code is not the same function: `encrypt` and `decrypt`, or `set2key` and `set3key`, pass both
 views (docs/ACCURACY.md, "Knowledge-base matches"). So a candidate has one of two grades:
 
-  same      equal digests (samecode.py): every instruction, constant and string, and everything it
-            calls, is the same. Only this may back an identity, and only when the entry can be
+  same      equal digests (samecode.py): every instruction, constant, string and table, and everything
+            it calls, is the same, and the entry's file proves that no table was cut short
+            (column `sure`). Only this may back an identity, and only when the entry can be
             traced to the file and the maid that made it, and nothing contradicts its name.
-  similar   both views agree, the digests differ. Shown as a lead; a claim on it is a hypothesis.
+  similar   both views agree, the digests differ or are not sure. Shown as a lead; a claim on it is a hypothesis.
 
 Every change is a numbered revision with its origin (revision()); rows are never edited or deleted,
 only retired by a later revision, so a run reads one revision from start to end and names it in its
@@ -70,14 +71,15 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS entries(
   id INTEGER PRIMARY KEY, label TEXT NOT NULL, library TEXT, version TEXT, source TEXT NOT NULL,
   provenance TEXT NOT NULL, insns INTEGER NOT NULL, code BLOB NOT NULL, profile BLOB NOT NULL,
-  key TEXT NOT NULL UNIQUE, added REAL NOT NULL, digest TEXT, rev INTEGER NOT NULL DEFAULT 0, retired INTEGER);
+  key TEXT NOT NULL UNIQUE, added REAL NOT NULL, digest TEXT, sure INTEGER NOT NULL DEFAULT 0,
+  rev INTEGER NOT NULL DEFAULT 0, retired INTEGER);
 CREATE TABLE IF NOT EXISTS bands(view INTEGER NOT NULL, band INTEGER NOT NULL, h TEXT NOT NULL,
   entry INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS bands_h ON bands(view, band, h);
 CREATE TABLE IF NOT EXISTS analyst(
   id INTEGER PRIMARY KEY, verdict TEXT NOT NULL, text TEXT NOT NULL, why TEXT NOT NULL, names TEXT NOT NULL,
   provenance TEXT NOT NULL, code BLOB NOT NULL, profile BLOB NOT NULL, key TEXT NOT NULL UNIQUE, added REAL NOT NULL,
-  digest TEXT, rev INTEGER NOT NULL DEFAULT 0, retired INTEGER);
+  digest TEXT, sure INTEGER NOT NULL DEFAULT 0, rev INTEGER NOT NULL DEFAULT 0, retired INTEGER);
 CREATE TABLE IF NOT EXISTS analyst_bands(view INTEGER NOT NULL, band INTEGER NOT NULL, h TEXT NOT NULL,
   row INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS analyst_bands_h ON analyst_bands(view, band, h);
@@ -93,8 +95,9 @@ CREATE INDEX IF NOT EXISTS analyst_rev ON analyst(rev)
 # what each kind of row says: `retired`, the only field that changes, is left out, and so are the
 # index over the views (bands) and `key`, which can be made again from the rest
 CONTENT = {"entries": ("label", "library", "version", "source", "provenance", "insns", "code", "profile", "added",
-                       "digest"),
-           "analyst": ("verdict", "text", "why", "names", "provenance", "code", "profile", "added", "digest"),
+                       "digest", "sure"),
+           "analyst": ("verdict", "text", "why", "names", "provenance", "code", "profile", "added", "digest",
+                       "sure"),
            "holdout": ("sha256", "name", "digests")}
 LIVE = "rev <= ? AND (retired IS NULL OR retired > ?)"
 
@@ -166,7 +169,8 @@ def _complete(con: sqlite3.Connection) -> None:
         have = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         for t in ("entries", "analyst"):
             if t in have and "rev" not in {r[1] for r in con.execute(f"PRAGMA table_info({t})")}:
-                for col in ("digest TEXT", "rev INTEGER NOT NULL DEFAULT 0", "retired INTEGER"):
+                for col in ("digest TEXT", "sure INTEGER NOT NULL DEFAULT 0", "rev INTEGER NOT NULL DEFAULT 0",
+                            "retired INTEGER"):
                     con.execute(f"ALTER TABLE {t} ADD COLUMN {col}")
         for stmt in SCHEMA.split(";"):
             con.execute(stmt)
@@ -378,8 +382,17 @@ class Desc(tuple):
     def digest(self) -> str | None:
         """Equal only for the same code (samecode.py); computed when asked for, since most functions
         have no candidate to compare with."""
-        from .samecode import digest
-        return digest(self.b, self.lo) if self.b is not None else None
+        return self.compared[0]
+
+    @property
+    def compared(self) -> tuple[str | None, bool]:
+        """(the digest, whether the file it was read in proves that it covers all of the function's data)."""
+        from .samecode import compared
+        return compared(self.b, self.lo) if self.b is not None else (None, False)
+
+    def is_row(self, provenance: dict) -> bool:
+        """The very function a row was read in."""
+        return self.b is not None and (provenance.get("sha256"), provenance.get("addr")) == (self.b.sha256, hex(self.lo))
 
 
 def describe(b, lo: int, hi: int) -> Desc | None:
@@ -410,13 +423,14 @@ def add(con: sqlite3.Connection, label: str, desc, library: str | None, version:
     run found, a sentence). False when it is known already."""
     rev = _current(con)
     code, prof, n, _ = desc
-    digest = getattr(desc, "digest", None)
-    key = hashlib.sha256(_canon([_pack(code).hex(), _pack(prof).hex(), digest, label, library, version, source,
-                                 provenance.get("sha256") if source == "analysis" else None]).encode()).hexdigest()
+    digest, sure = getattr(desc, "compared", (None, False))
+    # the file is part of it: each one a fact was read in counts, and can be forgotten alone
+    key = hashlib.sha256(_canon([_pack(code).hex(), _pack(prof).hex(), digest, sure, label, library, version, source,
+                                 provenance.get("sha256")]).encode()).hexdigest()
     cur = con.execute("INSERT OR IGNORE INTO entries(label, library, version, source, provenance, insns, code, "
-                      "profile, key, added, digest, rev) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                      "profile, key, added, digest, sure, rev) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                       (label, library, version, source, json.dumps(provenance), n, _pack(code), _pack(prof), key,
-                       time.time(), digest, rev))
+                       time.time(), digest, int(sure), rev))
     if not cur.rowcount:
         return False
     eid = cur.lastrowid
@@ -503,7 +517,8 @@ def lookup(con: sqlite3.Connection, desc, limit: int = 3, at: int = HEAD) -> tup
         return [], best
     mine = getattr(desc, "digest", None)
     no_same, no_similar = refused(con, desc, at)
-    same = [h for h in hits if mine and h[0]["digest"] == mine and base_name(h[0]["label"]) not in no_same]
+    same = [h for h in hits if mine and h[0]["digest"] == mine and base_name(h[0]["label"]) not in no_same
+            and (h[0]["sure"] or desc.is_row(json.loads(h[0]["provenance"])))]
     use = same or [h for h in hits if base_name(h[0]["label"]) not in no_similar]
     groups: dict[tuple, list] = {}
     for h in use:
@@ -520,7 +535,7 @@ def lookup(con: sqlite3.Connection, desc, limit: int = 3, at: int = HEAD) -> tup
                     "source": source, "grade": "same" if same else "similar",
                     "code": round(max(c for _, c, _ in hs), 2), "profile": round(max(p for _, _, p in hs), 2),
                     "names": [] if found else names, "origin": next((x for x in o if traceable(x)), o[0]),
-                    "shas": sorted({x["sha256"] for x in o if x.get("sha256")})[:16],
+                    "shas": sorted({x["sha256"] for x in o if x.get("sha256")}),
                     "grounds": bool(same) and not found and any(map(traceable, o))})
     if same and len(names) > MAX_NAMES:
         out = [m for m in out if m["source"] == "analysis"]
@@ -568,10 +583,11 @@ def add_verdict(con: sqlite3.Connection, desc, verdict: str, text: str, why: str
     code, prof, _, _ = desc
     key = hashlib.sha256(_pack(code) + _pack(prof) + json.dumps([verdict, text, provenance], sort_keys=True)
                          .encode()).hexdigest()  # a later verdict on the same claim is a new row
+    digest, sure = getattr(desc, "compared", (None, False))
     cur = con.execute("INSERT OR IGNORE INTO analyst(verdict, text, why, names, provenance, code, profile, key, added, "
-                      "digest, rev) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                      "digest, sure, rev) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                       (verdict, text, why, json.dumps(sorted(set(names))), json.dumps(provenance), _pack(code),
-                       _pack(prof), key, time.time(), getattr(desc, "digest", None), rev))
+                       _pack(prof), key, time.time(), digest, int(sure), rev))
     if not cur.rowcount:
         return False
     rid = cur.lastrowid
@@ -580,17 +596,21 @@ def add_verdict(con: sqlite3.Connection, desc, verdict: str, text: str, why: str
     return True
 
 
-def verdicts(con: sqlite3.Connection, desc, limit: int | None = 8, at: int = HEAD) -> list[dict]:
-    """The analyst's verdicts recorded on functions that match `desc` in both views, oldest first; with a
-    limit, only the newest `limit` of them. grade: "same" code, "similar" (another function), or
-    "unknown" (the verdict was stored before digests were)."""
+def verdicts(con: sqlite3.Connection, desc, at: int = HEAD) -> list[dict]:
+    """The analyst's verdicts recorded on functions that match `desc` in both views, oldest first. grade:
+    "same" code, "similar" (another function), or "unknown" (the verdict was stored before digests
+    were). equal: the digests are equal, sure or not (samecode.py): enough to refuse something, not
+    to prove it."""
     hits, _ = _alike(con, "analyst", desc, at)
     mine = getattr(desc, "digest", None) if hits else None
-    out = [{"verdict": r["verdict"], "text": r["text"], "why": r["why"], "names": json.loads(r["names"]),
-            "provenance": json.loads(r["provenance"]),
-            "grade": "unknown" if not mine or not r["digest"] else "same" if r["digest"] == mine else "similar"}
-           for r, _, _ in hits]
-    return out if limit is None else out[-limit:]
+    out = []
+    for r, _, _ in hits:
+        o, equal = json.loads(r["provenance"]), bool(mine) and r["digest"] == mine
+        out.append({"verdict": r["verdict"], "text": r["text"], "why": r["why"], "names": json.loads(r["names"]),
+                    "provenance": o, "equal": equal,
+                    "grade": "unknown" if not mine or not r["digest"] else
+                             "same" if equal and (r["sure"] or desc.is_row(o)) else "similar"})
+    return out
 
 
 def refused(con: sqlite3.Connection, desc, at: int = HEAD) -> tuple[set[str], set[str]]:
@@ -600,9 +620,9 @@ def refused(con: sqlite3.Connection, desc, at: int = HEAD) -> tuple[set[str], se
     not refuse an entry with the same code: `decrypt` was wrong for `encrypt`, not for `decrypt`."""
     same: set[str] = set()
     similar: set[str] = set()
-    for v in verdicts(con, desc, None, at):
+    for v in verdicts(con, desc, at):
         names = {base_name(n) for n in v["names"]}
-        for out in (similar,) if v["grade"] == "similar" else (same, similar):
+        for out in (same, similar) if v["equal"] or v["grade"] == "unknown" else (similar,):
             if v["verdict"] == "wrong":
                 out |= names
             elif v["verdict"] == "right":

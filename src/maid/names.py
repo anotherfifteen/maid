@@ -149,9 +149,8 @@ def algorithms(text: str) -> set[str]:
 
 
 def says(text: str, name: str) -> bool:
-    """The text gives something this symbol's name, or the algorithm the name spells."""
-    return bool(re.search(r"(?<![A-Za-z0-9_])_*" + re.escape(name) + r"(?![A-Za-z0-9_])", text)
-                or algorithms(name) & algorithms(text))
+    """The text gives this symbol's name, and not only the algorithm it spells: aes_decrypt is not "AES"."""
+    return bool(re.search(r"(?<![A-Za-z0-9_])_*" + re.escape(name) + r"(?![A-Za-z0-9_])", text))
 
 
 _ADDED = re.compile(r"\.(?:part|constprop|isra|cold|lto_priv|localalias|llvm)\b.*$")

@@ -222,6 +222,7 @@ CONCLUSIONS = ("sig.match", "kb.match", "crypto.keys", "crypto.try", "config.ext
                "payload.scan", "decode.emulate", "hash.identify", "vm.handlers", "flow.trace")
 # what of a knowledge-base record (tools.kb_match) is a conclusion: what is on record for the same code
 _KB_SAYS = re.compile(r"match |analyst marked RIGHT on the same code|analyst wrote, about the same code")
+_KB_LEAD = re.compile(r"similar |conflict: |analyst marked WRONG |analyst (?:marked RIGHT|wrote, about) (?!the same code|on the same code)")
 CODE = ("disasm.range", "cfg.view", "func.decompile")
 # roles that a call shows: an API or C function named inside a message ("cannot open %s", or the notes LLM-written
 # payloads leave in plain text, "[*] WriteProcessMemory ok") is a word there, not a call. A string that is only
@@ -275,9 +276,17 @@ def _peb_settled(lines: list[str], k: int) -> bool:
     return False
 
 
+def lead(claim: dict) -> bool:
+    """A guess that rests on a name the knowledge base has for similar code, or one this file contradicts."""
+    return claim.get("kind") == "hypothesis" and any(
+        isinstance(c, dict) and _KB_LEAD.match(str(c.get("quote") or "")) for c in claim.get("cites") or [])
+
+
 def conclusion(rec: dict) -> str:
     """What a CONCLUSIONS record establishes. Of a knowledge-base record: not the names of similar code, a
-    name this file contradicts, or a claim the analyst marked WRONG."""
+    name this file contradicts, or a claim the analyst marked WRONG; nor a note that guesses from these."""
+    if rec["tool"] == "note.write" and isinstance(rec.get("result"), dict) and lead(rec["result"]):
+        return ""
     if rec["tool"] != "kb.match":
         return rec["text"]
     lines = rec["text"].splitlines()
@@ -409,8 +418,8 @@ def check(claim: dict, recs: list[dict]) -> list[str]:
     text = claim.get("claim") or ""
     by_id = {r["ev_id"]: r for r in recs}
     lines = quoted_lines(claim, by_id)
-    leads = {ln for r in recs if r["tool"] == "kb.match" for ln in r["text"].splitlines()} - {
-        ln for r in recs if r["tool"] == "kb.match" for ln in conclusion(r).splitlines()}
+    leads = {ln for r in recs if r["tool"] in ("kb.match", "note.write") for ln in r["text"].splitlines()} - {
+        ln for r in recs for ln in conclusion(r).splitlines()}
     lines = [ln for ln in lines if ln not in leads]
     quoted = "\n".join(lines)
     concl = "\n".join(conclusion(r) for r in recs if r["tool"] in CONCLUSIONS)

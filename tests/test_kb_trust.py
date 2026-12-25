@@ -268,9 +268,9 @@ def test_revisions_undo_and_verify(builds):  # noqa: F811
     assert kb.head(con) == first  # nothing new, no new revision
     assert kbhistory.forget(con, b.sha256[:10]) == n and kb.lookup(con, d)[0] == []
     assert kb.lookup(con, d, at=1)[0][0]["label"] == "encrypt"  # the past still reads as it did
-    assert kbhistory.undo(con, 2) == (0, n) and kb.lookup(con, d)[0][0]["grounds"]
-    assert kbhistory.undo(con, 1) == (0, 0)  # its facts are retired already
-    assert kbhistory.undo(con, 3) == (n, 0) and kb.lookup(con, d)[0] == []
+    assert kbhistory.undo(con, 2) == (0, n, 0) and kb.lookup(con, d)[0][0]["grounds"]
+    assert kbhistory.undo(con, 1) == (0, 0, 0)  # its facts are retired already
+    assert kbhistory.undo(con, 3) == (n, 0, 0) and kb.lookup(con, d)[0] == []
     kb.add_binary(con, b, "crypt", "1.0")  # and can be added again
     assert kb.lookup(con, d)[0] and kbhistory.verify(con) == []
     assert len(list(kbhistory.log(con))) == kb.head(con)[0] == 5
@@ -320,7 +320,7 @@ def test_an_older_knowledge_base_is_adopted_and_only_leads(builds, monkeypatch):
     raw = sqlite3.connect(kb.path())  # as a maid without revisions wrote it
     for t in ("entries", "analyst"):
         raw.execute(f"DROP INDEX {t}_rev")
-        for c in ("digest", "rev", "retired"):
+        for c in ("digest", "sure", "rev", "retired"):
             raw.execute(f"ALTER TABLE {t} DROP COLUMN {c}")
     raw.executescript("DROP TABLE revisions; DROP TABLE holdout")
     raw.commit()
@@ -456,7 +456,7 @@ def test_claims_the_knowledge_base_helped_with_are_not_graded(builds, tmp_path, 
 def test_names():
     assert base_name("inflate.constprop.0") == base_name("__inflate") == base_name("inflate@@ZLIB_1.2") == "inflate"
     assert says("this is `__inflate`", "inflate") and not says("inflateEnd", "inflate") and not says("my_inflate", "inflate")
-    assert says("computes a CRC-32", "crc32_z") and not says("computes an MD5", "crc32_z")
+    assert not says("computes a CRC-32", "crc32_z") and not says("is the AES encrypt routine", "aes_decrypt")
 
 
 def test_a_large_program_is_compared_only_with_files_that_could_be_it(builds, monkeypatch):  # noqa: F811
@@ -469,3 +469,119 @@ def test_a_large_program_is_compared_only_with_files_that_could_be_it(builds, mo
     _only(con, "encrypt", "decrypt")
     monkeypatch.setattr(kbhistory, "_digests", lambda b: pytest.fail("it reads every function of the program"))
     assert kbhistory.twins(con, b) == {}
+
+
+# ------------------------------------------------------------------------------- found by a review
+def test_two_files_with_the_same_code_are_forgotten_one_by_one(builds, tmp_path):  # noqa: F811
+    con = kb.connect(create=True)
+    again = str(tmp_path / "again")
+    shutil.copy(builds["one"], again)
+    with open(again, "ab") as f:
+        f.write(b"another file")
+    one, two = Binary(builds["one"]), Binary(again)
+    n = kb.add_binary(con, one, "crypt")[0]
+    assert kb.add_binary(con, two, "crypt")[0] == n and set(kbhistory.twins(con, two)) == {one.sha256, two.sha256}
+    f = _at(one, "encrypt")
+    d = kb.describe(one, f.lo, f.hi)
+    assert kb.lookup(con, d)[0][0]["shas"] == sorted({one.sha256, two.sha256})
+    kbhistory.forget(con, one.sha256)
+    assert kb.lookup(con, d)[0][0]["grounds"] and kb.lookup(con, d)[0][0]["shas"] == [two.sha256]
+
+
+def test_a_file_the_knowledge_base_read_is_always_told(builds, monkeypatch):  # noqa: F811
+    """One fact about it is enough, with or without a digest, however large the program is."""
+    con = kb.connect(create=True)
+    b = Binary(builds["one"])
+    monkeypatch.setattr(kb.Desc, "compared", (None, False))
+    kb.add_binary(con, b, "crypt")
+    _only(con, "encrypt")
+    monkeypatch.setattr(kbhistory, "_far_larger", lambda b, rows: True)
+    assert kbhistory.twins(con, b) == {b.sha256: "1 facts read in this very file"}
+
+
+def test_undo_leaves_out_a_program_held_out_since(builds, capsys):  # noqa: F811
+    con = kb.connect(create=True)
+    b = Binary(builds["two"])
+    n = kb.add_binary(con, b, "crypt")[0]
+    kbhistory.forget(con, b.sha256)
+    kbhistory.hold_out(con, Binary(builds["strip"]))  # another build of it
+    assert kbhistory.undo(con, 2) == (0, 0, n)
+    assert con.execute("SELECT COUNT(*) FROM entries WHERE retired IS NULL").fetchone()[0] == 0
+    assert kbhistory.undo(con, 3)[0] == 1 and kbhistory.undo(con, 2) == (0, n, 0)  # no longer held out
+
+
+def test_a_table_the_symbols_do_not_bound_backs_no_identity(builds, tmp_path):  # noqa: F811
+    con = kb.connect(create=True)
+    b, full = Binary(builds["one"]), Binary(builds["two"])
+    kb.add_binary(con, b, "crypt")
+    f = _at(b, "encrypt")
+    d = kb.describe(full, _at(full, "encrypt").lo, _at(full, "encrypt").hi)
+    assert kb.lookup(con, d)[0][0]["grade"] == "same"
+    con.execute("UPDATE entries SET sure = 0")
+    m = kb.lookup(con, d)[0][0]
+    assert m["grade"] == "similar" and not m["grounds"]
+    assert kb.lookup(con, kb.describe(b, f.lo, f.hi))[0][0]["grade"] == "same"  # the very function it was read in
+
+
+def test_a_lead_backs_nothing_through_the_rules_record_or_a_note(builds, tmp_path):  # noqa: F811
+    from maid import purpose
+    con = kb.connect(create=True)
+    kb.add_binary(con, Binary(builds["one"]), "crypt", "1.0")
+    _only(con, "encrypt")
+    f = _at(Binary(builds["two"]), "decrypt")
+    st, rec = _match(tmp_path, builds["strip"], f.lo, f.hi)
+    line = rec["text"].splitlines()[1]
+    assert line.startswith("similar encrypt")
+    claim = {"claim": f"sub_{f.lo:x} may be a version of `encrypt` from crypt 1.0: the knowledge base holds similar code, "
+             "not the same code.", "kind": "hypothesis", "confidence": "low", "cites": [{"ev": rec["ev_id"], "quote": line}]}
+    assert purpose.lead(claim) and Validator(st).check(claim).ok
+    note = st.put("note.write", 1, {"task": 1}, claim["claim"], claim, f.lo, f.hi, derived_from=[rec["ev_id"]])
+    assert purpose.conclusion(st.get(note)) == ""
+    for ev, quote in ((rec["ev_id"], line), (note, claim["claim"])):
+        v = Validator(st).check({"claim": f"sub_{f.lo:x} encrypts the buffer.", "kind": "behavior", "confidence": "medium",
+                                 "cites": [{"ev": ev, "quote": quote}]})
+        assert not v.ok or v.claim["kind"] == "hypothesis"
+
+
+def test_the_rules_record_leaves_leads_out(builds, tmp_path):  # noqa: F811
+    con = kb.connect(create=True)
+    kb.add_binary(con, Binary(builds["one"]), "crypt", "1.0")
+    _only(con, "encrypt")
+    from maid.coordinator import Coordinator
+    from test_sample_text import Recorder
+    c = Coordinator(str(tmp_path / "r.db"), Binary(builds["strip"]), Recorder(), log=lambda *_: None, timeout=60)
+    c.run()
+    said = {t: [r["text"] for r in c.con.execute("SELECT text FROM evidence WHERE tool = ?", (t,))]
+            for t in ("rules.proven", "note.write")}
+    assert any("may be a version of `encrypt`" in t for t in said["note.write"])  # the report says it, as a guess
+    assert any("is the same code as `encrypt`" in t for t in said["rules.proven"])
+    assert not any("may be a version of" in t for t in said["rules.proven"])
+
+
+def test_a_verdict_counts_however_many_came_after_it(builds, tmp_path):  # noqa: F811
+    con = kb.connect(create=True)
+    b = Binary(builds["one"])
+    f = _at(b, "encrypt")
+    d = kb.describe(b, f.lo, f.hi)
+    with kb.revision(con, "feedback"):
+        kb.add_verdict(con, d, "wrong", "this function adds numbers", "", [], {"n": 0})
+        for k in range(1, 12):
+            kb.add_verdict(con, d, "note", f"note {k}", "", [], {"n": k})
+    full = Binary(builds["two"])
+    f = _at(full, "encrypt")
+    _, rec = _match(tmp_path, builds["strip"], f.lo, f.hi)
+    assert sum("analyst" in ln for ln in rec["text"].splitlines()) == 8 and len(rec["result"]) == 12
+    from types import SimpleNamespace
+    from maid.agent import _said_wrong
+    ctx = SimpleNamespace(evidence=[rec["ev_id"]], store=SimpleNamespace(get=lambda e: rec), task={"payload": {}})
+    assert _said_wrong(ctx, "This function adds numbers") or _said_wrong(ctx, "this function adds numbers")
+
+
+def test_verdicts_apply_with_the_knowledge_base_off(monkeypatch, capsys):
+    from types import SimpleNamespace
+    from maid import cli as c
+    monkeypatch.setenv("MAID_KB", "off")
+    monkeypatch.setattr(c, "open_binary", lambda p: SimpleNamespace(sha256="ab"))
+    monkeypatch.setattr("maid.db.get_meta", lambda con, k, d=None: "ab" if k == "sha256" else __file__)
+    b, con = c._feedback_kb(SimpleNamespace(binary=None, kb=None), None)
+    assert b.sha256 == "ab" and con is None and "this run only" in capsys.readouterr().err

@@ -366,8 +366,8 @@ class Validator:
         notes += self._dynamic(claim, text, recs)  # rules D1-D3 (dynamic evidence)
         if notes and notes[-1].startswith("REFUSE: "):
             return Verdict(False, claim, [notes[-1][8:]])
-        if claim["kind"] in ("behavior", "relation") and all(r["tool"] == "kb.match" and not purpose.conclusion(r)
-                                                             for r in recs):  # rule 5f
+        if claim["kind"] in ("behavior", "relation") and all(r["tool"] in ("kb.match", "note.write")
+                                                             and not purpose.conclusion(r) for r in recs):  # rule 5f
             claim["kind"] = "hypothesis"
             notes.append("rests on similar code in the knowledge base alone: downgraded to hypothesis; cite this "
                          "function's own code")

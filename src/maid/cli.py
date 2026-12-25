@@ -682,8 +682,9 @@ def _kb_change(con, args, where: str) -> int:
     if args.action == "undo":
         if not args.binary.lstrip("r").isdigit():
             raise ValueError("kb undo needs a revision number (maid kb log)")
-        gone, back = kbhistory.undo(con, int(args.binary.lstrip("r")))
-        print(f"{gone} facts retired, {back} brought back: now at revision {kb.head(con)[0]}")
+        gone, back, held = kbhistory.undo(con, int(args.binary.lstrip("r")))
+        print(f"{gone} facts retired, {back} brought back: now at revision {kb.head(con)[0]}"
+              + (f"; {held} stay retired, since their program is held out" if held else ""))
         return 0
     if args.action == "forget":
         print(f"{kbhistory.forget(con, args.binary)} facts retired: now at revision {kb.head(con)[0]}")
@@ -832,6 +833,9 @@ def _feedback_kb(args, con):
             print("maid: --binary is not the file this run analysed; the knowledge base is not updated",
                   file=sys.stderr)
         return None, None
+    if (args.kb or kb.path() or kb.OFF) == kb.OFF:
+        print("maid: the knowledge base is off, so the verdicts apply to this run only", file=sys.stderr)
+        return b, None
     return b, kb.connect(args.kb, create=True)
 
 

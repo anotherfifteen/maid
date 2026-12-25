@@ -31,6 +31,7 @@ def _utf8_text(b: bytes) -> bool:
 PAGE_INSNS = 64
 PAGE_STRINGS = 200
 MAX_DATA = 256
+MAX_VERDICTS = 8  # of the analyst, shown in one kb.match record
 MAX_SPAN = 64 * 1024  # bytes one disasm.range or junk.view call may cover (docs/REVIEW.md S5)
 MAX_LIB = 400  # functions one lib.view lists (the coordinator makes library tasks no larger)
 
@@ -742,7 +743,8 @@ class Tools:
                          + ("" if same else f" code={m['code']:.2f} profile={m['profile']:.2f}")
                          + f" source={one_line(m['source'])}")
         lines += [f"conflict: {one_line(x)}" for x in against]
-        for v in notes:
+        newest = sorted(range(len(notes)), key=lambda k: (not notes[k]["equal"], -k))[:MAX_VERDICTS]
+        for v in (notes[k] for k in sorted(newest)):  # all of them are in the record's result
             why = f" (why: {one_line(v['why'])})" if v["why"] else ""
             sha = one_line(str(v["provenance"].get("sha256", ""))[:12])
             what = {"same": "the same code", "similar": "similar code"}.get(v["grade"], "code much like this")
@@ -750,7 +752,8 @@ class Tools:
             text = one_line(v["text"])
             lines.append(f"analyst wrote, about {where}: {text}" if v["verdict"] == "note" else
                          f"analyst marked {one_line(v['verdict']).upper()} on {where}: {text}{why}")
-        said = [{"analyst": v["verdict"], "text": v["text"], "grade": v["grade"], "shas": [v["provenance"].get("sha256")]}
+        said = [{"analyst": v["verdict"], "text": v["text"], "grade": v["grade"], "equal": v["equal"],
+                 "shas": [v["provenance"].get("sha256")]}
                 for v in notes]
         return self.store.put("kb.match", VERSION, {"start": f"{lo:#x}", "end": f"{hi:#x}", "kb": f"r{rev}"},
                               "\n".join(lines), found + said + [{"conflict": x} for x in against], lo, hi)

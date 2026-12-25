@@ -52,10 +52,10 @@ def conflicts(con: sqlite3.Connection) -> list[str]:
     """Where the knowledge base disagrees with itself: the same code under names that are not one name, a
     name the analyst marked wrong on that code, a claim marked both right and wrong on it."""
     out = []
-    live = f"digest IS NOT NULL AND {kb.LIVE}"
+    live = f"digest IS NOT NULL AND {kb.LIVE}"  # an entry that is not sure is a lead, and leads may differ
     by: dict[str, dict[str, set[str]]] = {}
-    for r in con.execute(f"SELECT digest, label, library, version, source FROM entries WHERE {live} AND source != "
-                         "'analysis' ORDER BY id", (kb.HEAD, kb.HEAD)):
+    for r in con.execute(f"SELECT digest, label, library, version, source FROM entries WHERE {live} AND sure "
+                         "AND source != 'analysis' ORDER BY id", (kb.HEAD, kb.HEAD)):
         where = " ".join(x for x in (r["library"], r["version"]) if x) or r["source"]
         by.setdefault(r["digest"], {}).setdefault(base_name(r["label"]), set()).add(where)
     for d, names in by.items():
@@ -140,7 +140,8 @@ def learn(con: sqlite3.Connection, run: sqlite3.Connection, b) -> dict:
             if d is None or said is None:
                 out["about this file only"] += 1
                 continue
-            old = [m["label"] for m in kb.lookup(con, d)[0] if m["grade"] == "same"]
+            old = [x["label"] for x in con.execute("SELECT label FROM entries WHERE digest = ? AND retired IS NULL",
+                                                   (d.digest,))]
             if named and any(a and not a & named for a in map(algorithms, old)):
                 out["conflict"] += 1
                 continue
@@ -192,21 +193,42 @@ def _copy(con: sqlite3.Connection, table: str, i: int, rev: int) -> None:
                     (new, i))
 
 
-def undo(con: sqlite3.Connection, rev: int) -> tuple[int, int]:
-    """(facts retired, facts brought back)."""
+def undo(con: sqlite3.Connection, rev: int) -> tuple[int, int, int]:
+    """(facts retired, facts brought back, facts left out because their program is held out)."""
     if con.execute("SELECT 1 FROM revisions WHERE rev = ?", (rev,)).fetchone() is None:
         raise ValueError(f"there is no revision {rev} (maid kb log lists them)")
-    gone = back = 0
+    gone = back = kept = 0
     with kb.revision(con, "kb undo", note=f"of r{rev}") as now:
         for t in kb.CONTENT:
             gone += kb.retire(con, t, [r["id"] for r in con.execute(
                 f"SELECT id FROM {t} WHERE rev = ? AND retired IS NULL", (rev,))])
-        for t in kb.CONTENT:
-            for r in con.execute(f"SELECT id, key FROM {t} WHERE retired = ?", (rev,)).fetchall():
-                if con.execute(f"SELECT 1 FROM {t} WHERE key = ?", (r["key"].split("#")[0],)).fetchone() is None:
-                    _copy(con, t, r["id"], now)
-                    back += 1
-    return gone, back
+        held: set[str] = set()
+        for t in ("holdout", "entries", "analyst"):
+            for r in con.execute(f"SELECT * FROM {t} WHERE retired = ?", (rev,)).fetchall():
+                if con.execute(f"SELECT 1 FROM {t} WHERE key = ?", (r["key"].split("#")[0],)).fetchone() is not None:
+                    continue
+                if t != "holdout" and json.loads(r["provenance"]).get("sha256") in held:
+                    kept += 1
+                    continue
+                _copy(con, t, r["id"], now)
+                back += 1
+            if t == "holdout":  # which programs are held out after this undo
+                held = _held_files(con)
+    return gone, back, kept
+
+
+def _held_files(con: sqlite3.Connection) -> set[str]:
+    """The files, in use or retired, that are a held-out program or a build that shares half of its functions."""
+    out: set[str] = set()
+    live = con.execute(f"SELECT sha256, digests FROM holdout WHERE {kb.LIVE}", (kb.HEAD, kb.HEAD)).fetchall()
+    by: dict[str, set[str]] = {}
+    for t in ("entries", "analyst") if live else ():
+        for r in con.execute(f"SELECT digest, json_extract(provenance, '$.sha256') s FROM {t}"):
+            by.setdefault(r["s"] or "", set()).add(r["digest"])
+    for h in live:
+        theirs = set(json.loads(h["digests"]))
+        out |= {h["sha256"]} | {s for s, got in by.items() if s and theirs and len(got & theirs) >= TWIN * len(theirs)}
+    return out
 
 
 def forget(con: sqlite3.Connection, sha: str) -> int:
@@ -257,11 +279,12 @@ def twins(con: sqlite3.Connection, b) -> dict[str, str]:
         for r in con.execute(f"SELECT digest, json_extract(provenance, '$.sha256') s FROM {t} WHERE retired IS NULL"):
             if r["s"]:
                 by.setdefault(r["s"], []).append(r["digest"])
+    out = {b.sha256: f"{len(by.pop(b.sha256))} facts read in this very file"} if b.sha256 in by else {}
     if not by or _far_larger(b, max(map(len, by.values()))):
-        return {}
+        return out
     ds = _digests(b)
-    return {s: f"{len(ds.intersection(got))} of the program's {len(ds)} functions" for s, got in by.items()
-            if ds and len(ds.intersection(got)) >= TWIN * len(ds)}
+    return out | {s: f"{len(ds.intersection(got))} of the program's {len(ds)} functions" for s, got in by.items()
+                  if ds and len(ds.intersection(got)) >= TWIN * len(ds)}
 
 
 def hold_out(con: sqlite3.Connection, b) -> str:
@@ -308,5 +331,5 @@ def told(run: sqlite3.Connection) -> tuple[str | None, set[int]]:
                     for m in json.loads(r["result"]) or [])}
     for p in json.loads(get_meta(run, "kb") or "[]"):
         for sha, share in (p.get("twins") or {}).items():
-            return f"the knowledge base it read holds {share}, from the file with sha256 {sha[:12]}", known
+            return f"the knowledge base it read holds {share} (sha256 {sha[:12]})", known
     return None, known

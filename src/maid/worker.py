@@ -12,6 +12,7 @@ import time
 import traceback
 from typing import Any
 
+from . import purpose
 from .agent import AgentResult, run_agent
 from .binary import Binary
 from .board import Board, Conflict
@@ -262,11 +263,13 @@ class Worker(threading.Thread):
             if res.accepted:  # facts are covered: the model may only interpret, briefly
                 ctx.kinds, ctx.max_claims = INTERPRETIVE, getattr(getattr(tools, "limits", None), "claims", 4)
                 # the proven claims as one citable record, so an interpretation can quote what it builds on
-                cites = list(dict.fromkeys(ci["ev"] for c in res.accepted for ci in c["cites"]))
+                # but not what is only a lead: the name of similar code in the knowledge base (purpose.lead)
+                proven = [c for c in res.accepted if not purpose.lead(c)]
+                cites = list(dict.fromkeys(ci["ev"] for c in proven for ci in c["cites"]))
                 ctx.evidence.append(tools.store.put(
                     "rules.proven", TOOLS_VERSION, {"task": task["id"], "attempt": attempt},
-                    "; claims proven by the rules for this task\n" + "\n".join(c["claim"] for c in res.accepted),
-                    [c["claim"] for c in res.accepted], task["lo"], task["hi"], derived_from=cites))
+                    "; claims proven by the rules for this task\n" + "\n".join(c["claim"] for c in proven),
+                    [c["claim"] for c in proven], task["lo"], task["hi"], derived_from=cites))
                 ctx.notes_cited = True
             more = self._interpret(board, task, ctx, model, validator, beat)
             if task["kind"] in ("func", "chunk") and more.steps and not task["payload"].get("chunks"):

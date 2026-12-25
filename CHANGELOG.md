@@ -45,7 +45,7 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 - The judge is asked after the checks that can send a task back, and its scores are kept for a repeated review.
 - A damaged line in a program's trace is skipped and counted; it ended the run before.
 - A knowledge-base match backs an identity only when the code is the same: every instruction, constant, string and table, and
-  all it calls. Similar code is a lead and its claims are hypotheses; 7% of the names such a match gave were wrong. Entries
+  all it calls, and the known build's symbols confirm where its tables end. Similar code is a lead and its claims are hypotheses; 7% of the names such a match gave were wrong. Entries
   of an older knowledge base count as similar until you run the same `maid kb add` or `maid kb pack` again.
 - `maid bench`, `maid eval` and `maid compare-agents` read no knowledge base unless `--kb FILE` names one, and grade no
   run whose knowledge base held the program under test. `maid accuracy sheet` leaves out functions an earlier finding or verdict was shown for.

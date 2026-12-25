@@ -1050,25 +1050,33 @@ jansson, Lua, mbedTLS) were built from two versions with five compiler settings,
 for `decrypt`, `set2key` for `set3key`, `str_lower` for `str_upper`. No match crossed into another library.
 
 A match now needs a digest that covers every instruction, constant, string and table, and everything the function calls or
-points to (samecode.py). Rerun with `bench/kbmatch/match.py --strip`:
+points to (samecode.py), and the symbols of the known build must confirm that each table was compared to its end. Rerun with
+`bench/kbmatch/match.py --strip`:
 
 | the match says | the right function is in the knowledge base | it is not |
 |---|---|---|
-| same code, one name (backs an identity) | **1,512 of 1,512 right** | 54 matches, all identical code under another name (`crc32_combine64` for `crc32_combine`) |
+| same code, one name (backs an identity) | **1,269 of 1,269 right** | 54 matches, all identical code under another name (`crc32_combine64` for `crc32_combine`) |
 | same code, several names (the claim gives them all) | 81 of 81 hold the right one | |
-| similar code, one name (a hypothesis) | 1,677 of 1,704 right | 182 |
-| similar code, several names (a hypothesis) | 173 of 177 hold the right one | 97 |
+| similar code, one name (a hypothesis) | 1,855 of 1,882 right | 182 |
+| similar code, several names (a hypothesis) | 238 of 242 hold the right one | 97 |
 | nothing | 14,694 | 17,835 |
 
-- 1,512 right of 1,512 puts the lower end of the 95% interval at 99.8%. These are functions of eight libraries, not random ones.
+- 1,269 right of 1,269 puts the lower end of the 95% interval at 99.7%. These are functions of eight libraries, not random ones.
 - "The same code" is a true sentence for the 54 as well: the two names stand for the same instructions and data. The claim says the
   code is the same as X, and does not say that the author called it X.
-- The price is recall for identities: about half of the right matches are now a hypothesis, because one callee
-  changed between versions. Another compiler or optimisation level rarely gives the same code.
+- The price is recall for identities: six in ten of the right matches are now a hypothesis, mostly because one callee
+  changed between versions. Another compiler or optimisation level rarely gives the same code. 243 more would be right
+  too, but use a table whose end the known build does not confirm.
 - The measurement found a mistake in the digest itself: expat's `findEncoding` and `findEncodingNS` differ in one byte
   of a table that is reached over two pointers. All data a function leads to now counts, up to 64 KB; past that there is no digest.
+- An independent review of the change then built twins that the eight libraries do not have: tables that differ after
+  their first entry, structure fields at another offset, rows of names that start alike, loops over arrays of different
+  length. Several got the same digest. They are now tests (`tests/test_samecode.py`), and with three compilers at six
+  settings none of them is called surely the same.
 - Not covered: C++ and Rust libraries, Windows files, 32-bit code. Three in four functions of a statically linked C library have no
-  digest, since some code they call can't be followed, and object files have none; matches there are only similar.
+  digest, since some code they call can't be followed, and object files have none; matches there are only similar. So are
+  matches of functions with tables when the known build has no symbols with sizes for them (most installed libraries, Windows and
+  macOS files).
 - Without a knowledge base nothing changes: 2,477 recorded claims of 42 runs replayed through the old and the new rules give the
   same result for each one (306 true and 42 false of the graded ones kept).
 

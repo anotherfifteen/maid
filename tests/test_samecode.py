@@ -4,12 +4,13 @@ before it may name a function."""
 import os
 import shutil
 import subprocess
+import sys
 
 import pytest
 
 from maid.binary import Binary
 from maid.inventory import inventory
-from maid.samecode import digest
+from maid.samecode import compared, digest
 
 CC = os.environ.get("MAID_TEST_CC", "gcc")
 
@@ -165,3 +166,102 @@ def test_all_of_a_table_and_what_it_points_to_counts(tmp_path):
     subprocess.run([CC, "-std=gnu17", "-O1", "-w", "-c", "-o", exe, str(tmp_path / "t.c")], check=True)
     b = Binary(exe)  # not linked yet: where its references go is not in the bytes
     assert {digest(b, f.lo) for f in inventory(b) if f.kind == "func"} == {None}
+
+
+# pairs a review found that differ in one thing the digest once left out
+PAIRS = r"""
+#include <stdio.h>
+#include <string.h>
+#define F __attribute__((noinline))
+struct s { char pad[0x120]; void *a, *b; };
+static const long row_a[8] = {5, 2, 3, 4, 5, 6, 7, 8}, row_b[8] = {5, 9, 9, 9, 9, 9, 9, 9};
+static const long mid_a[8] = {1, 2, 3, 4, 5, 6, 7, 8}, mid_b[8] = {1, 2, 9, 9, 9, 9, 9, 9};
+static const int few_a[8] = {1, 2, 3, 4, 5, 6, 7, 8}, few_b[8] = {1, 9, 9, 9, 9, 9, 9, 9};
+static const char names_a[3][8] = {"alpha", "beta", "gamma"}, names_b[3][8] = {"alpha", "xxxx", "yyyyy"};
+static const unsigned char bytes_a[8] = {'r', 0, 1, 2, 3}, bytes_b[8] = {'r', 0, 7, 8, 9};
+static int clear_a[25], clear_b[50];
+static const long long wide_a[2] __attribute__((aligned(16))) = {1, 2}, wide_b[2] __attribute__((aligned(16))) = {1, 3};
+F long row1(long i) { puts("row"); return row_a[i] + 0x777; }
+F long row2(long i) { puts("row"); return row_b[i] + 0x777; }
+F long mid1(long i) { puts("mid"); return mid_a[i] + 0x777; }
+F long mid2(long i) { puts("mid"); return mid_b[i] + 0x777; }
+F long few1(long i) { puts("few"); return few_a[i] + 0x777; }
+F long few2(long i) { puts("few"); return few_b[i] + 0x777; }
+F long third(void) { puts("third"); return *(volatile const long *)&mid_a[2] * *(volatile const long *)&mid_b[2]; }
+F void off1(struct s *p) { puts("off"); p->a = &row_a; }
+F void off2(struct s *p) { puts("off"); p->b = &row_a; }
+F int names1(int i) { return puts(names_a[i]) + 0x777; }
+F int names2(int i) { return puts(names_b[i]) + 0x777; }
+F int bytes1(int i) { puts("bytes"); return bytes_a[i] + 0x777; }
+F int bytes2(int i) { puts("bytes"); return bytes_b[i] + 0x777; }
+F void clear1(void) { puts("clear"); for (volatile int *p = clear_a; p != clear_a + 25; p++) *p = 7; }
+F void clear2(void) { puts("clear"); for (volatile int *p = clear_b; p != clear_b + 50; p++) *p = 7; }
+F void wide1(void *p) { puts("wide"); __asm__("movdqu (%0), %%xmm0; paddd %1, %%xmm0; movdqu %%xmm0, (%0)" :: "r"(p), "m"(wide_a) : "xmm0", "memory"); }
+F void wide2(void *p) { puts("wide"); __asm__("movdqu (%0), %%xmm0; paddd %1, %%xmm0; movdqu %%xmm0, (%0)" :: "r"(p), "m"(wide_b) : "xmm0", "memory"); }
+F int mul1(int x) { puts("mul"); return x * 0x404100; }
+F int mul2(int x) { puts("mul"); return x * 0x404140; }
+int main(int c, char **v) {
+    struct s x; char b[16] = {0}; off1(&x); off2(&x); clear1(); clear2(); wide1(b); wide2(b); mul1(c); mul2(c);
+    return row1(c) + row2(c) + mid1(c) + mid2(c) + few1(c) + few2(c) + third() + names1(c) + names2(c) + bytes1(c) + bytes2(c);
+}
+"""
+
+
+@pytest.mark.parametrize("flags", [["-fPIE", "-pie"], ["-fno-pie", "-no-pie"], ["-O2", "-fPIE", "-pie"], ["-Os", "-fno-pie", "-no-pie"]])
+def test_twins_a_review_found_are_never_surely_the_same(tmp_path, flags):
+    if shutil.which(CC) is None:
+        pytest.skip("no C compiler")
+    (tmp_path / "p.c").write_text(PAIRS)
+    exe = str(tmp_path / "p")
+    subprocess.run([CC, "-std=gnu17", "-O1", "-w", "-fno-tree-vectorize", *flags, "-o", exe, str(tmp_path / "p.c")], check=True)
+    b = Binary(exe)
+    got = {f.name: compared(b, f.lo) for f in inventory(b) if f.name[:-1] in
+           ("row", "mid", "few", "off", "names", "bytes", "clear", "wide", "mul")}
+    assert len(got) == 18
+    for n in {n[:-1] for n in got}:
+        one, two = got[n + "1"], got[n + "2"]
+        assert one[0] != two[0] or not (one[1] or two[1]), n
+    assert got["row1"][1] and got["few1"][1] and got["off1"][1] and got["names1"][1] and got["bytes1"][1]  # and still backs a name
+    assert not got["mid1"][1]  # another function reads its third entry: nothing in a stripped file says where it ends
+
+
+def test_a_file_without_symbols_for_its_tables_proves_nothing_about_them(tmp_path):
+    if shutil.which(CC) is None:
+        pytest.skip("no C compiler")
+    (tmp_path / "p.c").write_text(PAIRS)
+    exe = str(tmp_path / "p")
+    subprocess.run([CC, "-std=gnu17", "-O1", "-w", "-o", exe, str(tmp_path / "p.c")], check=True)
+    b = Binary(exe)
+    at = {f.name: f.lo for f in inventory(b)}
+    full = {n: compared(b, at[n]) for n in ("row1", "mul1")}
+    subprocess.run(["strip", exe], check=True)
+    b = Binary(exe)
+    assert compared(b, at["row1"]) == (full["row1"][0], False) and compared(b, at["mul1"]) == full["mul1"] == (full["mul1"][0], True)
+
+
+def test_threads_that_ask_at_once_get_the_same_digests(builds):
+    from concurrent.futures import ThreadPoolExecutor
+    want = {f.lo: compared(b, f.lo) for b in [Binary(builds["two"])] for f in inventory(b) if f.kind == "func"}
+    old = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        for _ in range(3):
+            b = Binary(builds["two"])
+            inventory(b)
+            with ThreadPoolExecutor(8) as ex:
+                assert dict(zip(want, ex.map(lambda lo: compared(b, lo), want))) == want
+    finally:
+        sys.setswitchinterval(old)
+
+
+def test_a_switch_that_leads_to_unknown_code_has_no_digest(builds, monkeypatch):
+    import dataclasses
+    b = Binary(builds["one"])
+    f = next(f for f in inventory(b) if f.name == "ops")
+    known = b.jump_table_details()
+    if not any(f.lo <= a < f.hi for a in known):
+        pytest.skip("this compiler made no jump table")
+    outside = next(s.end for s in b.sections if s.exec) + 0x1000000
+    changed = {a: dataclasses.replace(t, targets=(*t.targets[:-1], outside)) for a, t in known.items()}
+    monkeypatch.setattr(b, "jump_table_details", lambda: changed)
+    assert digest(b, f.lo) is None

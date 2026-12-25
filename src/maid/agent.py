@@ -502,14 +502,14 @@ VERDICT_RE = re.compile(r"(?i)\b(is|are|looks|appears|seems)( to be)? (benign|ha
 
 
 def _said_wrong(ctx: TaskContext, text: str) -> bool:
-    """The claim, word for word, is one the analyst marked wrong on this very code in an earlier run
-    (feedback.py); their latest word counts."""
+    """The claim, word for word, is one the analyst marked wrong on this code in an earlier run (feedback.py);
+    their latest word counts."""
     word: dict[str, str] = {}
     for ev in ctx.evidence:
         rec = ctx.store.get(ev)
         if rec and rec["tool"] == "kb.match":
             word.update({norm(m["text"]): m["analyst"] for m in rec["result"] or []
-                         if m.get("grade") == "same" and m.get("analyst") in ("right", "wrong")})
+                         if m.get("equal") and m.get("analyst") in ("right", "wrong")})
     if "wrong" not in word.values():
         return False
     from .feedback import kb_text

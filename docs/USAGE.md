@@ -505,7 +505,8 @@ build: Rust std, libstdc++, glibc. In a run, functions that match a pack become 
 Rust probe goes from 573 function tasks to 38, a static C++ binary from 4,694 to 103 (and its
 rules-only run from 11 minutes to 38 seconds). Library code differs between toolchain versions,
 so a pack matches binaries of your toolchain best; for others, `maid kb add` a build with
-symbols of the right version. MSVC's static runtime has no pack (no MSVC here): add an MSVC
+symbols of the right version (one with its full symbol table: most installed libraries are stripped of
+it, and then a function that uses a table is only similar). MSVC's static runtime has no pack (no MSVC here): add an MSVC
 build with symbols. Nothing of the sample is compiled or run.
 
 The KB lives at `~/.local/share/maid/kb.sqlite` (or `$MAID_KB`). Every func task looks its
@@ -513,7 +514,7 @@ function up. There are two kinds of match, because code that looks alike often d
 (`encrypt` and `decrypt`):
 
 - **same**: every instruction, constant, string and table is equal, and so is everything the function
-  calls. The rules then state "`sub_x` is the same code as `crc32_z` from zlib in the knowledge base" as
+  calls, and the symbols of the known build confirm where its tables end. The rules then state "`sub_x` is the same code as `crc32_z` from zlib in the knowledge base" as
   an identity. When several names share the code, the claim gives them all.
 - **similar**: the normalised code and what the function touches (imports, constants, strings) are each
   0.75 or more alike. This is a lead: "may be a version of `crc32_z`", a hypothesis that backs nothing.
