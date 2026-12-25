@@ -313,7 +313,7 @@ def test_past_a_crash_every_way_on_is_taken(tmp_path, level):
         subprocess.run([CC, "-march=x86-64", "-w", level, "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
         b = open_binary(str(tmp_path / "p"))
         r = against(b, "f", f"{libs} extern int counter; {wrong}")
-        assert r.kind == (MAY if name == "unused" else DIFFERS), (name, r.lines())
+        assert r.kind == (MAY if name == "unused" else DIFFERS), "\n".join([name, *r.lines()])
         assert r.difference.what == "crashes" and r.difference.idle is (name == "unused"), name
 
 

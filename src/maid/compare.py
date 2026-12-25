@@ -389,7 +389,7 @@ class Comparison:
         if not blind:
             return []
         try:
-            got = self.asker.ask([sx.lnot(c.what) if c.value else c.what, *(sx.cmp("eq", x, C(w.ev(x), x.w)) for x in leaves if x not in blind)], seconds=.2)
+            got = self.asker.ask([sx.lnot(c.what) if c.value else c.what, *(sx.cmp("eq", x, C(w.ev(x), x.w)) for x in leaves if x not in blind)], seconds=1)
         except bitsat.Unknown:
             return []
         return sorted({got.get(x.a[0], 0) for x in blind}) if got else []

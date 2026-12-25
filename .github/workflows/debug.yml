@@ -1,0 +1,15 @@
+name: debug
+on: push
+jobs:
+  one:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: sudo apt-get update && sudo apt-get install -y gcc-multilib clang lld llvm upx-ucl
+      - run: pip install -e '.[dev]'
+      - run: gcc --version; clang --version; which -a gcc clang cc; dpkg -l | grep -i "gcc-15\|clang\|libc6 " ; nproc; grep -m1 "model name" /proc/cpuinfo
+      - run: PYTHONPATH=tests python tests/len_t.py 2
+      - run: pytest -q tests/test_compare.py -k every_way_on
