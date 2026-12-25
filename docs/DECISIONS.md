@@ -1964,11 +1964,9 @@ loop and a call target. The computed values were already in the prompt for most 
 - **What a block knows of memory.** A value the block stored is good until a call, an instruction the
   executor does not model, or a store through a pointer; after that the slot is read as unknown. A callee
   that was handed the slot's address may have changed it, so `mov [rsp+8], 1; lea rdi, [rsp+8]; call f;
-  mov eax, [rsp+8]; ret` does not "return 1". The executor itself (symex.py) was changed with this: an
-  instruction it does not model now makes unknown every register the decoder says it writes, not only its
-  first operand (`rep stos` moves rdi and rcx, `mul dl` writes ax), and when it writes memory some other way
-  than through that operand, everything stored but the stack protector's value. The symbolic checker's
-  verdicts on the 4,853 function claims of the repeat test did not change by one.
+  mov eax, [rsp+8]; ret` does not "return 1". (The executor's own handling of an instruction it does not
+  model, which kept registers and memory such an instruction writes without naming them, was corrected on
+  main in pull request 79 while this was in review.)
 - **Checked by other means.** On 33 real tools (10,465 lines) no line was contradicted by three checks that
   share no code with the builder: the branch edge removed and the call tested for being reachable, the
   symbolic executor's own condition for that edge compared with the line's relation, and the returns by
