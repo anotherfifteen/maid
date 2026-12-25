@@ -7,6 +7,44 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## [Unreleased]
 
+### Security
+
+- The model relay of a confined run forwards only the requests maid makes (relay.py). It used to put your API key
+  on any request the confined process sent, to any path of the provider's API.
+- maid no longer follows a symbolic link that an earlier confined run could have left in its output folder. One
+  there could give the next run write access to a folder such as `~/.config/systemd/user`.
+- Output folders that hold settings, keys, start-up files or maid's own records are refused, and Python's code
+  and `.git` stay read-only inside a writable folder.
+- `--no-risky` keeps the full system call filter unless the file is on your trusted list.
+- `maid trust add` and `maid trust check` look for signs of malware in a confined process.
+- `maid mcp` no longer offers its whole start folder when that is `/` or your home folder: set `MAID_MCP_ROOTS`.
+  `MAID_ROOTS` and `MAID_MCP_ROOTS` now mean the same.
+- The relay and the permission broker answer only requests with a token made for the run.
+- A run reads the knowledge base and cannot write it; only `maid kb` and `maid feedback` do.
+- A confined process can open only Unix, TCP and UDP sockets, and its folders in memory have a size limit. maid
+  says so when there is no systemd session to cap the memory of the whole analysis.
+- Names from the file cannot hold `{` or `}`, so none reads as one of maid's own notes about the code, and a name
+  of several words is no longer evidence for what the code does. "Checks for a debugger" (or a virtual machine)
+  now needs the same evidence as "detects a debugger".
+- `MAID_MEMORY_SAFE_STATE` left in the environment no longer turns memory safety off without a question.
+- `maid mcp` connects to the address it checked when a client names a model server by host name.
+
+### Removed
+
+- `--author-votes`, `--judge-votes`, `--judge-abstain` and `MAID_MAX_CLAIM_WORDS`, with the environment variables that
+  set them. All four were experiments, off by default, that lost their test or never had one.
+
+### Changed
+
+- **sure** is given only when the server says it runs the model file the 0.85 cut was measured on (Qwen3.5-9B Q4_K_M).
+  A report by another model counts its high scores in one line.
+- A claim whose judge score depends on a string or name in the program that speaks to the judge gets the lower of two
+  scores, and no **sure** when they differ by more than 0.15.
+- A model that answers the judge's question with neither yes nor no gives no verdict, where a trace of either counted.
+- Claims reviewed while the judge was away are marked unjudged, each one.
+- The judge is asked after the checks that can send a task back, and its scores are kept for a repeated review.
+- A damaged line in a program's trace is skipped and counted; it ended the run before.
+
 ### Added
 
 - The README charts how many of maid's claims are true on real programs, by version of its defaults:
@@ -16,6 +54,8 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   constants where they are used, argument counts, functions that never return, tail calls, whether a function
   loops, and what a fixed address holds (`morefacts.py`). A call line's `{args: ...}` then names only the
   registers the callee reads. Not measured on claims yet.
+- `--max-usd` (default 25): the most a run may spend on a hosted model, counted by the supervisor.
+
 - `maid accuracy sheet --blind`: a grading sheet without the marks or the arm each claim came from, drawn from tasks every arm
   finished, with the key in a second file; `maid accuracy score --key` reads both and checks the accuracy target.
 - `--claims plain` (experimental, off): the writer is asked for single checked facts about functions and their
@@ -42,6 +82,9 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Fixed
 
+- Confined runs with a hosted model: the run was refused its own endpoint, a gateway given as `--endpoint` was
+  ignored, and a ChatGPT sign-in used a request form that flow does not take. An endpoint on another machine
+  named by `$MAID_ENDPOINT` or as `--endpoint=URL` was not reachable from inside.
 - True rule-made claims that name a Microsoft C++ import (`?flush@?$basic_ostream@...`) were refused, because the gate
   read only the end of the name. This cost one small Windows tool 33 facts.
 - An argument note no longer says a register still holds the value it was copied from when that register was
@@ -197,10 +240,9 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 - Model servers other than llama-server: the context size is read from `/v1/models` (`max_model_len`)
   when there is no `/props`, and a request field a stricter server refuses (`cache_prompt`,
   `chat_template_kwargs`) is left out and the request sent again.
-- `--judge-abstain on|off`: the abstaining judge as a recorded run setting instead of an environment
-  variable. `--ledger-disputes off` keeps judge disputes out of the refuted ledger. `--values on`
-  gives each function task a `values.view` record computed by symbolic execution. All three are off
-  or unchanged by default; `bench/ab/ab.sh` runs the A/B arms that measure them.
+- `--ledger-disputes off` keeps judge disputes out of the refuted ledger. `--values on` gives each
+  function task a `values.view` record computed by symbolic execution. Both are off or unchanged by
+  default; `bench/ab/ab.sh` runs the A/B arms that measure them.
 - `maid gatebench`: mutates a run's true rule claims and counts what the validator and the symbolic
   checks still pass. `--replay-dir DIR`: a recorded run (`--record-dir`) replayed with no model.
 - Four more shapes in the symbolic checker: the compare argument that holds the caller's input, "the
@@ -228,9 +270,6 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   with a stated guarantee on held-out graded claims (docs/CALIBRATION.md).
 - `--reason-first`: the author reasons in plain text before writing each JSON step.
 
-- `--author-votes N`: self-consistency voting for the writer. Each claim batch is asked for N - 1
-  more times at a higher temperature; a behaviour, identity or hypothesis claim is kept only if at
-  least half the answers make it. Default 1.
 - `integrations/ghidra/maid_decompile.py`: runs Ghidra headless and writes the `--decompiled`
   export, with clear exit codes when Ghidra or Java is missing or Ghidra fails.
 - `bench/selfplay/selfplay.py --runs NAME` for A/B arms, `run --decompile`, and a "role claims" line
@@ -249,8 +288,6 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 - Two graded runs on today's code: the 4B (39 of 45 kept claims true) and the 9B (64 of 68).
 - `bench/probe/`: activation dump and linear truth-probe fit for the 4B (needs torch on the GPU
   machine; not yet run). `bench/heldout/`: four programs nothing in maid was tuned on.
-- `MAID_MAX_CLAIM_WORDS=N` (an experiment, off by default): a model claim of more than N words is
-  sent back once to be cut to one fact.
 
 ### Changed
 
@@ -293,7 +330,7 @@ The first release. Static analysis only: maid never runs the file it analyses.
 - Every claim cites evidence records by ID with an exact quote; a validator checks each quote,
   address and name against the record, twice (when the claim is made and at review).
 - Rules write the mechanical claims; the model only interprets. A second model can judge the
-  interpretive claims (`--judge-endpoint`), with `--judge-votes N`; an adversarial critic and
+  interpretive claims (`--judge-endpoint`); an adversarial critic and
   specialist reviewers (crypto, network, vulnerability, anti-analysis) can downgrade them.
 - A ledger keeps refuted claims refuted unless new evidence reopens them; a local knowledge base
   of known functions can name library code, or abstain.

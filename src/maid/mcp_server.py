@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from . import __version__
-from .authority import NoTerminal, Refused, fence, is_local, require_user
+from .authority import NoTerminal, Refused, fence, local_url, require_user
 from .binary import Binary, UnsupportedBinary, open_binary
 from .board import STATES, Board
 from .coordinator import Coordinator
@@ -199,9 +199,10 @@ class Server:
     # ------------------------------------------------------------------ tools
     def open(self, args: dict) -> dict:
         path = os.path.realpath(os.path.expanduser(str(args["path"])))
-        roots = [os.path.realpath(os.path.expanduser(r)) for r in os.environ.get("MAID_ROOTS", "").split(os.pathsep) if r]
+        from .confine import mcp_roots
+        roots = mcp_roots()
         if roots and not any(path == r or path.startswith(r.rstrip(os.sep) + os.sep) for r in roots):
-            raise ToolError("path is outside MAID_ROOTS")  # the user's allowlist of sample folders
+            raise ToolError("path is outside the folders in MAID_MCP_ROOTS (or MAID_ROOTS)")  # the user's allowlist of sample folders
         try:
             b = open_binary(path)
         except (UnsupportedBinary, OSError) as e:
@@ -273,8 +274,14 @@ class Server:
                        "judge_provider": default_endpoint(judge_provider) if judge_provider in HOSTED else None}
         for k, url in [*((k, args.get(k)) for k in ("endpoint", "fallback_endpoint", "judge_endpoint")),
                        *hosted_urls.items()]:
-            if url and not is_local(url):
+            if not url:
+                continue
+            here = local_url(url)
+            if here is None or here != url and not url.lower().startswith("http://"):
+                # not on this machine, or an https name, which cannot be swapped for the address that was checked
                 require_user("remote-endpoint", f"MCP dissect {k}={url}", NoTerminal(), for_=url)
+            elif k.endswith("endpoint"):  # the call's own; a provider's address is the user's setting
+                args = {**args, k: here}
         s = self._session(args)
         if s.run and s.run["thread"].is_alive():
             raise ToolError("a dissection is already running on this binary; see maid_board")

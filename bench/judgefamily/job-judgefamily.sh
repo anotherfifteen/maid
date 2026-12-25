@@ -7,7 +7,8 @@
 #   granite4 - Granite 4.0 H-Tiny Q4_K_M (IBM)          $JM/granite-4.0-h-tiny-Q4_K_M.gguf
 #   qwen9b   - the stock Qwen3.5-9B (the self-judge baseline, today's code), $QWEN9B_GGUF
 # Banks: hb9-* / hb4-* (held-out, 9B and 4B claims) in banks/ beside this file, plus the five graded combo
-# banks in the repo. Every arm uses --judge-votes 3, so each claim gets a vote share (a graded score).
+# banks in the repo. Each claim gets the whole-code judge's score. The 2026-12 run used the first judge with
+# three votes a claim (docs/DECISIONS.md), an option that is gone.
 # Needs: maid at feat/cross-family-judge (or main once landed), the held-out builds
 # ($E/heldout/build from bench/heldout/build.sh), the models from fetch-judges.sh (no network here).
 # Resumable: a finished replay file is skipped; a model that is missing or will not serve is skipped.
@@ -24,7 +25,7 @@ replay() {  # arm bank-jsonl bank-db binary
   [ -s "$o" ] && return 0
   [ -f "$4" ] || { log "judgefamily $1: missing $4"; return 0; }
   $PY -m maid accuracy replay "$2" --db "$3" --binary "$4" --model openai --endpoint http://127.0.0.1:8081/v1 \
-      --judge-votes 3 --out "$o.part" > "${o%.jsonl}.log" 2>&1 && mv "$o.part" "$o"
+      --out "$o.part" > "${o%.jsonl}.log" 2>&1 && mv "$o.part" "$o"
 }
 for arm in gemma4 granite4 qwen9b; do
   case $arm in

@@ -617,7 +617,8 @@ striking; computed call arguments and return values given to the writer as evide
 disputes kept out of the ledger of refuted claims; and prompt sizes for models with more
 context than 16K tokens. Each was added as a switch that is off by default, because each changes what
 the writer writes or the judge decides, and that needs a graded run\src{DEC}. The next section
-reports the graded runs that followed.
+reports the graded runs that followed. The judge that answers ``not shown'' was never measured and has
+since been removed; the mark described there does its work.
 
 \section{Second Round: Real Tools the System Had Not Seen}
 \label{sec:real}
@@ -653,7 +654,8 @@ smaller than the first test promised.
 a claim the reader may lean on. On 18 generated programs such claims were true 68 times in 70, and
 those between the two cuts 41 in 50. On eight real tools it was 87 of 96 (91\%, 83--95\%) against 44 of 64
 (69\%), 22 points apart (7 to 35)\src{ACC}. With every borderline verdict counted as false the sure claims are 83 of
-96 (86\%). The mark is a rate, not a proof.
+96 (86\%). The mark is a rate, not a proof, and is given only when the judge is the model file it
+was measured on\src{DEC}.
 
 \textbf{Repair failed.} Asked to rewrite its own doubtful claims from the whole function, the 9B
 mended 21 of 23 false ones and broke 8 of 57 true ones, which the judge did not notice. The
@@ -996,7 +998,7 @@ sections of ACC, are later: they are in main from \texttt{b4639d3}. The sources 
 \item[REV] \path{docs/REVIEW-2.md}.
 \item[REV3] \path{docs/REVIEW-3.md}: findings F1, F3, F4 and F14, each with the fixture that reproduces it.
 \item[RUL] \path{docs/paper/data/heldout-rules-graded.jsonl}; summarised in ACC, ``After the third review''.
-\item[DEC] \path{docs/DECISIONS.md}, ``Accuracy work after the third review'': the mutation bench counts and the switches that are off by default.
+\item[DEC] \path{docs/DECISIONS.md}, ``Accuracy work after the third review'': the mutation bench counts and the switches that are off by default; ``What the whole-code judge's score may be used for'' and ``Four experiments removed'' (25 December).
 \item[ARCH] \path{docs/ARCHITECTURE.md}.
 \item[R] \texttt{wc -l} over \path{src/**/*.py}.
 \end{description}

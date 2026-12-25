@@ -21,6 +21,7 @@ then traced (trace.py). Everything here is recorded in the audit log.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -80,9 +81,17 @@ def trusted_list() -> list[dict]:
     return _load()
 
 
-def trust(binary, terminal: Terminal | None = None, note: str = "") -> dict:
-    """Mark this file as trusted, after a code typed on the terminal. Refused if a malware signal matches."""
-    blocks = deny_reasons(binary)
+def file_sha256(path: str) -> str:
+    """The file's hash, read in pieces and not parsed: what the supervisor may do with a sample."""
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def trust(binary, terminal: Terminal | None = None, note: str = "", blocks: list[str] | None = None) -> dict:
+    """Mark this file as trusted, after a code typed on the terminal. Refused if a malware signal matches.
+    blocks: the signals, when the caller looked for them already (`maid trust add`, in a confined process)."""
+    if blocks is None:
+        blocks = deny_reasons(binary)
     if blocks:
         authority.audit("refused", ACTION, f"{binary.sha256[:16]}: {'; '.join(blocks)}", authority.CODE)
         raise Refused("maid will not trust this file: " + "; ".join(blocks))
@@ -175,8 +184,8 @@ def static_flags(binary) -> list[str]:
     return out
 
 
-def deny_reasons(binary) -> list[str]:
-    """Signals that override any trust: a program matching one is never run outside the sandbox."""
+def file_signals(binary) -> list[str]:
+    """The malware signals that need only the file's path and hash, not its contents parsed."""
     out = []
     path = getattr(binary, "path", None)
     if not path or not os.path.isfile(path):
@@ -192,8 +201,12 @@ def deny_reasons(binary) -> list[str]:
     hit = known_malware(binary.sha256)
     if hit:
         out.append(hit)
-    out += static_flags(binary)
     return out
+
+
+def deny_reasons(binary) -> list[str]:
+    """Signals that override any trust: a program matching one is never run outside the sandbox."""
+    return file_signals(binary) + static_flags(binary)
 
 
 def decide(binary, risky: bool = True) -> Decision:

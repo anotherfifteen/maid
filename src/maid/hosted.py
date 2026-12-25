@@ -24,8 +24,7 @@ What differs, and why:
   the user's confirmation (the `remote-endpoint` grant, authority.py) before the first request and
   prints EGRESS_WARNING. OpenAI requests are sent with store=false.
 - No temperature or seed: current Claude models reject sampling parameters, and OpenAI's reasoning
-  models ignore or reject them. Runs are not bit-for-bit repeatable; self-consistency samples
-  (--author-votes) differ by the model's own sampling.
+  models ignore or reject them. Runs are not bit-for-bit repeatable.
 - Thinking is on (it cannot be turned off on Claude Opus 5.5); `--effort` sets how much. The
   plain-text reason-first step (--reason-first) is skipped: the model already reasons first.
 - The schemas are adapted (adapt_schema): providers do not enforce some keywords maid uses
@@ -261,6 +260,12 @@ class HostedModel(OpenAICompatModel):
         if relay:  # a confined run (confine.py): the supervisor holds the key and adds it
             self.base_url, self._custom_base, self._relay = relay, True, True
 
+    def _key(self) -> str | None:
+        """The API key; in a confined run the relay's own token, which the supervisor swaps for the key."""
+        if getattr(self, "_relay", False):
+            return os.environ.get("MAID_API_KEY") or "confined"
+        return os.environ.get(self.key_env) or saved_key(self.provider)
+
     # --- the server-side helpers llama-server has and a hosted API does not
     def props(self) -> dict | None:
         return None
@@ -306,8 +311,7 @@ class HostedModel(OpenAICompatModel):
         return None
 
     def _chat(self, messages: list[dict], schema: dict, max_tokens: int | None = None, retry: bool = True,
-              kind: str = "act", meta: dict | None = None, purpose: str = "author", seed: int | None = None,
-              temperature: float | None = None) -> dict:
+              kind: str = "act", meta: dict | None = None, purpose: str = "author") -> dict:
         sent, wrapped = adapt_schema(schema, self.provider)
         budget = (max_tokens or self.max_tokens) + THINK_ROOM
         t0 = time.monotonic()
@@ -388,7 +392,7 @@ class AnthropicModel(HostedModel):
 
     def _make_client(self):
         sdk = self._sdk()
-        key = "confined" if getattr(self, "_relay", False) else os.environ.get(self.key_env) or saved_key(self.provider)
+        key = self._key()
         kw: dict = {"max_retries": SDK_RETRIES, "timeout": self.timeout}
         if key:
             kw["api_key"] = key
@@ -454,7 +458,7 @@ class OpenAIModel(HostedModel):
         """An API key ($OPENAI_API_KEY, then one saved by `maid login openai`) wins; without one, a
         saved Sign in with ChatGPT is used."""
         sdk = self._sdk()
-        key = "confined" if getattr(self, "_relay", False) else os.environ.get(self.key_env) or saved_key(self.provider)
+        key = self._key()
         if not key and not self._custom_base:
             from . import chatgpt_login
             try:
@@ -466,6 +470,8 @@ class OpenAIModel(HostedModel):
         if not key:
             raise ModelUnavailable(f"--provider openai needs {self.key_env} in the environment, a key "
                                    "saved with `maid login openai`, or `maid login openai --chatgpt`")
+        if getattr(self, "_relay", False):  # the supervisor says whose sign-in pays, and renews it
+            self.chatgpt = os.environ.get("MAID_RELAY_CHATGPT") == "1"
         kw: dict = {"api_key": key, "max_retries": SDK_RETRIES, "timeout": self.timeout}
         if self._custom_base:
             kw["base_url"] = self.base_url
@@ -473,7 +479,7 @@ class OpenAIModel(HostedModel):
 
     def client(self):
         """A ChatGPT access token lasts about an hour: a run longer than that gets a renewed one."""
-        if self._client is not None and self.chatgpt:
+        if self._client is not None and self.chatgpt and not getattr(self, "_relay", False):
             from . import chatgpt_login
             try:
                 tok = chatgpt_login.access_token()

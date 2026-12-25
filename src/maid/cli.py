@@ -15,6 +15,7 @@ from .coverage import compute
 from .db import connect
 from .heuristic import HeuristicModel
 from .llm import DEFAULT_MODEL, FallbackModel, OpenAICompatModel
+from .relay import DEFAULT_MAX_USD
 from .report import _model_lines, collect, write
 from .roles import ROLES
 from .worker import Worker
@@ -97,16 +98,9 @@ def _same_judge(args) -> bool:
     return same_place and (getattr(args, "judge_model_name", None) or name) == name
 
 
-def _votes(model, args):
-    """The judge's vote count travels with the model that judges (verify.judge_claims reads it), and the
-    writer's self-consistency sample count with the model that writes (vote.py, agent.run_agent)."""
+def _settings(model, args):
+    """Settings that travel with the model that answers: on it, and on each model a fallback wrapper holds."""
     if model is not None:
-        model.judge_votes = max(1, getattr(args, "judge_votes", 1) or 1)
-        model.author_votes = max(1, min(9, getattr(args, "author_votes", 1) or 1))
-        abstain = getattr(args, "judge_abstain", None)
-        if abstain in ("on", "off"):  # the judging model answers, so the setting sits on it and on each
-            for m in (model, *getattr(model, "models", ())):  # model a fallback wrapper holds
-                m.judge_abstain = abstain == "on"
         style = getattr(args, "judge_style", None)
         if style in ("code", "cited"):
             for m in (model, *getattr(model, "models", ())):
@@ -122,7 +116,7 @@ def _votes(model, args):
 
 
 def _model(args):
-    return _votes(_author_model(args), args)
+    return _settings(_author_model(args), args)
 
 
 def _reason_first(args) -> bool:
@@ -191,7 +185,7 @@ def _judge_model(args):
     _allow_remote("judge-endpoint" if args.judge_endpoint else "endpoint", args.judge_endpoint or args.endpoint)
     same = jp == getattr(args, "provider", "local")
     name = args.judge_model_name or (args.model_name if same else None)
-    return _votes(make_model(jp, name, args.judge_endpoint or args.endpoint,
+    return _settings(make_model(jp, name, args.judge_endpoint or args.endpoint,
                              api_key=os.environ.get("MAID_JUDGE_API_KEY") or os.environ.get("MAID_API_KEY"),
                              effort=getattr(args, "effort", None) or "medium"), args)
 
@@ -254,10 +248,8 @@ def _workers(spec: str | None) -> dict[str, int]:
 
 # model options a worker process takes over from `maid run --procs`; the big-model pass is not one
 # of them (it is the rollup's, run in this process, and needs the user's confirmation once)
-_PROC_OPTS = ("model", "provider", "endpoint", "model_name", "model_seed", "judge", "symbolic", "judge_votes",
-              "judge_abstain", "judge_style",
-              "author_votes", "judge_endpoint",
-              "judge_model_name",
+_PROC_OPTS = ("model", "provider", "endpoint", "model_name", "model_seed", "judge", "symbolic", "judge_style",
+              "judge_endpoint", "judge_model_name",
               "fallback_endpoint", "fallback_model_name", "model_wait", "lease")
 
 
@@ -328,9 +320,13 @@ def _dynamic(args, binary, log) -> tuple[dict, object]:
 
 
 def cmd_trust(args) -> int:
+    """`add` and `remove` only hash the file here, outside the fence. What parses it (`check`, and the
+    malware signs `add` looks for) runs in a confined process, as an analysis does."""
     import time
+    from types import SimpleNamespace
+
+    from . import confine, risk
     from .authority import Refused
-    from . import risk
     if args.action == "list":
         for r in risk.trusted_list():
             print(f"{r['sha256']}  {r.get('name', '?')}  added {time.strftime('%Y-%m-%d', time.localtime(r['added']))}"
@@ -340,22 +336,50 @@ def cmd_trust(args) -> int:
         print("maid trust: name the program file", file=sys.stderr)
         return 2
     if args.action == "remove":
-        what = open_binary(args.target).sha256 if os.path.isfile(args.target) else args.target
+        what = risk.file_sha256(args.target) if os.path.isfile(args.target) else args.target
         n = risk.untrust(what)
         print(f"removed {n} trusted file(s)")
         return 0 if n else 1
-    b = open_binary(args.target)
     if args.action == "check":
-        print(json.dumps(risk.decide(b, risky=False).as_dict(), indent=1))
+        print(json.dumps(risk.decide(open_binary(args.target), risky=False).as_dict(), indent=1))
         return 0
+    if args.action == "signals":  # the confined half of `add`
+        try:
+            found = risk.static_flags(open_binary(args.target))
+        except UnsupportedBinary as e:
+            found = [str(e)]
+        for why in found:
+            print(f"maid: {why}", file=sys.stderr)
+        return SIGNS_FOUND if found else 0
+    target = SimpleNamespace(path=args.target, sha256=risk.file_sha256(args.target))
+    blocks = risk.file_signals(target)
+    look = argparse.Namespace(**{**vars(args), "action": "signals"})
+    if not blocks:
+        if confine.wanted(look):
+            rc = confine.launch(look, ["--max-memory", str(args.max_memory), "trust", "signals", args.target])
+            if rc == SIGNS_FOUND:
+                blocks = ["maid's triage found signs of malware or could not read it (above)"]
+            elif rc:
+                print(f"refused: the file could not be checked for signs of malware (exit {rc})", file=sys.stderr)
+                return 2
+        else:
+            try:
+                blocks = risk.static_flags(open_binary(args.target))
+            except UnsupportedBinary as e:
+                blocks = [str(e)]
     try:
-        rec = risk.trust(b, note=args.note or "")
+        if risk.file_sha256(args.target) != target.sha256:
+            raise Refused("the file changed while it was checked")
+        rec = risk.trust(target, note=args.note or "", blocks=blocks)
     except Refused as e:
         print(f"refused: {e}", file=sys.stderr)
         return 2
     print(f"trusted {rec['name']} (sha256 {rec['sha256']}): `maid run {args.target} --no-risky` may now run it, "
           "confined, to check claims")
     return 0
+
+
+SIGNS_FOUND = 5  # exit code of `maid trust signals`: this file shows signs of malware
 
 
 def cmd_trace(args) -> int:
@@ -1564,6 +1588,11 @@ def main(argv: list[str] | None = None) -> int:
                         default=os.environ.get("MAID_EFFORT", "medium"),
                         help="hosted providers only: how much the model thinks before it answers (default "
                              "medium, or $MAID_EFFORT; openai takes low, medium or high)")
+        sp.add_argument("--max-usd", type=float, default=float(os.environ.get("MAID_MAX_USD", DEFAULT_MAX_USD)),
+                        help="hosted providers only: the most this run may cost, counted outside the confined "
+                             f"analysis from the provider's usage at list prices (default {DEFAULT_MAX_USD:g}, or "
+                             "$MAID_MAX_USD). At the limit the rest of the run uses the rules alone. Not "
+                             "applied with --no-confine or to a ChatGPT plan")
         sp.add_argument("--strict", action="store_true", help="judge every claim (same as --judge all)")
         sp.add_argument("--judge", choices=["off", "interpretive", "all"],
                         help="entailment check in review; default: interpretive with a local model, off with a hosted "
@@ -1589,13 +1618,6 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--synth-endpoint", help="a larger model for the final summary only (the big-model pass); "
                                                  "needs your confirmation every run (maid grant big-model-pass)")
         sp.add_argument("--synth-model-name")
-        sp.add_argument("--judge-votes", type=int, default=int(os.environ.get("MAID_JUDGE_VOTES", "1")),
-                        help="ask the judge this many times (claims in another order) and strike a claim only "
-                             "when every answer disputes it (default 1, or $MAID_JUDGE_VOTES)")
-        sp.add_argument("--author-votes", type=int, default=int(os.environ.get("MAID_AUTHOR_VOTES", "1")),
-                        help="self-consistency: ask the writer this many times for each claim batch and keep a "
-                             "behaviour, identity or hypothesis claim only when at least half the answers make "
-                             "it (1 to 9; default 1, or $MAID_AUTHOR_VOTES; 3 costs about 3x the writer's time)")
         sp.add_argument("--judge-endpoint", default=os.environ.get("MAID_JUDGE_ENDPOINT"),
                         help="OpenAI-compatible endpoint of a second model that judges claims")
         sp.add_argument("--judge-model-name", default=os.environ.get("MAID_JUDGE_MODEL"))
@@ -1640,12 +1662,6 @@ def main(argv: list[str] | None = None) -> int:
                         help="code (default): the judge reads the whole function and maid uses how sure it is, when "
                              "the server returns token probabilities. cited: it reads the cited lines and writes a "
                              "reason and a verdict, as before (docs/ACCURACY.md, iteration 10; $MAID_JUDGE_STYLE)")
-        sp.add_argument("--judge-abstain", choices=["on", "off"],
-                        default={"1": "on", "true": "on", "yes": "on", "on": "on"}.get(
-                            os.environ.get("MAID_JUDGE_ABSTAIN", "").strip().lower(), "off"),
-                        help="on: the judge answers supported, contradicted or not shown, and only a shown "
-                             "contradiction strikes a claim; a claim it calls not shown stays, marked unjudged. "
-                             "off (default): supported or not, and 'not' strikes (docs/ACCURACY.md, iteration 7)")
         sp.add_argument("--values", choices=["on", "off"],
                         help="on (default with a local model): each function task also gets a values.view record computed by symbolic "
                              "execution (what each call receives and from where, the stack buffers written, the "
@@ -1935,7 +1951,8 @@ def main(argv: list[str] | None = None) -> int:
         a.parallel, a.kv_type))
 
     tr = sub.add_parser("trust", help="mark a program you know as trusted, so --no-risky may run it confined")
-    tr.add_argument("action", choices=["add", "list", "remove", "check"])
+    tr.add_argument("action", choices=["add", "list", "remove", "check", "signals"],
+                    metavar="{add,list,remove,check}")
     tr.add_argument("target", nargs="?", default="", help="the program file (remove: the file or its sha256)")
     tr.add_argument("--note", help="add: why you trust it, kept with the record")
     tr.set_defaults(fn=cmd_trust)
@@ -2002,10 +2019,14 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as e:
             print(f"maid: {e}", file=sys.stderr)
             return 2
+    if getattr(args, "max_usd", None) is not None and not args.max_usd >= 0:  # NaN too
+        print("maid: --max-usd: give a number of dollars, 0 or more", file=sys.stderr)
+        return 2
     if getattr(args, "record_dir", None):  # read by llm.record; --procs workers inherit it
         from .llm import RECORD_ENV
         os.environ[RECORD_ENV] = os.path.abspath(args.record_dir)
-    from . import confine
+    from . import confine, unsafe
+    unsafe.settle(json.loads(os.environ[confine.ENV_INSIDE]).get("memory_safe", "on") if confine.inside() else None)
     if args.memory_safe not in ("on", "off", "off-flagged"):
         print(f"maid: --memory-safe {args.memory_safe}: use on, off or off-flagged", file=sys.stderr)
         return 2
@@ -2021,7 +2042,6 @@ def main(argv: list[str] | None = None) -> int:
                 return rc
     elif confine.wanted(args):
         if args.memory_safe != "on":  # ask before the fence is built, without parsing the sample out here
-            from . import unsafe
             from .authority import Refused
             try:
                 unsafe.turn_off(args.memory_safe, "let C/C++ backends (" + (", ".join(unsafe.available())

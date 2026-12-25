@@ -16,9 +16,9 @@ the grant key and audit log, saved API keys, the network. The confined process g
   macOS (sandbox-exec): a deny-by-default profile with the same file view, no network but the
   supervisor's relay ports, no process execution except Python itself.
 
-The model server is reached through the supervisor: a relay per endpoint (supervisor side: HTTP
-proxy on a Unix socket that adds the API key; confined side: a loopback listener on the endpoint's
-own port). User-only actions (authority.py) are asked of the supervisor over a second socket, which
+The model server is reached through the supervisor: a relay per endpoint (supervisor side: relay.py,
+which forwards only the requests maid makes and adds the API key; confined side: a loopback listener on
+the endpoint's own port). User-only actions (authority.py) are asked of the supervisor over a second socket, which
 shows the prompt on its terminal and keeps the audit log. If confinement cannot be set up, nothing
 runs: `--no-confine` (or MAID_NO_CONFINE=1) runs unconfined, with a warning.
 
@@ -30,25 +30,42 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import shutil
 import socket
+import stat
 import struct
 import sys
 import tempfile
 import threading
+from collections import deque
 from urllib.parse import urlsplit
+
+from . import relay
 
 ENV_INSIDE = "MAID_CONFINED"  # set in the confined process: {"relays": [...], "broker": path, ...}
 ENV_OFF = "MAID_NO_CONFINE"
 
 # commands that never read sample bytes, or have their own confinement (sandbox ingest, serve's caps)
 UNCONFINED = frozenset({"serve", "trust", "grant", "audit", "doctor", "sandbox", "login", "logout", "frontier"})
+# the `maid trust` actions that parse the file; add, list and remove hash it or read the list
+TRUST_READS = frozenset({"check", "signals"})
 # argparse destinations the confined process may write (a folder, or the folder of a file)
 WRITE_DESTS = frozenset({"out", "db", "runs", "record_dir", "json", "kb"})
+# the commands that teach the knowledge base, and those that only look things up in it
+KB_WRITERS = frozenset({"kb", "feedback"})
+KB_READERS = frozenset({"run", "worker", "bench", "eval", "compare-agents", "diff"})
+# destinations whose value is a word, never a path: a folder of that name here is not an input
+WORD_DESTS = frozenset({"cmd", "action", "provider", "judge_provider", "synth_provider", "model", "model_name",
+                        "judge_model_name", "synth_model_name", "fallback_model_name", "judge", "effort", "agents",
+                        "memory_safe", "symbolic", "judge_style", "trace_evidence", "values", "facts",
+                        "name", "role", "note", "claims", "verdict", "label"})
 # commands that run a trusted program under gdb + unshare: nested namespaces and ptrace stay allowed
 TRACING = frozenset({"trace"})
 LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
-MAX_REQUEST = 64 << 20
+TMP_BYTES = 1 << 30  # /tmp in the fence
+MAX_REQUESTS = 64  # open at once on one relay
+last_budget: relay.Budget | None = None  # what the last launch() in this process spent (maid frontier reads it)
 OFF_WARNING = ("maid: WARNING: --no-confine: the analysis runs as you, with your files, network and "
                "keys in reach. A crafted sample that exploits a parser bug would own this account. Use it "
                "only for files you trust, or inside a disposable VM (docs/CONFINE.md).")
@@ -61,7 +78,8 @@ class ConfineError(Exception):
 def wanted(args) -> bool:
     if os.environ.get(ENV_INSIDE):
         return False
-    if getattr(args, "cmd", None) in UNCONFINED:
+    cmd = getattr(args, "cmd", None)
+    if cmd in UNCONFINED and not (cmd == "trust" and getattr(args, "action", None) in TRUST_READS):
         return False
     if getattr(args, "no_confine", False) or os.environ.get(ENV_OFF) == "1":
         print(OFF_WARNING, file=sys.stderr)
@@ -70,61 +88,219 @@ def wanted(args) -> bool:
 
 
 def tracing(args) -> bool:
-    return args.cmd in TRACING or getattr(args, "risky", True) is False
+    """May this run start the program (gdb, nested namespaces), so that the fence must leave those calls
+    open? Only when the switch is off and the user trusts this exact file: `--no-risky` alone, on a file
+    nobody vouched for, keeps the full filter. The file is hashed here, not parsed."""
+    if args.cmd != "trust" and getattr(args, "risky", True) is not False:
+        return False
+    # where each command names what it runs; `bench` takes a folder of samples, so it is not here
+    names = {"trust": ("target",), "eval": ("stripped",), "compare-agents": ("stripped",), "diff": ("old", "new")}
+    paths = [p for n in names.get(args.cmd, ("binary",)) if isinstance(p := getattr(args, n, None), str)]
+    from . import risk
+    try:
+        if args.cmd == "diff":  # a finished run's database is compared, not run
+            paths = [p for p in paths if not _is_db(p)]
+        shas = [risk.file_sha256(p) for p in paths]
+    except OSError:
+        return False
+    return bool(shas) and all(risk.trusted(s) is not None and risk.known_malware(s) is None for s in shas)
+
+
+def _is_db(path: str) -> bool:
+    with open(path, "rb") as f:
+        return f.read(16) == b"SQLite format 3\0"
 
 
 # ---------------------------------------------------------------------------------------------------
 # What the confined process may see
 
 
+# System folders: an ordinary run's output is never there, and what is there the system put there.
+SYSTEM_DIRS = ("/usr", "/etc", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/boot", "/dev", "/proc", "/sys", "/nix",
+               "/opt/homebrew", "/home/linuxbrew", "/System", "/Library", "/private/etc")
+# Folders of the home folder that hold programs. Hidden ones (settings, keys, start-up files) are refused too.
+HOME_DIRS = ("bin", "Library")
+HOME_OK = (".cache", ".local/share/maid", ".maid")  # hidden folders with room for a run's output below them
+
+
+def _within(p: str, folder: str) -> bool:
+    return p == folder or p.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def _homes() -> set[str]:
+    h = os.path.expanduser("~")
+    return {os.path.normpath(h), os.path.realpath(h)}
+
+
+def _own_dirs() -> list[str]:
+    """maid's state (grant key, trust list, audit log) and saved keys: never written by an analysis."""
+    from .credentials import config_dir
+    state = os.environ.get("MAID_STATE_DIR") or os.path.join(
+        os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "maid")
+    return [os.path.realpath(state), os.path.realpath(config_dir())]
+
+
+def _off_limits(p: str) -> str | None:
+    """Why an analysis never gets write access to this folder, or None."""
+    if _holds_home(p):
+        return "holds your home folder"
+    if any(_within(p, d) for d in SYSTEM_DIRS):
+        return "is a system folder"
+    for d in _own_dirs():
+        if _within(p, d) or _within(d, p):
+            return "holds maid's own keys and records"
+    for home in _homes():
+        if not _within(p, home):
+            continue
+        rel = os.path.relpath(p, home)
+        if any(rel != ok and _within(rel, ok) or rel == ok and ok != ".cache" for ok in HOME_OK) \
+                or rel.split(os.sep)[0].startswith(".maid"):
+            return None
+        if rel.startswith(".") or any(_within(rel, d) for d in HOME_DIRS):
+            return "is where programs keep their settings, keys or start-up files"
+    return None
+
+
+def _trusted_link(folder: str, st: os.stat_result) -> bool:
+    """May maid follow a symbolic link that sits in this folder? A confined analysis can leave links in
+    the folders it could write, so only where none ever could, or where another user made it (root)."""
+    return (st.st_uid == 0 and os.geteuid() != 0) or _off_limits(folder) is not None
+
+
+def resolve(path: str) -> str:
+    """The real path of a file or folder named on the command line. Refuses a link that an earlier
+    confined analysis could have planted in its output folder: followed out here, where maid can reach
+    everything, `out/maid.db -> ~/.config/...` would hand the next analysis that folder. A link whose
+    target lies beside or below it gives nothing away and is followed."""
+    path = os.path.expanduser(path)
+    cur = os.sep if os.path.isabs(path) else os.path.realpath(os.getcwd())
+    parts, links = deque(path.split(os.sep)), []
+    while parts:
+        c = parts.popleft()
+        if c in ("", "."):
+            continue
+        if c == "..":
+            cur = os.path.dirname(cur)
+            continue
+        here = os.path.join(cur, c)
+        try:
+            st = os.lstat(here)
+        except OSError:  # not there (yet), so not a link either
+            cur = here
+            continue
+        if not stat.S_ISLNK(st.st_mode):
+            cur = here
+            continue
+        if len(links) >= 40:
+            raise ConfineError(f"{path} goes through too many symbolic links")
+        links.append((here, cur, _trusted_link(cur, st)))
+        to = os.readlink(here)
+        if os.path.isabs(to):
+            cur = os.sep
+        parts.extendleft(reversed(to.split(os.sep)))
+    for here, folder, trusted in links:
+        if not trusted and not _within(cur, folder):
+            raise ConfineError(f"{here} is a symbolic link to {cur}. An earlier analysis could have left it there to "
+                               "reach that place, so maid does not follow it. If the link is yours, name "
+                               f"{cur} itself; if not, delete the link.")
+    return cur
+
+
+def mcp_roots() -> list[str]:
+    """The folders `maid mcp` may open programs from: $MAID_MCP_ROOTS (or its older name, $MAID_ROOTS)."""
+    v = os.environ.get("MAID_MCP_ROOTS") or os.environ.get("MAID_ROOTS") or ""
+    return [os.path.realpath(os.path.expanduser(r)) for r in v.split(os.pathsep) if r]
+
+
 def _paths(args) -> tuple[list[str], list[str]]:
     """(read-only paths, read-write folders) from the parsed command line."""
     ro, rw = [], []
     for dest, v in sorted(vars(args).items()):
+        if dest in WORD_DESTS:
+            continue
         vals = v if isinstance(v, list) else [v]
         for x in vals:
             if not isinstance(x, str) or not x or "://" in x or "\0" in x:
                 continue
-            p = os.path.realpath(os.path.expanduser(x))
             if dest in WRITE_DESTS:
+                p = resolve(x)
                 folder = p if (os.path.isdir(p) or dest in ("out", "record_dir") and not os.path.splitext(p)[1]) \
                     else os.path.dirname(p)
                 rw.append(folder)
-            elif os.path.exists(p):
+            elif os.path.exists(os.path.expanduser(x)):
+                p = resolve(x)
+                if _holds_home(p):
+                    raise ConfineError(f"the analysis would see all of {p}, which holds your home folder. Name the "
+                                       "file, or a folder of its own.")
                 ro.append(p)
     from .risk import _hash_lists, _pools  # the malware signals deny_reasons reads (memory-safe, trace)
     ro += [os.path.realpath(p) for p in [*_hash_lists(), *_pools()] if os.path.exists(p)]
     if args.cmd == "mcp":  # the client names binaries at run time: give it the roots the user chose
-        roots = os.environ.get("MAID_MCP_ROOTS") or os.getcwd()
-        ro += [os.path.realpath(r) for r in roots.split(os.pathsep) if r and os.path.isdir(r)]
+        roots = mcp_roots()
+        for r in roots or [os.path.realpath(os.getcwd())]:
+            if _holds_home(r):
+                raise ConfineError(("$MAID_MCP_ROOTS names " if roots else "maid mcp was started in ") + r +
+                                   ", which holds your home folder: the server would see all of it. Set MAID_MCP_ROOTS "
+                                   "to the folders with the programs to analyse, separated by " + os.pathsep)
+            if os.path.isdir(r):
+                ro.append(r)
         from .mcp_server import _home
-        rw.append(os.path.realpath(_home()))
-    if args.cmd in ("run", "worker", "kb", "feedback", "bench", "eval", "compare-agents", "diff"):
+        rw.append(resolve(_home()))
+    if args.cmd in KB_WRITERS or args.cmd in KB_READERS:
         from .kb import path as kb_path
-        kb = getattr(args, "kb", None) or kb_path()
-        rw.append(os.path.dirname(os.path.realpath(os.path.expanduser(kb))))
+        kb = resolve(getattr(args, "kb", None) or kb_path())
+        if args.cmd in KB_WRITERS:
+            rw.append(os.path.dirname(kb))
+        elif os.path.isfile(kb):  # an analysis looks functions up in it; what it writes would be believed later
+            ro.append(kb)
     return _dedupe(ro), _dedupe(rw)
 
 
 def _dedupe(paths: list[str]) -> list[str]:
     out: list[str] = []
-    for p in sorted(set(paths), key=len):
-        if not any(p == q or p.startswith(q.rstrip(os.sep) + os.sep) for q in out):
+    for p in sorted(set(paths), key=lambda p: (len(p), p)):  # the same order in every process
+        if not any(_within(p, q) for q in out):
             out.append(p)
     return out
 
 
 def _check_writable(rw: list[str]) -> None:
     for p in rw:
-        if _holds_home(p):
-            raise ConfineError(f"the analysis would get write access to {p}, which holds your home folder. "
+        why = _off_limits(p)
+        if why:
+            raise ConfineError(f"the analysis would get write access to {p}, which {why}. "
                                "Name an output folder of its own (--out DIR / --db DIR/maid.db).")
         os.makedirs(p, exist_ok=True)
 
 
+def _keep_readonly(rw: list[str], python: list[str]) -> list[str]:
+    """What stays read-only inside a writable folder: the code maid itself runs from and a git
+    repository's hooks and settings, which would run outside the fence later. Only something directly in
+    the folder can be held in place (a folder further down can be renamed away), so anything deeper is
+    refused."""
+    keep = []
+    for p in rw:
+        for q in python:
+            if _within(p, q):
+                raise ConfineError(f"the analysis would get write access to {p}, inside {q}, which Python loads code "
+                                   "from. Name an output folder of its own (--out DIR / --db DIR/maid.db).")
+            if _within(q, p):
+                if os.path.dirname(q) != p:
+                    raise ConfineError(f"the analysis would get write access to {p}, which holds the code Python runs "
+                                       f"({q}). Name an output folder of its own (--out DIR / --db DIR/maid.db).")
+                keep.append(q)
+        if ".git" in p.split(os.sep):
+            raise ConfineError(f"the analysis would get write access to {p}, inside a git repository's own folder")
+        git = os.path.join(p, ".git")
+        if os.path.lexists(git):
+            if os.path.islink(git):
+                raise ConfineError(f"{git} is a symbolic link; maid cannot keep it read-only during the analysis")
+            keep.append(git)
+    return sorted(set(keep))
+
+
 def _holds_home(p: str) -> bool:
-    home = os.path.realpath(os.path.expanduser("~"))
-    return p == home or home.startswith(p.rstrip(os.sep) + os.sep)
+    return any(_within(home, p) for home in _homes())
 
 
 def _python_paths() -> list[str]:
@@ -168,9 +344,33 @@ _DENY_X86_64 = {
     "open_tree": 428, "move_mount": 429, "fsopen": 430, "fsconfig": 431, "fsmount": 432, "fspick": 433,
     "mount_setattr": 442,
 }
+_SOCKET, _SOCKETPAIR = 41, 53
+_AF_UNIX, _AF_INET, _AF_INET6, _AF_NETLINK = 1, 2, 10, 16
 _TRACE_NEEDS = {"ptrace", "unshare", "mount", "process_vm_readv", "personality", "setns"}
 _CLONE, _CLONE3 = 56, 435
 _NS_FLAGS = 0x7E020080  # CLONE_NEWNS|NEWCGROUP|NEWUTS|NEWIPC|NEWUSER|NEWPID|NEWNET|NEWTIME
+
+
+def _socket_rules() -> list[tuple[int, int, int, int]]:
+    """Sockets an analysis may open: Unix, TCP and UDP (the relays), and the netlink kind that lists
+    interfaces. Every other family and protocol is kernel code it has no use for (many are modules that
+    load on the first socket). Entered with the syscall number loaded; falls out below only for a call
+    that is neither socket nor socketpair."""
+    LD, JEQ, RET, ALLOW, EAFNOSUPPORT = 0x20, 0x15, 0x06, 0x7FFF0000, 0x00050061
+    FAMILY, PROTOCOL = 16, 32  # where arguments 0 and 2 sit in struct seccomp_data
+    rules = [  # (label, code, value, where to go if equal, where to go if not); None: the next line
+        ("", JEQ, _SOCKETPAIR, None, "socket?"),
+        ("", LD, FAMILY, None, None), ("", JEQ, _AF_UNIX, "allow", "refuse"),
+        ("socket?", JEQ, _SOCKET, None, "end"),
+        ("", LD, FAMILY, None, None), ("", JEQ, _AF_UNIX, "allow", None), ("", JEQ, _AF_INET, "ip", None),
+        ("", JEQ, _AF_INET6, "ip", None), ("", JEQ, _AF_NETLINK, None, "refuse"),
+        ("", LD, PROTOCOL, None, None), ("", JEQ, 0, "allow", "refuse"),  # 0: NETLINK_ROUTE
+        ("ip", LD, PROTOCOL, None, None), ("", JEQ, 0, "allow", None), ("", JEQ, 6, "allow", None),
+        ("", JEQ, 17, "allow", "refuse"),
+        ("allow", RET, ALLOW, None, None), ("refuse", RET, EAFNOSUPPORT, None, None)]
+    at = {label: i for i, (label, *_) in enumerate(rules) if label} | {"end": len(rules)}
+    return [(code, at[t] - i - 1 if t else 0, at[f] - i - 1 if f else 0, value)
+            for i, (_, code, value, t, f) in enumerate(rules)]
 
 
 def seccomp_program(trace: bool = False) -> bytes | None:
@@ -188,6 +388,7 @@ def seccomp_program(trace: bool = False) -> bytes | None:
     for nr in deny:
         ins += [(JEQ, 0, 1, nr), (RET, 0, 0, EPERM)]
     if not trace:
+        ins += _socket_rules()
         # clone3 hides its flags in memory a filter cannot read: ENOSYS makes libc fall back to clone
         ins += [(JEQ, 0, 1, _CLONE3), (RET, 0, 0, ENOSYS),
                 (JEQ, 0, 3, _CLONE), (LD_W_ABS, 0, 0, 16), (JSET, 0, 1, _NS_FLAGS), (RET, 0, 0, EPERM)]
@@ -200,7 +401,8 @@ def seccomp_program(trace: bool = False) -> bytes | None:
 
 
 def bwrap_argv(bwrap: str, ro: list[str], rw: list[str], state: list[tuple[str, str]], run_dir: str,
-               cwd: str, seccomp_fd: int | None, trace: bool) -> list[str]:
+               cwd: str, seccomp_fd: int | None, trace: bool, keep: list[str] | None = None) -> list[str]:
+    """keep: files and folders inside a writable folder that stay read-only (_keep_readonly)."""
     home = os.path.realpath(os.path.expanduser("~"))
     a = [bwrap, "--unshare-all", "--unshare-user", "--die-with-parent", "--new-session", "--cap-drop", "ALL",
          "--hostname", "maid", "--ro-bind", "/usr", "/usr"]
@@ -213,15 +415,23 @@ def bwrap_argv(bwrap: str, ro: list[str], rw: list[str], state: list[tuple[str, 
               "/etc/group", "/etc/alternatives"):
         if os.path.exists(f):
             a += ["--ro-bind", f, f]
-    a += ["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", home, "--dir", "/run/maid/state"]
+    # the scratch folders live in memory: each gets a size, and the rest of the root is closed at the end
+    def tmpfs(path: str, size: int) -> list[str]:
+        return [*(["--size", str(size)] if sized else []), "--tmpfs", path]
+    sized = _bwrap_has(bwrap, "--size")
+    a += ["--dev", "/dev", *tmpfs("/dev/shm", 64 << 20), *([] if trace else ["--remount-ro", "/dev"]), "--proc", "/proc",
+          *tmpfs("/tmp", TMP_BYTES), *tmpfs(home, 64 << 20), "--dir", "/run/maid/state"]
     for p in ro:
         a += ["--ro-bind", p, p]
     for p in rw:
         a += ["--bind", p, p]
+    for p in keep or []:
+        a += ["--ro-bind", p, p]
     for src, name in state:
         a += ["--ro-bind", src, f"/run/maid/state/{name}"]
     a += ["--bind", run_dir, "/run/maid/io", "--dir", cwd, "--chdir", cwd]
-    if not trace:
+    if not trace:  # a traced program's own namespaces are built inside this view
+        a += ["--remount-ro", "/"]
         a += ["--disable-userns"] if _bwrap_has(bwrap, "--disable-userns") else []
     if seccomp_fd is not None:
         a += ["--seccomp", str(seccomp_fd)]
@@ -240,7 +450,8 @@ def _sbpl_str(p: str) -> str:
     return '"' + p.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def sbpl_profile(ro: list[str], rw: list[str], state_dir: str, run_dir: str, ports: list[int]) -> str:
+def sbpl_profile(ro: list[str], rw: list[str], state_dir: str, run_dir: str, ports: list[int],
+                 keep: list[str] | None = None) -> str:
     """The macOS sandbox-exec profile: deny by default."""
     reads = ["/usr", "/System", "/Library", "/bin", "/private/etc", "/private/var/db/dyld", "/dev",
              "/opt/homebrew", "/usr/local", *ro, *rw, state_dir, run_dir]
@@ -253,6 +464,8 @@ def sbpl_profile(ro: list[str], rw: list[str], state_dir: str, run_dir: str, por
                                              for p in reads if os.path.exists(p)) + ")",
              "(allow file-write* (literal \"/dev/null\") " + " ".join(
                  f"(subpath {_sbpl_str(os.path.realpath(p))})" for p in [*rw, run_dir]) + ")"]
+    if keep:  # the last rule that matches decides
+        lines.append("(deny file-write* " + " ".join(f"(subpath {_sbpl_str(p)})" for p in keep) + ")")
     for port in ports:
         lines.append(f"(allow network-outbound (remote ip \"localhost:{port}\"))")
     return "\n".join(lines) + "\n"
@@ -262,75 +475,38 @@ def sbpl_profile(ro: list[str], rw: list[str], state_dir: str, run_dir: str, por
 # Supervisor side: the model relays and the authority broker
 
 
-class _Upstream:
-    def __init__(self, base: str, headers: dict[str, str]):
-        self.base, self.headers = base.rstrip("/"), headers
+def _bounded():
+    """A threading server that answers at most MAX_REQUESTS at once and drops what comes on top, so a
+    confined process cannot make the supervisor start threads without end."""
+    import socketserver
 
+    class Bounded(socketserver.ThreadingMixIn):
+        daemon_threads = True
 
-_PASS = ("content-type", "accept", "anthropic-version", "anthropic-beta", "user-agent")
+        def __init__(self, *a, **k):
+            self._free = threading.BoundedSemaphore(MAX_REQUESTS)
+            super().__init__(*a, **k)
 
+        def process_request(self, request, client_address):
+            if self._free.acquire(blocking=False):
+                super().process_request(request, client_address)
+            else:
+                self.shutdown_request(request)
 
-def _proxy_handler(up: _Upstream):
-    from http.server import BaseHTTPRequestHandler
-
-    class H(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.0"
-
-        def address_string(self):
-            return "confined"
-
-        def log_message(self, *a):
-            pass
-
-        def _go(self):
-            import requests
-            n = int(self.headers.get("Content-Length") or 0)
-            if n < 0 or n > MAX_REQUEST or self.headers.get("Transfer-Encoding"):
-                self.send_error(413 if n > MAX_REQUEST else 411)
-                return
-            body = self.rfile.read(n) if n else None
-            path = self.path if self.path.startswith("/") else "/"
-            if ".." in path.split("?")[0].split("/"):
-                self.send_error(400)
-                return
-            hdr = {k: v for k, v in self.headers.items()
-                   if k.lower() in _PASS or k.lower().startswith(("x-stainless-", "openai-"))}
-            hdr.update(up.headers)
-            # the confined side speaks to the endpoint's own root; join it to the upstream root
-            root = urlsplit(up.base)
-            url = f"{root.scheme}://{root.netloc}{path}"
+        def process_request_thread(self, request, client_address):
             try:
-                r = requests.request(self.command, url, data=body, headers=hdr, stream=True, timeout=(10, 1800),
-                                     allow_redirects=False)
-            except requests.RequestException as e:
-                self.send_error(502, str(e)[:200])
-                return
-            try:
-                self.send_response(r.status_code)
-                for k, v in r.headers.items():
-                    if k.lower() not in ("connection", "transfer-encoding", "keep-alive", "set-cookie"):
-                        self.send_header(k, v)
-                self.end_headers()
-                while chunk := r.raw.read(65536, decode_content=False):
-                    self.wfile.write(chunk)
-            except (BrokenPipeError, ConnectionResetError):
-                # the confined side hung up first: its run ended (a timeout) while a model call was open.
-                # Nothing to answer; closing the upstream lets the model server stop that request.
-                # It used to end the run's log with a BrokenPipeError traceback (rebuild bench, 2026-12-17)
-                self.close_connection = True
+                super().process_request_thread(request, client_address)
             finally:
-                r.close()
+                self._free.release()
 
-        do_GET = do_POST = _go
-
-    return H
+    return Bounded
 
 
 def _serve_unix(path: str, handler) -> object:
     import socketserver
 
-    class S(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-        daemon_threads = True
+    class S(_bounded(), socketserver.UnixStreamServer):
+        pass
 
     srv = S(path, handler)
     os.chmod(path, 0o600)
@@ -341,8 +517,7 @@ def _serve_unix(path: str, handler) -> object:
 def _serve_tcp(handler) -> tuple[object, int]:
     import socketserver
 
-    class S(socketserver.ThreadingMixIn, socketserver.TCPServer):
-        daemon_threads = True
+    class S(_bounded(), socketserver.TCPServer):
         allow_reuse_address = True
 
     srv = S(("127.0.0.1", 0), handler)
@@ -392,7 +567,11 @@ def broker_answer(req: dict, approved: set[str], terminal: bool = True, synth_ok
     return {"refused": "unknown request"}
 
 
-def _broker_handler(approved: set[str], lock: threading.Lock, terminal: bool, synth_ok: bool = False):
+def _broker_handler(approved: set[str], lock: threading.Lock, terminal: bool, synth_ok: bool = False,
+                    token: str | None = None):
+    """token: what every request must carry (None: tests). On macOS the broker is a TCP port that any
+    local process can reach."""
+    from hmac import compare_digest
     from socketserver import StreamRequestHandler
 
     class B(StreamRequestHandler):
@@ -402,7 +581,9 @@ def _broker_handler(approved: set[str], lock: threading.Lock, terminal: bool, sy
                 req = json.loads(line)
                 if not isinstance(req, dict):
                     raise ValueError
-            except ValueError:
+            except (ValueError, RecursionError):
+                return
+            if token is not None and not compare_digest(str(req.get("token")).encode(), token.encode()):
                 return
             with lock:  # one terminal prompt at a time
                 ans = broker_answer(req, approved, terminal, synth_ok)
@@ -424,7 +605,7 @@ def broker_call(req: dict) -> dict:
         s.settimeout(3600)
         s.connect(cfg["broker"])
     with s:
-        s.sendall(json.dumps(req).encode() + b"\n")
+        s.sendall(json.dumps({**req, "token": cfg.get("token")}).encode() + b"\n")
         f = s.makefile("rb")
         return json.loads(f.readline(1 << 20) or b"{}")
 
@@ -512,6 +693,8 @@ def setup_inside() -> None:
             _relay((r["host"], r["port"]), r["sock"])
     for k, v in cfg.get("hosted", {}).items():
         os.environ[f"MAID_RELAY_{k.upper()}"] = v
+    if cfg.get("chatgpt"):
+        os.environ["MAID_RELAY_CHATGPT"] = "1"
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -525,81 +708,121 @@ def _origin(url: str) -> tuple[str, str, int] | None:
     return u.scheme, u.hostname, u.port or (443 if u.scheme == "https" else 80)
 
 
+# each model of a run: (endpoint, provider, model name, the key's variable)
+ROLES = (("endpoint", "provider", "model_name", "MAID_API_KEY"),
+         ("fallback_endpoint", None, "fallback_model_name", "MAID_FALLBACK_API_KEY"),
+         ("judge_endpoint", "judge_provider", "judge_model_name", "MAID_JUDGE_API_KEY"),
+         ("synth_endpoint", "synth_provider", "synth_model_name", "MAID_SYNTH_API_KEY"))
+
+
+def _hosted_auth(prov: str):
+    """(the headers that carry the user's key, does a ChatGPT plan pay) for a hosted provider."""
+    from .hosted import PROVIDER, saved_key
+    key = os.environ.get(PROVIDER[prov]["key_env"]) or saved_key(prov)
+    if prov == "anthropic":
+        if not key:
+            raise ConfineError("a confined run with --provider anthropic needs an API key (ANTHROPIC_API_KEY "
+                               "or `maid login anthropic`): the confined analysis never sees it, the "
+                               "supervisor adds it")
+        return {"x-api-key": key}, False
+    if key:
+        return {"Authorization": f"Bearer {key}"}, False
+    from . import chatgpt_login
+
+    def bearer() -> dict[str, str]:  # asked for every request: a sign-in token lasts about an hour
+        try:
+            return {"Authorization": f"Bearer {chatgpt_login.access_token() or ''}"}
+        except chatgpt_login.SignInError as e:
+            raise RuntimeError(str(e)) from None
+    try:
+        signed_in = chatgpt_login.access_token()
+    except chatgpt_login.SignInError as e:
+        raise ConfineError(str(e)) from None
+    if not signed_in:
+        raise ConfineError("--provider openai needs OPENAI_API_KEY, `maid login openai` or "
+                           "`maid login openai --chatgpt`")
+    return bearer, True
+
+
 def _relays(args) -> tuple[list[dict], dict[str, str], dict[str, str], set[str]]:
     """(relays, argv rewrites old->new, hosted provider -> confined base URL, approved endpoint URLs).
-    Each relay: upstream base, headers the supervisor adds, where the confined side listens."""
-    from .hosted import HOSTED, PROVIDER, saved_key
+    Each relay: the upstream's root, the headers the supervisor adds, what it may be asked (relay.Policy),
+    and where the confined side listens."""
+    from .authority import is_local
+    from .hosted import HOSTED, PROVIDER
+    from .llm import DEFAULT_MODEL
     relays: list[dict] = []
     rewrites: dict[str, str] = {}
     hosted: dict[str, str] = {}
     approved: set[str] = set()
-    keys = {"endpoint": "MAID_API_KEY", "fallback_endpoint": "MAID_FALLBACK_API_KEY",
-            "judge_endpoint": "MAID_JUDGE_API_KEY", "synth_endpoint": "MAID_SYNTH_API_KEY"}
     seen: dict[tuple, dict] = {}
-    providers = {getattr(args, a, None) for a in ("provider", "judge_provider", "synth_provider")}
-    pairs = list(keys.items())
+    apis: dict[str, tuple[str, set[str]]] = {}  # hosted provider -> (base URL, models)
+    roles = [(getattr(args, e, None), getattr(args, p, None) if p else None, getattr(args, m, None), k)
+             for e, p, m, k in ROLES]
     if args.cmd == "mcp":  # endpoints arrive with each call: relay the local servers the user named
-        from .authority import is_local
         urls = [os.environ.get("MAID_ENDPOINT", "http://127.0.0.1:8080/v1"),
                 *filter(None, os.environ.get("MAID_MCP_ENDPOINTS", "").split(","))]
-        for i, u in enumerate(urls):
+        for u in urls:
             if not is_local(u):
                 raise ConfineError(f"a confined maid mcp relays only servers on this machine, not {u}")
-            setattr(args, f"_mcp_endpoint_{i}", u)
-            pairs.append((f"_mcp_endpoint_{i}", "MAID_API_KEY"))
-    for dest, env in pairs:
-        url = getattr(args, dest, None)
-        if not isinstance(url, str) or not _origin(url):
+            roles.append((u, None, None, "MAID_API_KEY"))
+    writer = getattr(args, "model_name", None)
+    for url, prov, model, env in roles:
+        if prov in HOSTED:
+            base = (url or PROVIDER[prov]["base_url"]).rstrip("/")
+            had, models = apis.setdefault(prov, (base, set()))
+            if had != base:
+                raise ConfineError(f"one run uses {prov} at two addresses, {had} and {base}: a confined run "
+                                   "reaches one")
+            same = prov == getattr(args, "provider", None)
+            models.add(model or (writer if same else None) or PROVIDER[prov]["model"])
+            approved |= {base, url or base}
             continue
-        if dest == "endpoint" and getattr(args, "provider", "local") in HOSTED and url == PROVIDER[args.provider]["base_url"]:
-            continue  # the hosted provider's own API: below
-        o = _origin(url)
+        if not isinstance(url, str) or not (o := _origin(url)):
+            continue
         approved.add(url)
-        if o in seen:
-            continue
-        key = os.environ.get(env) or os.environ.get("MAID_API_KEY")
-        r = {"base": f"{o[0]}://{o[1]}:{o[2]}", "headers": {"Authorization": f"Bearer {key}"} if key else {},
-             "host": "127.0.0.1" if o[1] != "::1" else "::1", "port": o[2]}
-        if o[0] != "http" or o[1] not in LOOPBACK:  # a remote server: the confined side sees a local port
-            r["port"] = 20000 + len(relays)
-            new = f"http://127.0.0.1:{r['port']}"
-            rewrites[f"{o[0]}://{urlsplit(url).netloc}"] = new
-        seen[o] = r
-        relays.append(r)
-    for prov in sorted(p for p in providers if p in HOSTED):
-        spec = PROVIDER[prov]
-        key = os.environ.get(spec["key_env"]) or saved_key(prov)
-        if prov == "anthropic":
-            if not key:
-                raise ConfineError("a confined run with --provider anthropic needs an API key (ANTHROPIC_API_KEY "
-                                   "or `maid login anthropic`): the confined analysis never sees it, the "
-                                   "supervisor adds it")
-            hdr = {"x-api-key": key}
-        else:
-            if not key:
-                from . import chatgpt_login
-                try:
-                    key = chatgpt_login.access_token()
-                except chatgpt_login.SignInError as e:
-                    raise ConfineError(str(e)) from None
-            if not key:
-                raise ConfineError("--provider openai needs OPENAI_API_KEY, `maid login openai` or "
-                                   "`maid login openai --chatgpt`")
-            hdr = {"Authorization": f"Bearer {key}"}
+        path, here = urlsplit(url).path.rstrip("/"), is_local(url)
+        paths = {path, "", "/v1"} if here else {path}
+        models = None if here else {m for m in (model, writer, DEFAULT_MODEL) if m}
+        if o not in seen:
+            key = os.environ.get(env) or os.environ.get("MAID_API_KEY")
+            r = {"base": f"{o[0]}://{o[1] if ':' not in o[1] else f'[{o[1]}]'}:{o[2]}",
+                 "headers": {"Authorization": f"Bearer {key}"} if key else {}, "local": here,
+                 "policy": relay.Policy("local", paths, models),
+                 "host": "127.0.0.1" if o[1] != "::1" else "::1", "port": o[2]}
+            if o[0] != "http" or o[1] not in LOOPBACK:  # a remote server: the confined side sees a local port
+                r["port"] = 20000 + len(relays)
+                rewrites[f"{o[0]}://{urlsplit(url).netloc}"] = f"http://127.0.0.1:{r['port']}"
+            seen[o] = r
+            relays.append(r)
+        else:  # another model of this run on the same server
+            seen[o]["policy"].paths |= paths
+            if models:
+                seen[o]["policy"].models |= models
+    for prov, (base, models) in sorted(apis.items()):
+        headers, plan = _hosted_auth(prov)
         port = 20100 + len(relays)
-        r = {"base": spec["base_url"], "headers": hdr, "host": "127.0.0.1", "port": port}
-        relays.append(r)
-        hosted[prov] = f"http://127.0.0.1:{port}" + urlsplit(spec["base_url"]).path
+        o = _origin(base)
+        if o is None:
+            raise ConfineError(f"{base} is not an http or https address")
+        path = urlsplit(base).path.rstrip("/")
+        relays.append({"base": f"{o[0]}://{urlsplit(base).netloc}", "headers": headers, "host": "127.0.0.1",
+                       "port": port, "local": is_local(base), "policy": relay.Policy(prov, {path}, models, plan),
+                       "paid": not plan, "chatgpt": plan})
+        hosted[prov] = f"http://127.0.0.1:{port}{path}"
     return relays, rewrites, hosted, approved
 
 
 def _rewrite(argv: list[str], rewrites: dict[str, str]) -> list[str]:
+    """Remote endpoints on the command line ("URL" or "--endpoint=URL") as the relay's own address."""
     out = []
     for a in argv:
+        flag, eq, url = a.partition("=") if a.startswith("--") else ("", "", a)
         for old, new in rewrites.items():
-            if a.startswith(old):
-                a = new + a[len(old):]
-        out.append(a)
+            if url.startswith(old) and url[len(old):len(old) + 1] in ("", "/", "?", "#"):
+                url = new + url[len(old):]
+                break
+        out.append(flag + eq + url)
     return out
 
 
@@ -615,12 +838,16 @@ def find_tool() -> tuple[str | None, str]:
     return None, f"maid has no confinement for {sys.platform}"
 
 
-def _child_env(cfg: dict) -> dict[str, str]:
+def _child_env(cfg: dict, rewrites: dict[str, str] | None = None) -> dict[str, str]:
     keep = ("PATH", "LANG", "LC_ALL", "TERM", "TZ", "NO_COLOR")
     env = {k: v for k, v in os.environ.items() if k in keep}
     env.update({k: v for k, v in os.environ.items()
                 if k.startswith("MAID_") and "KEY" not in k and "TOKEN" not in k
-                and k not in (ENV_OFF, ENV_INSIDE, "MAID_MEMORY_SAFE_STATE")})
+                and k not in (ENV_OFF, ENV_INSIDE, "MAID_MEMORY_SAFE_STATE", "MAID_MEMORY_SAFE_PROOF")})
+    for k in [k for k in env if k.endswith("_ENDPOINT")]:  # an endpoint named by $MAID_ENDPOINT and its like
+        env[k] = _rewrite([env[k]], rewrites or {})[0]
+    if cfg.get("token"):  # what the model clients send as their key: the relay checks it, then sends the real one
+        env["MAID_API_KEY"] = cfg["token"]
     env["HOME"] = os.path.realpath(os.path.expanduser("~"))
     env["PYTHONPATH"] = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -640,6 +867,7 @@ def launch(args, argv: list[str]) -> int:
         ro, rw = _paths(args)
         _check_writable(rw)
         python = _python_paths()
+        keep = _keep_readonly(rw, python)
         for k in ("endpoint", "fallback_endpoint", "judge_endpoint", "synth_endpoint"):  # ask here, once
             if k != "endpoint" or getattr(args, "model", None) != "heuristic":
                 _allow_remote(k.replace("_", "-"), getattr(args, k, None))
@@ -657,10 +885,20 @@ def launch(args, argv: list[str]) -> int:
     mac = sys.platform == "darwin"
     from . import unsafe
     # the user's --memory-safe answer, given to the supervisor: the confined side trusts this, not its env
-    cfg: dict = {"relays": [], "hosted": {}, "memory_safe": unsafe.mode()}
+    cfg: dict = {"relays": [], "hosted": {}, "memory_safe": unsafe.mode(), "token": secrets.token_hex(32),
+                 "chatgpt": any(r.get("chatgpt") for r in relays)}
+    if not any(_within(run_dir, p) for p in [*ro, *rw, *python]):
+        cfg["probe"] = run_dir  # must not exist inside: there it is /run/maid/io
+    global last_budget
+    budget = last_budget = None
+    if any(r.get("paid") for r in relays):
+        usd = getattr(args, "max_usd", None)
+        budget = last_budget = relay.Budget(relay.DEFAULT_MAX_USD if usd is None else usd)
+        print(f"maid: hosted models may cost at most ${budget.max_usd:,.2f} in this run (--max-usd)", file=sys.stderr)
     try:
         for i, r in enumerate(relays):
-            h = _proxy_handler(_Upstream(r["base"], r["headers"]))
+            h = relay.handler(relay.Upstream(r["base"], r["headers"], r["policy"], cfg["token"],
+                                             budget if r.get("paid") else None, r["local"]))
             if mac:
                 srv, port = _serve_tcp(h)
                 servers.append(srv)
@@ -679,7 +917,7 @@ def launch(args, argv: list[str]) -> int:
                 servers.append(_serve_unix(sock, h))
                 cfg["relays"].append({"host": r["host"], "port": r["port"], "sock": f"/run/maid/io/m{i}.sock"})
         # maid mcp: the client's model may have read the sample, so only grants count, never a prompt
-        bh = _broker_handler(approved, lock, terminal=args.cmd != "mcp", synth_ok=synth_ok)
+        bh = _broker_handler(approved, lock, terminal=args.cmd != "mcp", synth_ok=synth_ok, token=cfg["token"])
         if mac:
             srv, bport = _serve_tcp(bh)
             cfg["broker_port"] = bport
@@ -693,7 +931,7 @@ def launch(args, argv: list[str]) -> int:
             cfg["broker"] = "/run/maid/io/broker.sock"
         servers.append(srv)
         cfg["hosted"] = hosted
-        env = _child_env(cfg)
+        env = _child_env(cfg, rewrites)
         child = [sys.executable, "-s", "-m", "maid", *_rewrite(argv, rewrites)]
         cwd = os.path.realpath(os.getcwd())
         stdin_ok = args.cmd == "mcp"
@@ -701,7 +939,7 @@ def launch(args, argv: list[str]) -> int:
         procs_n = (getattr(args, "procs", 0) or 0) + 1
         if mac:
             ports = [r["port"] for r in relays] + [cfg["broker_port"]]
-            profile = sbpl_profile(python + ro, rw, cfg["state_dir"], run_dir, ports)
+            profile = sbpl_profile(python + ro, rw, cfg["state_dir"], run_dir, ports, keep)
             argv_full = [tool, "-p", profile, *child]
             return procs.run_confined(argv_full, env, cwd, None, stdin_ok, None)
         prog = seccomp_program(trace)
@@ -715,8 +953,12 @@ def launch(args, argv: list[str]) -> int:
         elif not os.environ.get("MAID_CONFINE_QUIET"):
             print("maid: note: no seccomp filter on this CPU architecture (x86-64 only); namespaces and the "
                   "file view still apply", file=sys.stderr)
-        b = bwrap_argv(tool, python + ro, rw, _state_files(), run_dir, cwd, sfd, trace)
-        code = procs.run_confined([*b, *child], env, cwd, sfd, stdin_ok, procs.cgroup_wrapper(procs_n * mem))
+        cgroup = procs.cgroup_wrapper(procs_n * mem)
+        if not cgroup and mem and os.environ.get("MAID_CONFINE_CGROUP") != "0" and not os.environ.get("MAID_CONFINE_QUIET"):
+            print("maid: note: no systemd user session here, so no memory cap covers the whole analysis; --max-memory "
+                  f"({mem:g} GiB) holds for each of its processes (docs/CONFINE.md)", file=sys.stderr)
+        b = bwrap_argv(tool, python + ro, rw, _state_files(), run_dir, cwd, sfd, trace, keep)
+        code = procs.run_confined([*b, *child], env, cwd, sfd, stdin_ok, cgroup)
         if code == procs.CGROUP_SETUP_FAILED:
             print("maid: the confined analysis did not start: systemd-run (the memory-capped scope around it) or "
                   "bubblewrap failed; the messages above say which. Nothing was analysed. MAID_CONFINE_CGROUP=0 "
@@ -729,6 +971,12 @@ def launch(args, argv: list[str]) -> int:
             return 4
         return code
     finally:
+        if budget is not None:
+            budget.close()
+        if budget is not None and budget.calls + budget.refused:
+            print(f"maid: hosted models cost about ${budget.spent:,.2f} in this run ({budget.calls:,} calls at list "
+                  "prices)" + (f"; the limit was reached: {budget.refused:,} requests were not sent, so part of the "
+                               "work was left to the rules" if budget.refused else ""), file=sys.stderr)
         for s in servers:
             try:
                 s.shutdown()

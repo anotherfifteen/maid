@@ -356,11 +356,11 @@ def test_limits_past_the_servers_context_stop_the_run(elf_pair, tmp_path, capsys
 
 
 def test_the_reply_has_room_for_the_claims_asked_for(elf_pair, tmp_path):
-    from maid.cli import _votes
+    from maid.cli import _settings
 
     lim = Limits(prompt_chars=96000, claims=12, part_insns=128, judge_chars=40000)
     args = argparse.Namespace(_limits=lim)
-    m = _votes(OpenAICompatModel("http://127.0.0.1:9/v1", "x"), args)
+    m = _settings(OpenAICompatModel("http://127.0.0.1:9/v1", "x"), args)
     assert m.max_tokens == lim.reply_tokens == 6144 and m.judge_evidence_chars == 40000
-    m = _votes(OpenAICompatModel("http://127.0.0.1:9/v1", "x"), argparse.Namespace(_limits=Limits()))
+    m = _settings(OpenAICompatModel("http://127.0.0.1:9/v1", "x"), argparse.Namespace(_limits=Limits()))
     assert m.max_tokens == 2048 and not hasattr(m, "judge_evidence_chars")

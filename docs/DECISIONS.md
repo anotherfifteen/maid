@@ -1936,6 +1936,53 @@ Heather asked for accuracy without more training of the 9B, and for maid to say 
 - **No repair of doubtful claims.** The 9B's rewrites were 88% true and passed its own second look, so they would
   have lowered the rate of the stated claims (ACCURACY.md, iteration 11).
 
+## The relay checks requests, and links are not followed (2026-12-25)
+
+The fourth outside review found that the confinement kept files and network away from the sample but let
+two things out. Both were reproduced on main 9f22276 before anything was changed.
+
+- **The relay forwarded anything** (S1): any path, body and beta header, with the user's key on it. A process
+  taken over by a sample could list the account's files or have the provider's own tools fetch a URL.
+  It now has a list of what maid asks (relay.py) and refuses the rest. A list of what to forbid was not
+  considered enough: providers add endpoints and fields faster than maid is released. The cost is that a new
+  field in a request must be added in two places; the refusal names the field.
+- **A spend limit in the supervisor**, $25 a run by default. The confined side reports its own costs, so a
+  limit there protects nothing. Before each call the most it could cost is set aside, and calls wait for
+  each other only near the limit. `maid frontier` hands each run what is left of its cap, so the cap is now
+  a limit and no longer a check between runs.
+- **The supervisor followed links that a confined run had left** in its output folder (S2). The next run
+  with the same `--db` got write access to the target; in the test that was `~/.config/systemd/user`. maid
+  now resolves paths itself and refuses such a link. Remembering which folders were ever writable would be
+  more exact, but earlier runs left no record, so the rule goes by where the link sits.
+- **Refused output folders**: a rule (hidden folders in `~`, system folders, maid's own state) and a short list
+  (`~/bin`, `~/Library`) instead of a long list of programs' folders.
+- **`--no-risky` alone no longer loosens the seccomp filter** (S4); the file must be on the trusted list, which
+  the supervisor can check from its hash.
+- **`maid trust add` and `check` parsed the file outside the fence**, against what CONFINE.md said. Found while
+  checking the review.
+- Two faults in confined hosted runs came out on the way: with a gateway as `--endpoint` the run went to the
+  provider's own address, and the broker refused the confined side its own hosted endpoint. A run through a
+  ChatGPT sign-in did not use the streamed form that flow needs.
+
+## Smaller openings in the fence closed (2026-12-25)
+
+The rest of the fourth review's safety findings (S3, S6, S8, S9, S11, S12), each checked on main first.
+
+- **Names cannot hold braces** (S3). A function called `{debugger check: IsDebuggerPresent}` was printed like
+  maid's own note, which the prompts call a fact, and grounded a claim that the code detects a debugger. A name
+  of several words, `debugger check`, did the same without braces: for the purpose check it is now one word. The
+  test also showed that "checks for a debugger" was not held to the rule for "detects a debugger"; it is now.
+  The five graded banks replay byte for byte as before.
+- **A run only reads the knowledge base** (S8). Nothing in a run writes it, so the mount was wider than its use.
+- **Sockets are an allow list** (S11), unlike the rest of the filter: families are few, and new ones keep coming.
+- **Memory folders have sizes, output has none** (S6). The review asked for a disk quota and a default time
+  limit. A run is meant to go on until the program is completely dissected, and on a large one that takes long
+  and writes much; any default would be wrong for one of the two uses. maid documents it and says when the memory
+  cap over the whole analysis is missing.
+- **The memory-safe state needs a record** (S9), signed with the grant key and tied to the process that asked. The
+  variable alone was enough before, so an old `export` turned the switch without a word.
+- **The checked address is the one used** (S12). An `https` name needs your grant instead: its certificate would
+  not match the address.
 ## How the accuracy target is measured (2026-12-25)
 
 The fourth review's findings on the measurements (M1 to M4). The corrected numbers are in docs/ACCURACY.md.
@@ -1950,3 +1997,40 @@ The fourth review's findings on the measurements (M1 to M4). The corrected numbe
   some tools then take a night an arm.
 - **The blind sheet hides the mark and the arm, not the function name** (M4): the grader needs it to find the code. The
   key is a plain file: this guards against looking by accident, not against cheating.
+
+## What the whole-code judge's score may be used for (2026-12-25)
+
+The fourth review's findings on the judge (S5, A2, A3, A4, O2, O3). None of them changes a question, a cut or the
+evidence the default model was measured with.
+
+- **Text in the program that speaks to the judge** (S5). The judge's prompt is not fenced because the measured one
+  was not, and since iteration 11 its score also gives the **sure** mark. When a string or a name in the evidence talks
+  of claims, answers, evidence or to an AI, the claim is scored again with the program's strings and such names
+  hidden. The lower score counts, and a gap over 0.15 rules out **sure**. On 11 system tools (1,635 functions) no string
+  sets this off, so ordinary programs are judged as before. Hiding all strings always would be simpler; it needs
+  a graded replay first, since a true claim about a string would lose its evidence.
+- **Yes and No must be the answer** (A2). Below 0.9 of the first token between them there is no verdict. The 9B gave
+  them 0.998 or more on 1,678 recorded answers.
+- **The cut for sure belongs to one model file** (A3). 0.85 was measured on Qwen3.5-9B Q4_K_M. The score is stored with the
+  file the server names, and another model's claims are not marked. Older runs are read by the model they recorded.
+  0.70 is still used for every model: something has to divide stated from unsure.
+- **An absent judge leaves a mark on each claim** (A4), not only on the task.
+- **The judge is asked last** (O2), after the checks that can send a task back, and **a score is kept** (O3) under
+  the exact questions and the model file, in the run's own database. `maid accuracy replay` does not read it.
+
+## Four experiments removed (2026-12-25)
+
+The fourth review (O4) counted the ways to run maid that no measurement supports. Each one is another thing to keep working and to
+combine with every new default, so the ones below are gone. Their results stay in ACCURACY.md, and the last version with them is in git.
+
+| option | why |
+|---|---|
+| `--author-votes N`, vote.py | measured (ACCURACY.md, iteration 5): about 40% fewer claims for three times the time, and no larger share true |
+| `--judge-votes N` | a way to ask the first judge, which the whole-code judge replaced. On the 4B, two votes kept more true claims and more false ones |
+| `--judge-abstain on` | also a way to ask the first judge, never measured on the default model. "Unsure" now does its job: a doubted claim is marked, not struck |
+| `MAID_MAX_CLAIM_WORDS` | no change when replayed as a strike, never run live. `--claims plain` asks for short claims in the prompt and is being measured |
+
+- **Kept: `--agents multi`.** The ablation found it 38% faster with as many claims true (224 of 244 kept, against 219 of 242).
+- **Kept: `--decompiled`.** It lost on unstripped builds; the accuracy work is testing it on parts of long functions.
+- **Kept: `--judge-style cited`.** It is what a hosted model or a server without token probabilities falls back to.
+- The judge-family bench reads the whole-code judge's score where it read a share of three votes.
