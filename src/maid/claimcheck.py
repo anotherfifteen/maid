@@ -431,11 +431,13 @@ class Checker(MoreShapes, LoopShapes, ArithShapes, FlowShapes, StoreShapes, Cond
         return (self.ORD_WIN if sx.win64(self.b) else self.ORD).get(word, word)
 
     def _rets(self, f):
-        """Return values of every path through f, or None when a path is cut off or a value is opaque."""
+        """Return values of every path through f, or None when a path is cut off or a value is opaque. A path
+        that ends in a jump to another function returns what that function returns (`ret@` the jump): left
+        out, `if (mode == 1) return helper(x); return 0;` read "every path returns 0"."""
         paths = self.paths(f)
         if not paths or any(p.end not in ("ret", "exit", "tail") for p in paths):
             return None
-        rets = [(p, sx.trunc(p.ret, 32)) for p in paths if p.end == "ret" and p.ret is not None]
+        rets = [(p, sx.trunc(p.ret, 32)) for p in paths if p.end in ("ret", "tail") and p.ret is not None]
         if not rets or any(r.opaque for _, r in rets):
             return None
         return rets
@@ -466,12 +468,17 @@ class Checker(MoreShapes, LoopShapes, ArithShapes, FlowShapes, StoreShapes, Cond
         return None
 
     def _values_under(self, rets, fixed: dict) -> set[int] | None:
-        """The 32-bit values the paths allowed by `fixed` return, over sampled inputs; None if no path is."""
+        """The 32-bit values the paths allowed by `fixed` return, over sampled inputs; None if no path is, or if
+        one returns a call's result that neither the condition nor its form pins down. A callee is not an
+        input: samples of what it returns are guesses, and "under that condition it returns 0 or 1 or 127"
+        refuted a true "returns -4 if rdi is zero" where the callee always returns -4."""
         fx = {k: v for k, v in fixed.items() if k != "_said"}
         got: set[int] = set()
         for p, r in rets:
-            for e in sx.envs(24, p.cond, fx):
-                got.add(sx.ev(r, e) & 0xffffffff)
+            seen = {sx.ev(r, e) & 0xffffffff for e in sx.envs(24, p.cond, fx)}
+            if len(seen) > 1 and _from_call(r, fx) and possible(r) is None:
+                return None
+            got |= seen
         return got or None
 
     def _returns(self, text: str, task: dict) -> list[Fact]:
@@ -532,6 +539,8 @@ class Checker(MoreShapes, LoopShapes, ArithShapes, FlowShapes, StoreShapes, Cond
             else:
                 reg = self.ordinal(word)
                 fam = _FAMS.get(reg[1:], reg) if reg.startswith("e") else reg
+                if any(_from_call(r, {}) for _, r in rets):
+                    continue  # a callee can return its argument (memcpy does): what it returns is not known here
                 if any(r == sx.trunc(S(fam + "0"), 32) or p.ret == S(fam + "0") for p, r in rets):
                     fixed = self._ret_condition(text[m.end():m.end() + 80], f)
                     if not fixed:
@@ -616,7 +625,7 @@ class Checker(MoreShapes, LoopShapes, ArithShapes, FlowShapes, StoreShapes, Cond
             if len(jt) != 1:
                 return []
             disp, (_, targets) = jt[0]
-            cases = [[p for p in self.ex.run(f.lo, f.lo, f.hi, case={disp: k}) if p.end == "ret"]
+            cases = [[p for p in self.ex.run(f.lo, f.lo, f.hi, case={disp: k}) if p.end in ("ret", "tail")]
                      for k in range(len(targets))]
             fams = None
         found: set[str] = set()
@@ -627,7 +636,7 @@ class Checker(MoreShapes, LoopShapes, ArithShapes, FlowShapes, StoreShapes, Cond
                 vals = ([(sx.trunc(p.regs[r], 32), sx.trunc(S(r + "0"), 32)) for r in fams] if fams is not None
                         else [(sx.trunc(p.ret, 32), sx.trunc(S(a + "0"), 32)) for a in ARGREGS if p.ret is not None])
                 for new, old in vals:
-                    if new.opaque:
+                    if new.opaque or _from_call(new, {}):  # a helper may perform it: not seen here
                         return []
                     if new == old:
                         continue
@@ -1054,6 +1063,11 @@ class Checker(MoreShapes, LoopShapes, ArithShapes, FlowShapes, StoreShapes, Cond
 
 
 # ---------------------------------------------------------------------- helpers
+def _from_call(r: X, fixed: dict) -> bool:
+    """r depends on what a call returned, and the claim's condition does not say what that was."""
+    return any(n.startswith("ret@") and n not in fixed for n in r.syms())
+
+
 def _loads(x: X) -> list[X]:
     """The memory loads inside x."""
     out, stack = [], [x]

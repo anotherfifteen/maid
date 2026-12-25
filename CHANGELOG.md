@@ -71,8 +71,7 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   which revision a run read and what it took from it.
 - `--facts more` (experimental, off): computed notes beside the code the writer reads: the meaning of C-library
   constants where they are used, argument counts, functions that never return, tail calls, whether a function
-  loops, and what a fixed address holds (`morefacts.py`). A call line's `{args: ...}` then names only the
-  registers the callee reads. Not measured on claims yet.
+  loops, and what a fixed address holds (`morefacts.py`). Not measured on claims yet.
 - `--max-usd` (default 25): the most a run may spend on a hosted model, counted by the supervisor.
 
 - `maid accuracy sheet --blind`: a grading sheet without the marks or the arm each claim came from, drawn from tasks every arm
@@ -101,6 +100,14 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Fixed
 
+- Computed facts shown to the model that were wrong. On 23 real tools, 253 of 1,178 functions had at least one; now none
+  that `bench/checks/viewcheck.py` can find. A branch condition could name a `cmp` that a later `add` or `and`
+  had overruled, or a register that had changed since. An argument note could hold on only one of the ways
+  into the call. "Returns ..." left out the paths that end in a jump to another function.
+- A call line lists an argument register only when the function called may read it (`argregs.py`), in the
+  disassembly and in `values.view`, for every run. `--facts more` states the registers themselves, no longer a count.
+- The symbolic executor kept the old contents of a buffer after `rep stos` or `rep movs` filled it, and the old value of
+  registers such an instruction or a one-operand `mul` changes.
 - A run could end as "stalled" (exit code 1) with every function done. The coverage figures were read in
   several queries, each seeing the board as it was at that instant, so a task that finished in between was
   counted as closed but not as done. They are now read at one moment. Seen about once in 40 runs of a resume

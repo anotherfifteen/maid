@@ -867,6 +867,18 @@ class Binary:
             lo = hi
         return out
 
+    def landings(self) -> frozenset[int]:
+        """Every address a direct jump or a recovered jump table goes to (computed once). Straight-line
+        reading of the code must stop at one: another path joins there with its own register values."""
+        if getattr(self, "_landings", None) is None:
+            hit = {i.target for insns in self.sweep().values() for i in insns
+                   if i.flow in ("jump", "cjump") and i.target is not None}
+            for t in self.jump_table_details().values():
+                hit.update(t.targets)
+            with self._lock:
+                self._landings = frozenset(hit)
+        return self._landings
+
     def jump_tables(self) -> dict[int, tuple[int, list[int]]]:
         """Indirect jump address -> (table address, case targets), for switch tables whose size is proven."""
         if getattr(self, "_jump_tables_resolved", None) is None:

@@ -44,6 +44,9 @@ _REGNAME = {getattr(ix.Register, n): n.lower() for n in dir(ix.Register) if not 
 _IMM = {getattr(ix.OpKind, n) for n in dir(ix.OpKind) if n.startswith("IMMEDIATE")}
 _BRANCH = {ix.OpKind.NEAR_BRANCH16, ix.OpKind.NEAR_BRANCH32, ix.OpKind.NEAR_BRANCH64}
 _HIGH8 = {ix.Register.AH, ix.Register.CH, ix.Register.DH, ix.Register.BH}
+_ES_DI = {ix.OpKind.MEMORY_ESDI, ix.OpKind.MEMORY_ESEDI, ix.OpKind.MEMORY_ESRDI}  # where stos and movs write
+_WRITES = {ix.OpAccess.WRITE, ix.OpAccess.READ_WRITE, ix.OpAccess.COND_WRITE, ix.OpAccess.READ_COND_WRITE}
+_INFO = ix.InstructionInfoFactory()
 GPR64 = ("rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13",
          "r14", "r15")
 SYSV_ARGS = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
@@ -990,9 +993,9 @@ class Executor:
             return S(f"{a.a[0]}", nbytes * 8)
         for sa, sn, sv in reversed(s.mem):
             if sa == a:
-                if sn == nbytes:
+                if sn == nbytes and sv.w == nbytes * 8:
                     return sv
-                if sn > nbytes:
+                if sn > nbytes and sv.w == sn * 8:
                     return trunc(sv, nbytes * 8)
                 return self.fresh("partial", nbytes * 8)
             off = apart(a, sa)  # same base, other offset: overlap?
@@ -1423,17 +1426,26 @@ class Executor:
         s.flags = None
 
     def _havoc(self, s: _State, ins, at: int, mn: str) -> None:
-        """An instruction not modelled: whatever it writes becomes unknown."""
+        """An instruction not modelled: whatever it writes becomes unknown, named among its operands or not
+        (`rep stosq` leaves rcx at 0, moves rdi on and fills the buffer rdi pointed at)."""
         s.unk.append(f"{at:#x}: {mn}")
-        for i in range(ins.op_count):
-            if ins.op_kind(i) == ix.OpKind.REGISTER:
-                info = ix.RegisterInfo(ins.op_register(i))
-                fam = _REGNAME.get(info.full_register)
-                if fam in s.regs and i == 0:
-                    s.regs[fam] = self.fresh(f"{mn}@{at:#x}")
-            elif ins.op_kind(i) == ix.OpKind.MEMORY and i == 0:
-                nb = ix.MemorySizeInfo(ins.memory_size).size or 8
-                self.store(s, self.addr_of(s, ins), nb, self.fresh(f"{mn}@{at:#x}", nb * 8), at)
+        if ins.is_string_instruction and ins.op_count and ins.op_kind(0) in _ES_DI:
+            # as many elements as rcx says under a rep; when that is not known, everything above the address
+            size = ix.MemorySizeInfo(ins.memory_size).size or 1
+            count = s.regs["rcx"].const if ins.has_rep_prefix or ins.has_repne_prefix else 1
+            n = 1 << 20 if count is None else size * min(count, 1 << 20)
+            a, v = trunc(s.regs["rdi"], self.bits), self.fresh(f"{mn}@{at:#x}", 8)
+            if n:
+                s.derefs.append((at, a, size, "w"))
+                s.mem.append((a, n, v))  # one byte's name for all of it: load() gives each read its own
+                s.stored.append((at, a, v))
+        elif ins.op_count and ins.op_kind(0) == ix.OpKind.MEMORY:
+            nb = ix.MemorySizeInfo(ins.memory_size).size or 8
+            self.store(s, self.addr_of(s, ins), nb, self.fresh(f"{mn}@{at:#x}", nb * 8), at)
+        for u in _INFO.info(ins).used_registers():
+            fam = _REGNAME.get(ix.RegisterExt.full_register(u.register))
+            if u.access in _WRITES and fam in s.regs:
+                s.regs[fam] = self.fresh(f"{mn}@{at:#x}")
         s.flags = None
 
     def _ijump(self, s: _State, ins, at: int, case):

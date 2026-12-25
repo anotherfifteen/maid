@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 
+from . import argregs
 from . import symex as sx
 from .glosses import arity
 from .symex import S
@@ -90,15 +91,28 @@ def render(binary, f, ex: sx.Executor) -> tuple[list[str], dict]:
             set_here = {fam for _, fam, _, n in p.writes if prev < n <= c.n}
             row = calls.setdefault(c.site, {"name": c.name or (f"sub_{c.target:x}" if c.target else "through a pointer"), "args": {}})
             takes = arity(c.name) if c.name else None
+            # a function of this binary: the registers its code reads before writing them are the ones it takes
+            reads = argregs.taken(binary, c.target) if takes is None and c.target is not None and c.target not in ex._plt else None
+            gap = False
             for k, r in enumerate(regs[:len(c.args)][:takes]):
                 # an argument is shown when the code set it since the last call. A register still holding
                 # this function's own argument is passed over (it may or may not be one of the callee's);
                 # the list stops at the first register that is neither: a leftover of the last call
                 if k >= 4:
                     break
-                if r in set_here or takes is not None:  # a known import reads every register it takes
+                own = c.args[k] is S(r + "0")
+                if reads is not None:
+                    # set here, it is an argument unless the callee cannot read it (scratch); still this
+                    # function's own argument, it is passed on only when the callee is seen to read it. When
+                    # the callee may read it but is not seen to (it calls printf), a leftover of the last call
+                    # in a lower register says this one is no argument: a caller sets them all
+                    sure = argregs.seen(binary, c.target)
+                    if k in sure or k in reads and r in set_here and not gap:
+                        row["args"].setdefault(k, set()).add(c.args[k])
+                    gap = gap or r not in set_here and not own
+                elif r in set_here or takes is not None:  # a known import reads every register it takes
                     row["args"].setdefault(k, set()).add(c.args[k])
-                elif c.args[k] is not S(r + "0"):
+                elif not own:
                     break
             prev = c.n
     lines, result = [], {"calls": [], "returns": [], "buffers": []}
@@ -129,7 +143,9 @@ def render(binary, f, ex: sx.Executor) -> tuple[list[str], dict]:
         lines.append("; stack buffers written: " + "; ".join(f"{nm} at {site:#x} -> {sx.show(a)}" for site, nm, a in bufs[:6])
                      + (f" ({n} different buffers)" if n > 1 else " (the same buffer)"))
         result["buffers"] = [{"site": s, "call": nm, "at": sx.show(a)} for s, nm, a in bufs[:6]]
-    rets = [sx.trunc(p.ret, 32) for p in done if p.end == "ret" and p.ret is not None]
+    # a path that ends in a jump to another function hands the caller that function's result (ret@ the jump):
+    # left out, `if (mode == 1) return helper(x); return 0;` read "eax when it returns: 0"
+    rets = [sx.trunc(p.ret, 32) for p in done if p.end in ("ret", "tail") and p.ret is not None]
     if rets and not cut:
         shown = list(dict.fromkeys(sx.show(r) for r in rets if not r.opaque))
         if all(r is sx.trunc(S("rax0"), 32) for r in rets):
@@ -254,9 +270,16 @@ def flow_values(binary, f, blocks: list, starts=()) -> tuple[dict[int, dict[str,
             return
         name = ex.name(ins.target) if ins.target is not None else ex.indirect(ins.addr)
         takes = arity(name) if name else None
-        parts = []
+        reads = argregs.taken(binary, ins.target) if takes is None and ins.target is not None and ins.target not in ex._plt else None
+        parts, gap = [], False
         for k, r in enumerate(regs[:4][:takes]):
             v = s.regs[r]
+            if reads is not None:  # the callee's own code says which registers it takes, as in render
+                sure = argregs.seen(binary, ins.target)
+                if (k in sure or k in reads and v is not S(r + "0") and not gap) and not v.opaque and len(sx.show(v)) <= MAX_VALUE:
+                    parts.append(_received(binary, k, regs, v, ex.reads))
+                gap = gap or v.opaque
+                continue
             if takes is None and v.opaque:
                 break  # a leftover of the last call, or a value that differs between paths: no telling which
             if v.opaque or len(sx.show(v)) > MAX_VALUE or (takes is None and v is S(r + "0")):

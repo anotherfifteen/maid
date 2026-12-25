@@ -204,11 +204,8 @@ def import_arity(name: str) -> int | None:
 
 
 # ---------------------------------------------------------------- registers
-_ARG = (ix.Register.RDI, ix.Register.RSI, ix.Register.RDX, ix.Register.RCX, ix.Register.R8, ix.Register.R9)
 _ARG_NAMES = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
 _SAVED = {"rbx", "rbp", "r12", "r13", "r14", "r15"}
-_READS = {ix.OpAccess.READ, ix.OpAccess.READ_WRITE, ix.OpAccess.COND_READ, ix.OpAccess.READ_COND_WRITE}
-_WRITES = {ix.OpAccess.WRITE, ix.OpAccess.READ_WRITE}
 _ANY_WRITE = {ix.OpAccess.WRITE, ix.OpAccess.READ_WRITE, ix.OpAccess.COND_WRITE, ix.OpAccess.READ_COND_WRITE}
 _REG = r"(?:r\d+[dwb]?|[re]?[abcd]x|[abcd][lh]|[re]?[sd]il?|[re]?[sb]pl?)"
 _BYTE_REG = re.compile(r"^(?:[abcd][lh]|[sd]il|[sb]pl|r\d+b)$")
@@ -239,61 +236,10 @@ def _dest(text: str) -> str | None:
     return fam(m[2])
 
 
-_SETS = re.compile(rf"^(?:or {_REG}, 0xf{{8}}(?:f{{8}})?|and {_REG}, 0|sbb ({_REG}), \1)$")
-
-
-_HIGH = (ix.Register.AH, ix.Register.BH, ix.Register.CH, ix.Register.DH)
-
-
-def _usage(b, ins, partial: bool = False) -> tuple[dict[int, int], dict[int, int]]:
-    """(argument registers read, argument registers written) by one instruction: index into _ARG -> how
-    many of the register's low bytes (1, 2, 4 or 8; a 4-byte write clears the rest, so it is the whole).
-    partial: also count a write that may not happen (cmov), for "what may this code change"."""
-    raw = b.read(ins.addr, ins.length)
-    dec = ix.Decoder(64, raw, ip=ins.addr)
-    reads: dict[int, int] = {}
-    writes: dict[int, int] = {}
-    sets = _SETS.match(ins.text)  # `or edx, 0xffffffff`, `sbb eax, eax`: the old value does not matter
-    for u in ix.InstructionInfoFactory().info(dec.decode()).used_registers():
-        full = ix.RegisterExt.full_register(u.register)
-        if full not in _ARG:
-            continue
-        k = _ARG.index(full)
-        high = u.register in _HIGH  # ch, dh: the second byte alone
-        size = 2 if high else ix.RegisterExt.size(u.register)
-        if u.access in _READS and ins.mnemonic != "cpuid" and not sets:  # cpuid reads ecx as a sub-leaf, set or not
-            reads[k] = max(reads.get(k, 0), size)
-        if u.access in (_ANY_WRITE if partial else _WRITES) and (partial or not high):
-            writes[k] = max(writes.get(k, 0), size)
-    return reads, writes
-
-
-_PROLOGUE = re.compile(rf"^(?:endbr64|push {_REG}|mov {_REG}, {_REG}|sub rsp, \S+)$")
-
-
-def _unclear_pushes(code: dict[int, object]) -> set[int]:
-    """Addresses of opening pushes of an argument register that the function never pops back: `push rcx`
-    among the saves. Size-optimised code does this only to align the stack, where other code writes
-    `sub rsp, 8`, and it reads no argument then. But `push rdi` is also how a seventh argument is passed
-    on to a call, with `pop rdx` to drop it afterwards, and the two look the same from here: the count of a
-    function that does it with a register it has not written is not stated."""
-    popped = {i.text.split()[1] for i in code.values() if i.mnemonic == "pop" and " " in i.text}
-    out: set[int] = set()
-    for a in sorted(code):
-        ins = code[a]
-        if not _PROLOGUE.match(ins.text):
-            break
-        if ins.mnemonic == "push" and ins.text.split()[1] in _ARG_NAMES and ins.text.split()[1] not in popped:
-            out.add(a)
-    return out
-
-
 # ---------------------------------------------------------------- whole-program facts
 @dataclass
 class Program:
     noreturn: set[int] = field(default_factory=set)  # starts of functions that never return
-    arity: dict[int, int | None] = field(default_factory=dict)
-    clobber: dict[int, int] = field(default_factory=dict)  # function start -> argument registers it may write (bits)
     globals: dict[int, str] = field(default_factory=dict)  # address -> note text
     code: dict[int, dict[int, object]] = field(default_factory=dict)  # function start -> {addr: Insn}
 
@@ -362,154 +308,6 @@ def _returns(b, p: Program, f, name) -> bool:
                 continue
         work.append(ins.end)
     return False
-
-
-_OPTIONAL = {"open", "open64", "openat", "openat64"}  # the mode argument is read only when the file is created
-
-
-def _open_arity(code: dict[int, object], ins, bare: str) -> int | None:
-    """How many arguments this call or tail jump to open or openat reads: the mode too when the flags, a
-    constant set just before it, create a file. None when the flags are not a constant here (a wrapper that
-    passes its own flags and mode on reads the mode whenever its caller asks for a new file)."""
-    import dataclasses
-    seq = [code[a] for a in sorted(code) if a < ins.addr] + [dataclasses.replace(ins, flow="call")]
-    at = 2 if bare.startswith("openat") else 1  # which argument holds the flags
-    for m in _CALL_ARG.finditer(glosses.call_args(seq, len(seq) - 1) or ""):
-        if int(m[1]) - 1 == at:
-            v = int(m[2], 0)
-            return at + (2 if v & 0x40 or v & 0x410000 == 0x410000 else 1)  # O_CREAT, O_TMPFILE
-    return None
-
-
-def _clobbers(b, p: Program, f, depth: int = 0) -> int:
-    """Which argument registers a call to this function may change, as bits of _ARG: those its own code
-    writes and those its callees may. A compiler that sees a local callee knows this too, and keeps a
-    caller's argument in rdi across a call that leaves rdi alone (GCC's -fipa-ra), so "a call changes every
-    argument register" is wrong for calls inside the program. Anything not followed counts as all six."""
-    if f.lo in p.clobber:
-        return p.clobber[f.lo]
-    if depth > 6:
-        return 0x3F
-    p.clobber[f.lo] = 0x3F  # a cycle: all
-    mask = 0
-    for ins in _insns(b, p, f).values() or [None]:
-        if ins is None or ins.flow in ("icall", "ijump", "invalid"):
-            mask = 0x3F
-        elif ins.flow == "call" or ins.flow in ("jump", "cjump") and ins.target is not None and not f.lo <= ins.target < f.hi:
-            g = function_starting(b, ins.target) if ins.target is not None else None
-            mask |= _clobbers(b, p, g, depth + 1) if g is not None and not _stub(b, g) else 0x3F
-        else:
-            try:
-                for k in _usage(b, ins, partial=True)[1]:
-                    mask |= 1 << k
-            except Exception:  # noqa: BLE001
-                mask = 0x3F
-        if mask == 0x3F:
-            break
-    p.clobber[f.lo] = mask
-    return mask
-
-
-def _arity(b, p: Program, f, name, depth: int = 0) -> int | None:
-    """How many of rdi, rsi, rdx, rcx, r8, r9 the function reads before writing them, on any path, counting
-    what it passes on untouched to a call whose own count is known. None when a path cannot be followed."""
-    if f.lo in p.arity:
-        return p.arity[f.lo]
-    if depth > 6:
-        return None
-    p.arity[f.lo] = None  # a cycle: unknown
-    code = _insns(b, p, f)
-    used: set[int] = set()
-    # Registers read whole after only their low byte or word was written: `sete dl; or eax, edx` reads no
-    # argument (upper bits the code then ignores), `xor dil, dil; or rdi, 1` reads most of one. Not told
-    # apart, so the count is not stated when such a register would raise it.
-    maybe: set[int] = set()
-    unclear = _unclear_pushes(code)
-    seen, work, steps = set(), [(f.lo, 0, 0)], 0
-    ok = bool(code)
-    while work and ok:
-        a, written, narrow = work.pop()  # written: whole registers, a bit each; narrow: low bytes written, 2 bits each
-        if (a, written, narrow) in seen:
-            continue
-        seen.add((a, written, narrow))
-        steps += 1
-        ins = code.get(a)
-        if ins is None or ins.flow in ("ijump", "invalid") or steps > MAX_STEPS:
-            ok = False
-            break
-        if written == 0x3F or ins.flow == "ret":
-            continue
-        free = [k for k in range(6) if not written >> k & 1 and not narrow >> 2 * k & 3]
-
-        def passed(target, nm) -> bool:
-            """Counts what a callee reads of the registers still untouched; False when that is unknown."""
-            g = function_starting(b, target) if target is not None else None
-            n = None
-            if g is not None and not _stub(b, g) and g.lo != f.lo:
-                n = _arity(b, p, g, name, depth + 1)
-            elif nm and _SUFFIX.search(nm):
-                n = _open_arity(code, ins, _bare(nm)) if _bare(nm) in _OPTIONAL else import_arity(nm)
-            if n is None:
-                return False
-            used.update(k for k in free if k < n)
-            return True
-
-        if ins.flow in ("call", "icall"):
-            nm = name(ins.target) if ins.target is not None else None
-            if ins.flow == "icall":
-                from . import callees
-                c = callees.at(b, ins.addr)
-                nm = (c.name + b.slot_suffix) if c is not None else None
-            if not passed(ins.target, nm):
-                ok = False
-                break
-            g = function_starting(b, ins.target) if ins.flow == "call" and ins.target is not None else None
-            kept = g is not None and not _stub(b, g)  # a function of the program: only what it may write is lost
-            work.append((ins.end, written | (_clobbers(b, p, g) if kept else 0x3F), narrow))
-            continue
-        if ins.flow == "jump" and ins.target is not None and not f.lo <= ins.target < f.hi:
-            if not passed(ins.target, name(ins.target)):
-                ok = False
-            continue
-        try:
-            reads, writes = _usage(b, ins)
-        except Exception:  # noqa: BLE001
-            ok = False
-            break
-        if ins.text.startswith("test al, al") and not written and a < f.lo + 64:
-            ok = False  # a variadic function's entry: it saves every register whatever it was passed
-            break
-        if a in unclear and any(k in free for k in reads):
-            ok = False  # padding or a stack argument: not told apart
-            break
-        for k, size in reads.items():
-            if written >> k & 1:
-                continue
-            had = narrow >> 2 * k & 3
-            if not had:
-                used.add(k)
-            elif size > had:
-                maybe.add(k)
-        for k, size in writes.items():
-            if size >= 4:
-                written |= 1 << k
-            else:
-                narrow = narrow & ~(3 << 2 * k) | max(narrow >> 2 * k & 3, size) << 2 * k
-        if ins.flow in ("jump", "cjump"):
-            if ins.target is None:
-                ok = False
-                break
-            if f.lo <= ins.target < f.hi:
-                work.append((ins.target, written, narrow))
-            else:
-                ok = False  # a conditional jump out of the function: a split-off part
-                break
-            if ins.flow == "jump":
-                continue
-        work.append((ins.end, written, narrow))
-    n = max(used) + 1 if used else 0
-    p.arity[f.lo] = n if ok and not any(k >= n for k in maybe) else None
-    return p.arity[f.lo]
 
 
 _PTR = re.compile(r"(byte|word|dword|qword|xmmword|ymmword) ptr ")
@@ -700,32 +498,6 @@ def program(b, name) -> Program:
             p.globals = {}
     b._morefacts = p
     return p
-
-
-def arity(b, f, name) -> int | None:
-    if b.bitness != 64 or not b.format.startswith("ELF"):
-        return None  # System V argument registers only
-    try:
-        return _arity(b, program(b, name), f, name)
-    except RecursionError:
-        return None
-
-
-def reads(b, ins, name) -> int | None:
-    """How many argument registers the function called at ins reads, when that is known: a function of the
-    program by its own code (arity), an import by its fixed signature. None when it is not known, and a
-    caller then lists every register it sets. Three graded-false claims of the repeat run (2026-12-25) passed
-    "the first argument (rdi)" to a function that takes none: the register was set for something later."""
-    if b.bitness != 64 or not b.format.startswith("ELF"):
-        return None
-    if ins.flow == "call" and ins.target is not None:
-        g = function_starting(b, ins.target)
-        if g is not None and not _stub(b, g):
-            return arity(b, g, name)
-    callee = _callee(b, ins, name)
-    if not callee or not _SUFFIX.search(callee) or _bare(callee) in _OPTIONAL:
-        return None
-    return import_arity(callee)
 
 
 # ---------------------------------------------------------------- loops
@@ -944,6 +716,8 @@ def notes(b, f, insns: list, name, linux: bool = True) -> dict[int, list[str]]:
     """Notes by instruction address for the instructions of one function, in address order. name(addr)
     gives a function's or import's name."""
     import dataclasses
+
+    from . import argregs
     p = program(b, name)
     out: dict[int, list[str]] = {}
 
@@ -961,7 +735,7 @@ def notes(b, f, insns: list, name, linux: bool = True) -> dict[int, list[str]]:
         if ins.flow in ("call", "icall") or leaves:
             if sysv and linux and bare in CONST_ARGS and callee and _SUFFIX.search(callee):
                 as_call = insns[:k] + [dataclasses.replace(ins, flow="call")]
-                for m in _CALL_ARG.finditer(glosses.call_args(as_call, k) or ""):
+                for m in _CALL_ARG.finditer(glosses.call_args(as_call, k, lands=b.landings()) or ""):
                     idx, v = int(m[1]) - 1, int(m[2], 0)
                     what, table = CONST_ARGS[bare].get(idx, (None, None))
                     val = None if what is None else table(v) if callable(table) else table.get(v)
@@ -975,9 +749,10 @@ def notes(b, f, insns: list, name, linux: bool = True) -> dict[int, list[str]]:
                 if g.lo in p.noreturn:
                     # not "exits": a function that only loops forever never returns either
                     add(ins.addr, "never returns: no path in it reaches a return")
-                n = arity(b, g, name)
-                if n is not None:
-                    add(ins.addr, "reads no argument registers" if n == 0 else f"reads only {', '.join(_ARG_NAMES[:n])}")
+                read = argregs.exact(b, g.lo) if sysv else None
+                if read is not None:
+                    add(ins.addr, f"reads only {', '.join(_ARG_NAMES[n] for n in sorted(read))}" if read
+                        else "reads no argument registers")
             gone = g is not None and g.lo in p.noreturn or _exits(callee)  # nothing comes back from it
             if leaves and not gone and (g is not None and g.lo != f.lo or callee and _SUFFIX.search(callee)):
                 add(ins.addr, f"a tail call: its result goes to {f.name}'s caller")

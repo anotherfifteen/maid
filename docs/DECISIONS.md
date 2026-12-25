@@ -2093,3 +2093,24 @@ names a match gave were wrong (ACCURACY.md, "Knowledge-base matches").
 - **Library tasks still group by similarity.** That only decides which functions are library code, and no match crossed from
   one library into another in the measurement.
 - **Old files are read, not converted.** Their entries have no digest, so they are leads until the same `kb add` runs again.
+
+## A computed fact is checked before it is shown (2026-12-25)
+
+The fifth outside review checked maid's own notes against the decoder and found one false in about a fifth of the functions
+(numbers: ACCURACY.md, "Wrong facts in what the writer reads"). A small model repeats such a line, the gate finds it in
+the evidence, and the claim passes. So a note is held to a stricter rule than a claim:
+
+- **Say it only when it holds on every way in.** An argument note stops at the last place other code can
+  jump to. A condition names the last instruction that wrote the flags it needs, or none. This gives fewer notes (14,749 for 15,370).
+- **Say when.** A value whose source has changed since is given with the address where it held ("eax as it was at
+  0x1602"), and not dropped: most such notes are what the reader needs.
+- **Two bounds, not a guess, for a callee's registers** (`argregs.py`). `taken` may name one too many, `seen` one too few. A
+  call line uses `taken`, so nothing the function called could read is left out. Only where both agree is the set stated as a fact.
+  The review came with its own version, and `--facts more` had a third; one engine is kept, so the call line and the note cannot
+  disagree. It names registers and not a count, because "takes 2 arguments" is false for a function that reads only rdi and rdx.
+- **On by default without a graded test.** The rule that nothing new is on by default before one is for new
+  notes. These replace or remove false statements.
+- **The check shares no code with the conditions and notes** and reads their text, so it also catches a wording that says more than
+  was computed. For a return line it checks only that no way out of the function is left out.
+  Run it on real tools after a change to cfg.py, glosses.py, argregs.py or values.py; `tests/test_viewcheck.py` runs it on small programs.
+- The review's other proposals (new judge layouts, conditions stated by code, a list of roles) stay out until measured.
