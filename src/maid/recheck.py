@@ -273,7 +273,9 @@ def _recheck(con: Any, binary: Any, symbolic: bool, force: bool, dry_run: bool) 
     from .board import Board
     from .db import set_meta, tx
     from .evidence import EvidenceStore
+    from . import facts
     from .validator import Validator
+    from .verify import facts_mark, picked
     from .verify import symbolic as run_symbolic
 
     board = Board(con)
@@ -308,6 +310,16 @@ def _recheck(con: Any, binary: Any, symbolic: bool, force: bool, dry_run: bool) 
             ok, errors, v = validate(validator, t, c, rules, store, cache)
             if not ok:
                 memo[k] = ("struck", c, "fails today's validator: " + "; ".join(errors))
+            elif not rules and picked(v, store, any_version=True):
+                # code wrote it from a line of computed facts: it stands while today's facts.py states that line
+                fresh.add((t["id"], c["claim"]))
+                rec = store.get(v["picked"])
+                try:
+                    still = v["claim"] in facts.stated(binary, int(rec["args"]["addr"], 16))
+                except Exception:  # noqa: BLE001 - facts that cannot be computed today are not stated today
+                    still = False
+                memo[k] = ("kept", facts_mark(v, store, any_version=True), "") if still else \
+                    ("struck", v, "today's facts.py does not compute the line this claim was written from")
             elif checker is None or rules:
                 memo[k] = ("kept", v, "")
             else:

@@ -67,9 +67,9 @@ def review(task: dict, thread: list[dict], store: EvidenceStore, validator: Vali
             reasons.append(f"claim failed re-validation: {c.get('claim', '')[:80]!r}: {'; '.join(errors)}")
         else:
             checked.append(out)
-    # a line of computed facts the writer picked: code wrote the claim, so it is not the model's reading
-    checked = [dict(c, check={"by": "facts", "result": "proved", "ev": c["picked"]}) if picked(c, store) else c
-               for c in checked]
+    # the marks are review's to give: a posted claim brings none, whatever wrote it. Then a line of computed
+    # facts the writer picked: code wrote the claim, so it is not the model's reading
+    checked = [facts_mark({k: v for k, v in c.items() if k not in MARKS and k != "judge_line"}, store) for c in checked]
     disputed: list[dict] = []
     if checker is not None and not reasons:
         checked, refuted = symbolic(task, checked, by_rules, store, checker, cache)
@@ -156,12 +156,26 @@ def _confirms(rec: dict | None, addr: int) -> bool:
     return any(int(h, 16) == addr for h in HEX_RE.findall(rec["text"]))
 
 
-def picked(c: dict, store: EvidenceStore) -> bool:
+def picked(c: dict, store: EvidenceStore, any_version: bool = False) -> bool:
     """Did code write this claim from a facts.view line the writer picked (`--claims picked`, facts.py)? The
-    claim names the record, and the record must hold exactly this sentence: a model cannot give itself the mark."""
+    claim names the record, and the record must hold exactly this sentence: a model cannot give itself the
+    mark. The record is as it was stored (its ID covers its text and arguments, and its arguments the digest
+    of its lines and claims), and it was written by today's facts.py: an older one's facts are checked again
+    by `maid recheck` (any_version: it asks only whether code wrote the claim)."""
+    from . import facts
     rec = store.get(c["picked"]) if isinstance(c.get("picked"), str) else None
-    return bool(rec and rec["tool"] == "facts.view" and isinstance(rec["result"], dict) and store.intact(rec)
-                and any(x.get("claim") == c.get("claim") for x in rec["result"].get("facts") or []))
+    if not (rec and rec["tool"] == "facts.view" and isinstance(rec["result"], dict) and store.intact(rec)):
+        return False
+    held = rec["result"].get("facts")
+    return bool(isinstance(held, list) and all(isinstance(x, dict) for x in held)
+                and (rec["args"] or {}).get("claims") == facts.digest(held)
+                and (any_version or rec["version"] == facts.VERSION)
+                and any(x.get("claim") == c.get("claim") for x in held))
+
+
+def facts_mark(c: dict, store: EvidenceStore, any_version: bool = False) -> dict:
+    """c with the mark of a claim that code wrote from a picked line, when it is one."""
+    return dict(c, check={"by": "facts", "result": "proved", "ev": c["picked"]}) if picked(c, store, any_version) else c
 
 
 def symbolic(task: dict, claims: list[dict], by_rules: set[str], store: EvidenceStore,
@@ -175,8 +189,8 @@ def symbolic(task: dict, claims: list[dict], by_rules: set[str], store: Evidence
 
     kept, refuted = [], []
     for c in claims:
-        if c["claim"] in by_rules or picked(c, store):
-            kept.append(c)
+        if c["claim"] in by_rules or (c.get("check") or {}).get("by") == "facts" and picked(c, store, True):
+            kept.append(c)  # (review or recheck gave a picked claim its mark: there is nothing more to compute)
             continue
         key = cache.key("checker", task, c, False, store) if cache is not None else None
         if key is not None and (hit := cache.get(key)) is not None:

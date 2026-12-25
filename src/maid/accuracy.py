@@ -151,7 +151,7 @@ def replay(rows: list[dict], con: sqlite3.Connection, judge: Any = None, known_n
     Every row that reaches the judge step gets "signals" (calibrate.signals: what the gate learned) and,
     with gate (calibrate.KeepGate), "score" and the calibrated keep decision in "replay_kept"."""
     from . import codejudge
-    from .verify import judge_claims
+    from .verify import judge_claims, picked
 
     store = EvidenceStore(con, get_meta(con, "sha256") or "")
     validator = Validator(store, known_names)
@@ -169,6 +169,10 @@ def replay(rows: list[dict], con: sqlite3.Connection, judge: Any = None, known_n
             r["replay_kept"], r["replay_why"] = False, "validator: " + "; ".join(v.errors)
             continue
         r["replay_claim_kind"] = v.claim["kind"]
+        if picked(v.claim, store, any_version=True):
+            # code wrote it from a computed fact (`--claims picked`): review asks neither checker nor judge
+            r["replay_kept"], r["replay_why"], r["_sig"] = True, "", {"check": "proved"}
+            continue
         if checker is not None and r.get("by", "model") != "rules":
             t = tasks.get(r["task"]) or {"id": r["task"], "kind": r.get("task_kind")}
             res = checker.check(v.claim, t)

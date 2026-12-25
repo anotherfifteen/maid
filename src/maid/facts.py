@@ -28,15 +28,18 @@ Every part is something code derived:
 from __future__ import annotations
 
 import bisect
+import hashlib
 import re
 import struct
 from dataclasses import dataclass
 
-from . import cfg, symex as sx, values
+from . import cfg, symex as sx, unwind, values
 from .binary import escape
+from .evidence import canon
 from .glosses import arity
 from .symex import S
 
+VERSION = "1"  # of what build() states. A record of another version does not give its claims the mark (verify.picked)
 MAX_FACTS = 24  # of one part's list (twice that for a whole function): the lines share the prompt with the code
 MAX_ARG = 100  # characters of one argument in a claim
 MAX_BLOCK = 400  # instructions of a block that is stepped on its own: a longer one is left unread
@@ -53,8 +56,11 @@ _SUB = {"rax": ("rax", "eax", "ax", "al"), "rcx": ("rcx", "ecx", "cx", "cl"), "r
 _FAMILY = {sub: fam for fam, subs in _SUB.items() for sub in subs}
 _READ = frozenset({"cmp", "test", "sub", "and", "or", "xor", "add", "inc", "dec", "neg"})  # cfg.condition words these
 _UNLINKED = ("ET_REL", "MH_OBJECT", "COFF_OBJ")
-_PART = re.compile(r"^(1st|2nd|3rd|4th) (\w+) = (.*?)(?:: (a constant.*|this function's own \w+ argument, passed on|"
-                   r"from .*|not from its arguments|a buffer in this function's stack frame))?$")
+_TRAPS = frozenset({"ud2", "ud1", "ud0", "int3", "int1", "int", "into", "hlt"})  # control does not go on from these
+_SIGNED = ("<", ">=", "<=", ">")
+_WIDTH = {sub: w for subs in _SUB.values() for sub, w in zip(subs, (64, 32, 16, 8))} | \
+    {"ah": 8, "bh": 8, "ch": 8, "dh": 8, "rsp": 64, "esp": 32, "sp": 16, "spl": 8}
+_SIZED = {"qword ptr ": 64, "dword ptr ": 32, "word ptr ": 16, "byte ptr ": 8}
 
 
 @dataclass(frozen=True)
@@ -160,26 +166,44 @@ def _taken(binary) -> list[int]:
 
 
 def _ways_in(binary, f, blocks: list) -> set[int] | None:
-    """Addresses inside f that code outside it jumps to or that something holds (_taken); None when f holds an
-    indirect jump whose targets are not all known (a table without a proven bound may hold more). The tests
-    values.flow_values makes before it says anything about every path, and one more: an address taken."""
+    """Addresses of f at which control arrives other than from f's own branches: what code outside it jumps
+    to, what something holds (_taken), where an exception lands (unwind.py) and what follows a trap in its
+    block. None when they are not all known: f holds an indirect jump whose targets are not all known (a
+    table without a proven bound may hold more), or an exception table that covers f was not read. The
+    tests values.flow_values makes before it says anything about every path, and more.
+
+    The function's own start is among them when it is not where a call arrives: an exception lands there,
+    or code outside jumps there and nothing calls it or holds its address (the part of a function that its
+    compiler moved away; its registers hold what the jumping code left, not arguments). A jump to a start
+    that is also called is a tail call, which passes arguments as a call does."""
     details = binary.jump_table_details()
     tables = set(binary.jump_tables()) | {a for a, t in details.items() if t.kind == "calls" and t.status == "resolved"}
     if any(i.flow == "ijump" and i.addr not in tables for bl in blocks for i in bl.insns):
+        return None
+    pads = unwind.landing(binary).within(f.lo, f.hi)
+    if pads is None:
         return None
     jumps = getattr(binary, "_facts_jumps", None)  # every direct jump as (target, from), sorted: once per binary
     if jumps is None:
         jumps = binary._facts_jumps = sorted((i.target, i.addr) for insns in binary.sweep().values() for i in insns
                                              if i.flow in ("jump", "cjump") and i.target is not None)
-    k = bisect.bisect_right(jumps, (f.lo, float("inf")))
+    k = bisect.bisect_left(jumps, (f.lo, -1))
     out = set()
     while k < len(jumps) and jumps[k][0] < f.hi:
         if not f.lo <= jumps[k][1] < f.hi:
             out.add(jumps[k][0])
         k += 1
+    out |= {t for a, d in details.items() if not f.lo <= a < f.hi for t in d.targets if f.lo <= t < f.hi}
     taken = _taken(binary)
+    k = bisect.bisect_left(taken, f.lo)
+    called = (k < len(taken) and taken[k] == f.lo) or f.lo == binary.entry or \
+        binary.symbols.get(f.lo, ("",))[0] in binary.exports
+    if called:
+        out.discard(f.lo)
+    out.update(pads)
     out.update(taken[bisect.bisect_right(taken, f.lo):bisect.bisect_left(taken, f.hi)])
-    return out | {t for a, d in details.items() if not f.lo <= a < f.hi for t in d.targets if f.lo < t < f.hi}
+    out.update(b.addr for bl in blocks for a, b in zip(bl.insns, bl.insns[1:]) if a.mnemonic in _TRAPS)
+    return out
 
 
 def _dominates(idom: dict[int, int | None], a: int, b: int | None) -> bool:
@@ -308,41 +332,55 @@ def _string(binary, addr: int) -> str | None:
     return f'a string that starts with "{escape(text[:MAX_STR])}"'
 
 
-def _parts(braces: str) -> list[str]:
-    """The arguments of a values call line. A string may hold "; " itself, so the split is on the next
-    argument's own start."""
-    return re.split(r"; (?=(?:1st|2nd|3rd|4th|5th|6th) \w+ = )", braces)
-
-
-def _arg_words(binary, part: str, names: dict[int, str], shown: dict[int, str] | None = None) -> tuple[str, str | None]:
-    """One argument of a values call line: (the part as the fact's line shows it, what the claim says of it
-    or None when it is not worth a sentence). names: call site -> callee, as the evidence spells it;
-    shown: the same as a claim spells it."""
-    part = part.strip()
-    m = _PART.match(part)
-    if not m or not m[4]:
-        return part, None
-    nth, value, where = m[1], m[3], m[4]
-    if where.startswith("a constant"):
-        if ', the string "' in where:  # read again here: the values line cuts it at 40 characters, unescaped
-            what = _string(binary, int(value, 16)) if re.fullmatch(r"0x[0-9a-f]+", value) else None
+def _arg_words(binary, k: int, v: sx.X, regs: tuple[str, ...], names: dict[int, str],
+               shown: dict[int, str] | None = None) -> tuple[str, str | None]:
+    """One argument a call receives: (the part as the fact's line shows it, what the claim says of it or
+    None when it is not worth a sentence). It is read from the value v itself, never from the text of a
+    values line: that text can quote a string of the file, and a string can spell anything a line can. A
+    value nothing is claimed of is shown bare, without the words values.py has for where it comes from.
+    names: call site -> callee, as the evidence spells it; shown: the same as a claim spells it."""
+    nth = values.ORD[k]
+    head = f"{nth} {regs[k]} = {sx.show(v)}"
+    if v.const is not None:
+        if v.const >= 0x1000 and binary.string_at(v.const):  # (values.origin's own test for "the string")
+            what = _string(binary, v.const)
             if what is None:
-                return f"{nth} {m[2]} = {value}: a constant", None
-            part = f"{nth} {m[2]} = {value}: a constant, {what}"
+                return f"{head}: a constant", None
+            part = f"{head}: a constant, {what}"
         else:
-            what = re.sub(r"^(0x[0-9a-f]+) = (\d+)$", r"\1 (\2)", value)
-    elif where.endswith("argument, passed on"):
-        what = where.removesuffix(", passed on")
-    elif where == "a buffer in this function's stack frame":
-        what = where
-    elif where.startswith("from the result of the call at ") and re.fullmatch(r"ret@0x[0-9a-f]+", value):
-        at = int(value[4:], 16)
+            small = 9 < v.const < 0x1000
+            part = head + (f" = {v.const}" if small else "") + ": a constant"
+            what = sx.show(v) + (f" ({v.const})" if small else "")
+    elif values._stack(v):
+        what = "a buffer in this function's stack frame"
+        part = f"{head}: {what}"
+    elif any(v is S(r + "0") for r in regs):
+        what = f"this function's own {values.ORD[next(j for j, r in enumerate(regs) if v is S(r + '0'))]} argument"
+        part = f"{head}: {what}, passed on"
+    elif re.fullmatch(r"ret@0x[0-9a-f]+", sx.show(v)):
+        at = int(sx.show(v)[4:], 16)
         what = f"what {(shown or names).get(at) or 'the call'} returned at {at:#x}"
-        if names.get(at):  # the line names the callee too: a claim's names must be in what it cites
-            part = f"{nth} {m[2]} = {value}: what {names[at]} returned at {at:#x}"
+        # the line names the callee too: a claim's names must be in what it cites
+        part = f"{head}: " + (f"what {names[at]} returned at {at:#x}" if names.get(at) else f"from the result of the call at {at:#x}")
     else:
-        return part, None
+        return head, None
     return part, (f"{what} as {nth} argument" if len(what) <= MAX_ARG else None)
+
+
+def _signed(cond: str, setter) -> str | None:
+    """A signed compare against a number, with the number written as the compare reads it: `cmp edi, -5; jl`
+    is `edi < -0x5`, where the instruction's text has 0xfffffffb. None when the width is not known."""
+    m = re.fullmatch(r"(.+) (<|>=|<=|>) (0x[0-9a-f]+|\d+)", cond)
+    if not m or setter.mnemonic != "cmp":
+        return cond
+    first = cfg._split_operands(setter.text)[0]
+    width = next((w for p, w in _SIZED.items() if first.startswith(p)), _WIDTH.get(first))
+    if width is None:
+        return None
+    n = int(m[3], 0)
+    if n >> width:
+        return None
+    return f"{m[1]} {m[2]} -{(1 << width) - n:#x}" if n >> (width - 1) else cond
 
 
 def _words(cond: str) -> str:
@@ -351,36 +389,52 @@ def _words(cond: str) -> str:
     return out + " (unsigned)" if out != cond else cond
 
 
-def build(binary, f, names, call_lines: dict[int, str] | None = None) -> list[Fact]:
-    """Every fact of function f, in address order. names(addr) -> the name of a call target, or None.
-    call_lines: values.flow_values' call lines for f, when the caller has them (they cost the most here)."""
+def build(binary, f, names) -> list[Fact]:
+    """Every fact of function f, in address order. names(addr) -> the name of a call target, or None."""
     if binary.bitness != 64 or getattr(binary, "file_type", "") in _UNLINKED:
         return []  # (in an unlinked file an address is a relocation against a symbol, which _taken does not read)
     lo, hi = f.lo, f.hi
-    blocks = [bl for bl in cfg.build(binary, f.lo, f.hi, names, None) if not bl.pad]
+    every = cfg.build(binary, f.lo, f.hi, names, None)
+    blocks = [bl for bl in every if not bl.pad]
     if not blocks or blocks[0].start != f.lo:
         return []
     index = {bl.start: bl for bl in blocks}
     ways = _ways_in(binary, f, blocks)
     if ways is None:
-        return []  # a jump whose targets are not all known: any block may have a way in that is not seen
-    # a block that code outside the function jumps into: nothing guards it, and its own compare may be skipped
+        return []  # a way in that is not seen may lead to any block
+    # control that arrives in filler runs on into the block after it; anywhere else it must arrive at the start
+    # of an instruction read here, or the code that runs from there is not the code these blocks hold
+    read = {i.addr for bl in blocks for i in bl.insns}
+    filler = {i.addr: bl.start for bl in every if bl.pad for i in bl.insns}
+    after = {a: next((x.start for x in blocks if x.start > a), None) for a in set(filler.values())}
+    ways = {t if t not in filler else after[filler[t]] for t in ways} - {None}  # (filler at the end: out of f)
+    if not ways <= read:
+        return []
+    # a block that control arrives in from elsewhere: nothing guards it and, when that is past its start, its
+    # own compare may be skipped
     opened = {bl.start for bl in blocks if any(bl.start <= t < bl.insns[-1].end for t in ways)}
+    skipped = {bl.start for bl in blocks if any(bl.start < t < bl.insns[-1].end for t in ways)}
     idom = _idoms(blocks, f.lo, tuple(opened))
     ex = sx.Executor(binary)
     regs = values.WIN_ARGREGS if sx.win64(binary) else values.ARGREGS
     from .heuristic import _fmt_name  # a claim writes `name` for a function the file names, as the rules do
     fn = _fmt_name(f.name)
     call_name: dict[int, str] = {}
+    imported: set[int] = set()  # the calls of a function the file imports: only its name says how many it takes
+    stubs = binary.plt_names()
     for bl in blocks:
         for ins in bl.insns:
             if ins.flow not in ("call", "icall"):
                 continue
             n = names(ins.target) if ins.target is not None else None
+            if ins.target in stubs:
+                imported.add(ins.addr)
             if n is None and ins.flow == "icall":
                 from . import callees
                 c = callees.at(binary, ins.addr)
                 n = c.name if c is not None else None
+                if c is not None:
+                    imported.add(ins.addr)
             if n is None and ins.target is not None:
                 n = f"sub_{ins.target:x}"
             if n:
@@ -418,7 +472,7 @@ def build(binary, f, names, call_lines: dict[int, str] | None = None) -> list[Fa
     def edge(bl) -> dict[int, tuple[int, str]] | None:
         """For a block ending in a two-way branch: successor -> (the compare's address, its outcome that leads there)."""
         last = bl.insns[-1]
-        if last.flow != "cjump" or len(bl.succs) != 2 or last.target not in bl.succs or bl.start in opened:
+        if last.flow != "cjump" or len(bl.succs) != 2 or last.target not in bl.succs or bl.start in skipped:
             return None
         if any(cfg._chk_fail_block(blocks, s, names) is not None for s in bl.succs):
             return None  # the stack protector's check, not program logic
@@ -427,9 +481,9 @@ def build(binary, f, names, call_lines: dict[int, str] | None = None) -> list[Fa
         if setter is None or (setter.mnemonic == "cmp" and op in ("<0", ">=0")):  # the sign of a difference that may wrap
             return None
         other = next(s for s in bl.succs if s != last.target)
-        taken = cfg.condition(setter, last)
-        fall = cfg.condition(setter, _Jcc(_REP[_NEG[op]]))
-        if any(w in c for c in (taken, fall) for w in (" taken", " after ", "canary")):
+        taken = _signed(cfg.condition(setter, last), setter)
+        fall = _signed(cfg.condition(setter, _Jcc(_REP[_NEG[op]])), setter)
+        if taken is None or fall is None or any(w in c for c in (taken, fall) for w in (" taken", " after ", "canary")):
             return None
         setters[bl.start] = setter
         return {last.target: (setter.addr, taken), other: (setter.addr, fall)}
@@ -477,11 +531,11 @@ def build(binary, f, names, call_lines: dict[int, str] | None = None) -> list[Fa
             node = idom.get(node)
         return None
 
-    if call_lines is None:
-        try:
-            _, call_lines, _ = values.flow_values(binary, f, blocks)
-        except Exception:  # noqa: BLE001 - optional: the facts go on without the arguments
-            call_lines = {}
+    received: dict[int, list] = {}  # call site -> its arguments, with every way in told to the values pass
+    try:
+        values.flow_values(binary, f, blocks, ways=ways, parts_of=received)
+    except Exception:  # noqa: BLE001 - optional: the facts go on without the arguments
+        received = {}
 
     def keeps_eax(bl) -> bool:
         s = stepped(bl)
@@ -517,11 +571,12 @@ def build(binary, f, names, call_lines: dict[int, str] | None = None) -> list[Fa
             if not name or name.split("@")[0].lstrip("_") == "stack_chk_fail":
                 continue
             braces, words = "", []
-            m = re.search(r"\{(.*)\}$", call_lines.get(ins.addr, ""))
-            if m and arity(name.split("@")[0]) is not None:  # how many it takes is known: none is a leftover
-                read = [_arg_words(binary, p, call_name, shown) for p in _parts(m[1])]
-                braces = "; ".join(p for p, _ in read)
-                words = [w for _, w in read if w]
+            # how many it takes is known, so none is a leftover: an import's name says so, while a function of
+            # the file that has a library's name may take anything
+            if ins.addr in received and ins.addr in imported and arity(name.split("@")[0]) is not None:
+                args = [_arg_words(binary, k, v, regs, call_name, shown) for k, v in received[ins.addr]]
+                braces = "; ".join(p for p, _ in args)
+                words = [w for _, w in args if w]
             if not g and not words:
                 continue  # "calls X at A" alone is a fact the rules already state
             line = f"{ins.addr:#x}: call {name}" + (f"  ; {{{braces}}}" if braces else "")
@@ -566,6 +621,43 @@ def build(binary, f, names, call_lines: dict[int, str] | None = None) -> list[Fa
     seen: set[int] = set()
     uniq = [x for x in out if not (x.addr in seen or seen.add(x.addr))]
     return uniq
+
+
+def rows(facts: list[Fact]) -> list[dict]:
+    """The facts as a facts.view record's result holds them."""
+    return [{"addr": f"{x.addr:#x}", "line": x.line, "claim": x.claim} for x in facts]
+
+
+def digest(rows: list[dict]) -> str:
+    """Of a record's lines and claims. It goes into the record's arguments, which the record's ID covers as
+    it covers the text: a claim edited in the database afterwards no longer matches (the ID alone does not
+    cover the result, where the claims are)."""
+    return hashlib.sha256(canon([[x.get("addr"), x.get("line"), x.get("claim")] for x in rows]).encode()).hexdigest()[:16]
+
+
+def names_of(binary):
+    """names(addr) for build(), as tools.Tools.name gives them."""
+    from .inventory import function_starting
+
+    def name(addr: int) -> str | None:
+        f = None if binary.name_of(addr) else function_starting(binary, addr)
+        return binary.name_of(addr) or (f.name if f else None)
+    return name
+
+
+def stated(binary, addr: int) -> set[str]:
+    """The claims today's build() states for the function at addr (`maid recheck` asks: is a picked claim
+    still one of them)."""
+    from .inventory import function_at
+    memo = getattr(binary, "_facts_stated", None)
+    if memo is None:
+        memo = binary._facts_stated = {}
+    f = function_at(binary, addr)
+    if f is None or f.kind != "func":
+        return set()
+    if f.lo not in memo:
+        memo[f.lo] = {x.claim for x in build(binary, f, names_of(binary))}
+    return memo[f.lo]
 
 
 def within(facts: list[Fact], f, lo: int, hi: int) -> list[Fact]:

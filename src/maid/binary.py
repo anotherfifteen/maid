@@ -174,6 +174,8 @@ class Binary:
         self.notes: list[str] = []  # how the file was read, when it is unusual (shown in bin.info)
         self.sweep_cut: dict[str, tuple[int, int]] = {}  # section -> [from, to) the sweep did not reach
         self.from_segments = False  # an ELF whose code came from PT_LOAD, not section headers
+        # PE x64 .pdata rows as (start, end, address of the unwind information); None: a directory not read
+        self.pdata: list[tuple[int, int, int]] | None = []
         self._starts: list[int] | None = None  # section starts, once the loader has sorted them
         self._overlap = True
         self._lock = threading.Lock()
@@ -335,6 +337,7 @@ class Binary:
                                          bool(flags & SH_FLAGS.SHF_EXECINSTR), nobits))
         if relocatable:
             self.entry = 0
+        packed: list[int] = []  # the slots of packed relative relocations (RELR): each holds its own addend
         for sec in elf.iter_sections():
             if isinstance(sec, SymbolTableSection):
                 for sym in sec.iter_symbols():
@@ -358,6 +361,8 @@ class Binary:
                         self.symbols.setdefault(value, (sym.name, sym["st_size"]))
                         if sec.name == ".dynsym":
                             self.exports.add(sym.name)
+            elif sec["sh_type"] == "SHT_RELR":
+                packed += [r["r_offset"] for r in sec.iter_relocations()]
             elif isinstance(sec, RelocationSection):
                 link = sec["sh_link"]
                 if not link:
@@ -392,7 +397,19 @@ class Binary:
         if not relocatable and not any(x.exec for x in self.sections):
             self._elf_from_segments(elf)  # sstrip, UPX and much Linux malware: no usable section headers
             return
+        self._packed_relocs(packed)
         self._elf_unwind_ranges(elf)
+
+    def _packed_relocs(self, slots: list[int]) -> None:
+        """Packed relative relocations (`-z pack-relative-relocs`, DT_RELR): a table of slots, each of which
+        holds the address it is to point at. Recorded as the unpacked kind is, so that a pointer into the
+        image is known as one whichever way the linker wrote it."""
+        word = self.bitness // 8
+        for slot in slots[:MAX_SYMBOLS]:
+            raw = self.read(slot, word)
+            if len(raw) == word and (value := int.from_bytes(raw, "little")):
+                self.reloc_targets.add(value)
+                self.relative_slots[slot] = value
 
     def _elf_from_segments(self, elf: ELFFile) -> None:
         """Sections from PT_LOAD segments (seg0, seg1, ...), imports from PT_DYNAMIC, function starts
@@ -426,8 +443,10 @@ class Binary:
             if isinstance(seg, DynamicSegment):
                 try:
                     # RELR (packed relative relocations) entries carry only an offset, no symbol
-                    tables = [list(t.iter_relocations()) for t in seg.get_relocation_tables().values()
-                              if not isinstance(t, RelrRelocationTable)]
+                    found = list(seg.get_relocation_tables().values())
+                    tables = [list(t.iter_relocations()) for t in found if not isinstance(t, RelrRelocationTable)]
+                    self._packed_relocs([r["r_offset"] for t in found if isinstance(t, RelrRelocationTable)
+                                         for r in t.iter_relocations()])
                     # pyelftools counts dynamic symbols from DT_GNU_HASH, which leaves out every symbol
                     # below symoffset when nothing is hashed (a PIE that exports nothing: count 1). The
                     # relocations name the indexes they need, so read at least that many.
@@ -564,6 +583,10 @@ class Binary:
             st = getattr(rf, "struct", None)
             if st is not None and st.EndAddress > st.BeginAddress:
                 self.func_ranges.setdefault(base + st.BeginAddress, st.EndAddress - st.BeginAddress)
+                self.pdata.append((base + st.BeginAddress, base + st.EndAddress, base + st.UnwindData))
+        declared = pe.OPTIONAL_HEADER.DATA_DIRECTORY[3] if len(pe.OPTIONAL_HEADER.DATA_DIRECTORY) > 3 else None
+        if not self.pdata and declared is not None and declared.Size:
+            self.pdata = None
         if self.func_ranges:
             self.func_range_source = "pdata"
         # Q1: keep each import's DLL, name well-known ordinals (ws2_32 115 is WSAStartup), and read

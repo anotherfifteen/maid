@@ -6,7 +6,8 @@ function, region and data object gets exactly one status:
   unresolved      no task over it passed review (open, blocked, or timed out), so maid has no
                   checked statement about it;
   accounted for   it passed review on structural facts alone: where it is, what it calls, what
-                  it references. The rules derived them from tool output; nobody interpreted it;
+                  it references. The rules derived them from tool output; nobody interpreted it.
+                  Computed facts a model picked (`--claims picked`) are of this kind too;
   interpreted     a model claim about what it does (behaviour, identity, hypothesis) passed
                   review: the validator, the scope and coverage checks, and the judge when on.
                   Review checks that the cited lines exist and fit the claim, not that the
@@ -45,9 +46,10 @@ def proved(claim: dict) -> bool:
 def interpretive(claims: list[dict]) -> list[dict]:
     """The model's readings of the code: claims that need judgement, written by the model. A claim
     the judge was asked about and gave no verdict on (judge == "unjudged") does not count: it passed
-    the validator only, which is what the rules' claims pass too (review A2)."""
+    the validator only, which is what the rules' claims pass too (review A2). Nor does a claim code wrote
+    from a computed fact the model picked (`--claims picked`): the model chose it and read nothing."""
     return [c for c in claims if c.get("kind") in INTERPRETIVE and c.get("by", "model") not in ("rules",)
-            and c.get("judge") != "unjudged"]
+            and c.get("judge") != "unjudged" and (c.get("check") or {}).get("by") != "facts"]
 
 
 def of_task(task: dict) -> str:

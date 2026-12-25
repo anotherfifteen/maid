@@ -648,17 +648,16 @@ class Tools:
         lo, hi = (f.lo if lo is None else lo), (f.hi if hi is None else hi)
         try:
             if self._facts_of is None or self._facts_of[0] != f.lo:  # a function's parts come one after another
-                calls = self._part_of[4] if self._part_of is not None and self._part_of[0] == f.lo else None
-                self._facts_of = (f.lo, facts.build(self.b, f, self.name, calls))
+                self._facts_of = (f.lo, facts.build(self.b, f, self.name))
             shown = facts.within(self._facts_of[1], f, lo, hi)
             lines = facts.render(f, shown, lo, hi)
         except Exception:  # noqa: BLE001 - optional evidence: a bug here costs this record, not the task
             return None
         if not lines:
             return None
-        args = {"addr": f"{f.lo:#x}"} | ({} if (lo, hi) == (f.lo, f.hi) else {"part": f"{lo:#x}"})
-        return self.store.put("facts.view", VERSION, args, "\n".join(lines),
-                              {"facts": [{"addr": f"{x.addr:#x}", "line": x.line, "claim": x.claim} for x in shown]}, lo, hi)
+        held = facts.rows(shown)
+        args = {"addr": f"{f.lo:#x}"} | ({} if (lo, hi) == (f.lo, f.hi) else {"part": f"{lo:#x}"}) | {"claims": facts.digest(held)}
+        return self.store.put("facts.view", facts.VERSION, args, "\n".join(lines), {"facts": held}, lo, hi)
 
     def trace_view(self, addr: int) -> str | None:
         """What the runs of the user's trusted program showed for the function at addr: calls with their

@@ -89,6 +89,8 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Fixed
 
+- Pointers that a linker packed (`-z pack-relative-relocs`, DT_RELR) were not read as pointers, so a table of
+  functions in such a file was plain data. They are decoded like the unpacked kind.
 - The symbolic executor made only the first operand of an instruction it does not model unknown. Registers such
   an instruction writes without naming them kept their old values (`rep stos` moves rdi and rcx, `mul dl` writes
   ax), and so did memory a string instruction filled. All of these are unknown afterwards. No verdict of the

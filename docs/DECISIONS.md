@@ -1954,7 +1954,8 @@ loop and a call target. The computed values were already in the prompt for most 
   or below a block that code outside the function jumps into or that something holds the address of (a call
   names it, a `lea` loads it, a relocation or, in an image linked where it runs, a number in an instruction
   or a word of the data points at it: a call through that address arrives without passing the branch). Arguments are given
-  only for a callee whose argument count is known, and a string argument is quoted only from a section the
+  only for an imported callee whose argument count is known (a function of the file's own that is named
+  `memset` takes what it takes), and a string argument is quoted only from a section the
   program cannot write: the bytes of a writable one are what the file holds, not what the call gets. A
   returned constant is given as "returns K when c" (enough for it, not the only way), only when some direct
   caller reads the value (rax at the return of a function that returns nothing is a leftover) and only below
@@ -1967,21 +1968,47 @@ loop and a call target. The computed values were already in the prompt for most 
   first operand (`rep stos` moves rdi and rcx, `mul dl` writes ax), and when it writes memory some other way
   than through that operand, everything stored but the stack protector's value. The symbolic checker's
   verdicts on the 4,853 function claims of the repeat test did not change by one.
-- **Checked by other means.** On 33 real tools (10,461 lines) no line was contradicted by three checks that
+- **Checked by other means.** On 33 real tools (10,465 lines) no line was contradicted by three checks that
   share no code with the builder: the branch edge removed and the call tested for being reachable, the
   symbolic executor's own condition for that edge compared with the line's relation, and the returns by
   following paths. The first version passed the first and third and still held a false line for
   `cmp; shr; je`, which a review found; the second check is there because of it. A second review found the
   memory and string cases above; each is a function in tests/fixtures/facts.s that gave a false line
   before its fix. Real tools held none of them, which is why the checks on real tools did not find them.
-- **Proved, so not judged.** Review marks a picked claim as proved only when the record it names is an intact
-  `facts.view` record holding that exact sentence. A model's reply cannot carry the mark: its items are cut down
-  to the schema's own fields.
+- **Where control arrives unseen.** A third review, of the whole change, found six more ways to a false line;
+  each is a function in tests/fixtures/facts.s. (1) An exception lands at an address no jump names. The
+  unwinder's tables are read (unwind.py: `.eh_frame` and the call-site records of `.gcc_except_table`), and
+  each landing pad is a way in like a jump from outside. The reader was checked against the compiler's own
+  labels on eight builds of a C++ program (gcc and clang, two optimisation levels, both kinds of image) and
+  against pyelftools on 35 files. A table that is not understood costs its function all facts, and so does a
+  PE function whose unwind information names a handler and any Mach-O file with exception tables: those
+  forms are not read. (2) The instruction after a trap (`ud2`, `int3`, `hlt`) is a way in. (3) A way in was
+  told to the dominator tree and not to the pass that computes the arguments; it is now told to both. (4) A
+  function start that code outside jumps to and that nothing calls or holds the address of is a way in too:
+  it is the part of a function that its compiler moved away, and its registers hold what the jumping code
+  left, not arguments. A start that is also called keeps its arguments (the jump is a tail call). This is so
+  for 72 of 1,592 functions in the 33 tools and changed 11 lines. (5) An argument is read from the computed
+  value, never back out of the text of a line: a string of the file could spell the end of its own argument
+  and a second one. A value nothing is claimed of is shown bare. (6) A signed compare with a negative number
+  is written as the compare reads it (`edi < -0x5`, where the instruction's text has 0xfffffffb). Packed
+  relative relocations (`-z pack-relative-relocs`) are decoded when the file is loaded, so a pointer into the
+  code is known as one however the linker wrote it. Where control arrives is otherwise taken to be the start
+  of an instruction that was read: a way in that is not costs the function its facts.
+- **Proved, so not judged.** Review marks a picked claim as proved only when the record it names is a
+  `facts.view` record of today's facts.py that holds that exact sentence and is as it was stored: the record's
+  ID covers its text and arguments, and the arguments hold a digest of its lines and claims. A model's reply
+  cannot carry the mark: its items are cut down to the schema's own fields, a repaired reply too, and review
+  drops any mark a posted claim brings. Of the gate on a model's claims a picked one still passes the two
+  checks on its own words, since its names come from the file.
+- **A recheck computes the fact again.** `maid recheck` asks today's facts.py for the function's lines: the
+  claim keeps its mark while its sentence is among them and is struck when it is not. Before, a recheck took
+  the mark away from every picked claim. A function whose only model claims are picked facts is graded
+  "accounted for": the model chose and read nothing.
 - **They count toward the target, and the model's own share is shown beside it.** The owner decided this on
   2026-12-25, before any model had run the switch. A picked claim is written by code and chosen by the model, so
   counting it alone could hide a writer that reads no better; a measurement gives both numbers.
 - **Not done:** switch cases, loops, argument counts of the program's own functions, 32-bit code, unlinked
-  object files.
+  object files, PE and Mach-O exception tables.
 
 ## The relay checks requests, and links are not followed (2026-12-25)
 
