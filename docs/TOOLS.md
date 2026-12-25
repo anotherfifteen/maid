@@ -35,6 +35,7 @@ Records written by maid itself, not callable by a model:
 | `rules.proven` | worker | the claims the rules proved for a task, so the model can cite what it builds on |
 | `note.write` | verifier | a task's approved claims, cited by callers and the rollup |
 | `func.decompile` | `--decompiled` | a decompiler's C for one function (Ghidra export) |
+| `compare.run` | `maid compare --db` | a function beside its reconstruction in C ([COMPARE.md](COMPARE.md)): the verdict, its reasons, the input that shows a difference, and the C with its sha256 |
 | `kb.match` | func gather, when a knowledge base exists | what the knowledge base knows of this code: `match X from LIB` (the same code, may back an identity), `similar X from LIB code=0.98 profile=1.00` (a lead only), `match, an earlier run on <sha> found: ...`, `conflict: ...` (this file contradicts the name, so it backs nothing) and the analyst's verdicts (`analyst marked WRONG on the same code in <sha>: ...`, `maid feedback`). Written only when there is something at 0.75 or more in both views. The `kb` argument is the revision read |
 
 ## Magic values in file.layout

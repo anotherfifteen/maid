@@ -7,7 +7,7 @@ import os
 import re
 import sqlite3
 
-from . import callgraph, explain, feedback, recheck, spec, unsure
+from . import callgraph, compared, explain, feedback, recheck, spec, unsure
 from . import status as grades
 from .board import TIME_LIMIT_NOTE
 from .bottomup import MECHANICAL
@@ -19,6 +19,7 @@ from .demangle import demangle
 from .anti import EXIT, _base
 from .db import from_db, get_meta
 from .evidence import EvidenceStore
+from .names import safe_text
 
 ORDER = ["triage", "sweep", "imports", "strings", "chunk", "func", "flow", "vm", "module", "special", "junk", "library", "region", "data", "rollup"]
 
@@ -125,6 +126,7 @@ def collect(con: sqlite3.Connection) -> dict:
             "judge_self": get_meta(con, "judge_self") == "yes",
             "limits": _limits(con), "dynamic": _dynamic(con), "kb": known_code(con),
             "memory_safe": _memory_safe(con), "spec": spec.load(con)} | (
+                {"compared": y} if (y := compared.load(con)) else {}) | (
                 {"explained": x} if (x := explain.load(con)) else {})
 
 
@@ -548,6 +550,22 @@ def _explained(data: dict) -> list[str]:
     return out
 
 
+def _compared(data: dict) -> list[str]:
+    """Reconstructions of its functions that were run beside them (`maid compare`)."""
+    rows = data.get("compared")
+    if not rows:
+        return []
+    n = sum(r["verdict"] == "verified" for r in rows)
+    out = ["## Reconstructions run beside the original", "",
+           f"{len(rows)} function{'s were' if len(rows) != 1 else ' was'} rebuilt in C and run beside the original in maid's model of the processor; "
+           f"{n} {'are' if n != 1 else 'is'} verified by execution: on every way",
+           "through both, the same result, writes and calls (docs/COMPARE.md says what that rests on). A difference is a fault",
+           "in the reconstruction, and may be one in the claims it was written from.", ""]
+    for r in rows:
+        out += [f"**{_md(r['name'])}** [`{r['ev']}`]({_ev_file(r['ev'])})", "", *_block(r["lines"])]
+    return out
+
+
 def _contracts(data: dict) -> list[str]:
     fs = (data.get("spec") or {}).get("functions")
     if not fs:
@@ -718,6 +736,7 @@ def markdown(data: dict) -> str:
         *_model_lines(data),
         "",
         *_summary(data),
+        *_compared(data),
         *_explained(data),
         *_met(data),
         "## Coverage",
@@ -1042,6 +1061,7 @@ def write(con: sqlite3.Connection, out_dir: str, guess_view: str = "show") -> tu
     cited |= {ci["ev"] for t in data["tasks"] for c in t.get("disputed", []) if doubted(c) for ci in c.get("cites", [])}
     if data["spec"]:
         cited |= {f["ev"] for f in data["spec"]["functions"]} | {b["ev"] for b in [data["spec"]["behaviour"]] if b}
+    cited |= {r["ev"] for r in data.get("compared") or ()}
     if data.get("explained"):
         cited |= {ci["ev"] for p in data["explained"]["parts"] for c in p["claims"] if c["shown"] for ci in c["cites"]}
     for ev in sorted(cited):
@@ -1055,4 +1075,6 @@ def write(con: sqlite3.Connection, out_dir: str, guess_view: str = "show") -> tu
             if rec["derived_from"]:
                 f.write(f"derived from: {', '.join(rec['derived_from'])}\n")
             f.write("\n" + rec["text"] + "\n")
+            if rec["tool"] == compared.TOOL:  # what was compared, so that a reader can judge it and run it again
+                f.write("\nthe reconstruction:\n" + "".join(f"  | {ln}\n" for ln in safe_text(rec["result"]["source"]).split("\n")))
     return mp, jp

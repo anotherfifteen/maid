@@ -57,6 +57,11 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- `maid compare FILE rebuilt.c FUNCTION...` runs a function of the program and a reconstruction of it in C on the same inputs and
+  compares results, memory writes and library calls bit for bit. It shows an input on which they differ, or says "verified by execution" when
+  every way through both was covered and the results are equal for all inputs, or says why it can't. Both sides are interpreted in Python and
+  nothing runs on the processor. It asks for your confirmation (`emulate-code`) each time. `--db` keeps the result as evidence for
+  the report. x86-64 only (docs/COMPARE.md).
 - The report keeps the model's facts and guesses apart. Where the default model judged the run, each task lists first
   what a rule wrote, what code proved, and the model's claims of at most 25 words that the judge scored 0.86 or more;
   the model's other claims follow under "Guesses", not in bold, each with the reason. Nothing is removed by default.

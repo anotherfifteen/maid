@@ -125,6 +125,10 @@ None of these is in the repository. Build scripts fetch them at a pinned commit.
   proxy-export strings in maid's rule layer (`anti.py`, `apihash.py`), and the `bench/vxapi` rule
   bench compiles its functions (not vendored) as a labeled test set.
   https://github.com/vxunderground/VX-API
+- **nvdriver** (QuixiAI / Eric Hartford, MIT): rebuilds a driver one function at a time and calls each original
+  function beside its C version with the same inputs, comparing the bits. **REA** (morluto, MIT): an agent that checks its findings against
+  the running program. Both suggested `maid compare`; no code from either is used.
+  https://github.com/nvdriver/nvdriver, https://github.com/morluto/rea
 - **[MS-XCA] Xpress Compression Algorithm** (Microsoft Open Specifications): the LZNT1 and plain
   LZ77 Xpress decompressors (`winlz.py`) follow sections 2.3 to 2.5.
   https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-xca/

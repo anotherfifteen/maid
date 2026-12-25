@@ -2290,3 +2290,36 @@ trust a claim, but a reader met facts and guesses in one list, in the order the 
 - **Picked claims** (`--claims picked`) are written by code from a computed fact, so they are facts here.
 - A claim the judge doubts now also gets its evidence files written. Before, a citation only such a claim used
   linked to a file that was not there.
+
+## A reconstruction beside the original (2026-12-25)
+
+Heather asked for a way to run the original and a proposed reconstruction "bit for bit", as nvdriver and REA do ([COMPARE.md](COMPARE.md)).
+
+- **Interpreted on both sides, not run.** Those two run the original on the processor. maid's files may be malware, so the original stays in the
+  Python interpreter `--emulate` already uses. The reconstruction goes through the same interpreter, although it could run, so that one
+  model of the machine judges both and nothing a model wrote is executed.
+- **Unicorn was not used**, though it is faster. It would put the whole comparison behind the memory-safe switch, and it gives numbers only: with them
+  one can say "no difference found", never "none exists".
+- **Numbers and formulas together.** Running on numbers finds differences and formulas over the inputs can rule them out. Each checks the
+  other after every instruction, so a wrong rule in either stops the run instead of giving a wrong mark.
+- **A mark needs every way through both.** Agreement on the inputs tried is reported as that and nothing more. This means no mark for a loop whose length
+  comes from the input. Such a function can still be shown to differ.
+- **maid's own solver.** z3 is C++ and behind the switch. The questions here are small (is there an input that takes this branch), so a plain
+  solver in Python answers most of them, and the rest count as not answered.
+- **"Differs" means that the C is wrong, and "may differ" is its own verdict.** A difference that needs `strlen` to return -1 is not a fault in the reconstruction. Nor is one that the
+  original's compiler made: a call it left out, a dead read, an overflow it took as impossible. Correct C was called wrong for these until random programs showed
+  it. "May differ" isn't a proof of equality either.
+- **A mark needs two builds of the C.** An optimised one is easier to show equal, but its compiler fills in what the C leaves open, such as a variable nobody set, and often as the
+  original's did. So the unoptimised one has to agree too.
+- **The C is read by maid before the compiler gets it.** The first version refused known bad words. A reviewer then got files of this machine into the output, and other instructions than
+  the C says past the comparison, through an attribute's text. Now a list of what is allowed decides, and the compiler's assembler text is checked again.
+- **The library is modelled only as far as C and POSIX promise.** Reviewers found 54 ways to a mark that was not earned, most of them in what a call does besides returning (errno,
+  a buffer written past its count, a pointer into a local variable, `free`), and the rest in who uses the result and where things lie in memory. Each is a test now (`tests/test_compare_*.py`), and
+  `tests/compare_fuzz_calls.py` makes more of the same kind each night.
+- **Where things lie is nobody's to use.** An early version let the original compute with the address of a library function, since that is what it does. The answer still held only for where maid had put the library.
+  Now neither side may. Local variables get 32 bytes of room between them, in the assembler text of the unoptimised build: DWARF alone does not tell the end of one array from the start of the next.
+- **The callers are read when the C returns less than 64 bits.** `int f` for `long f` gives the same low half. Whether that is right is for the callers to say, so their code is followed. In Lua 5.4,
+  built with gcc -O2, this refuses 44 of 685 functions for no reason, and 5 of the 124 that call nothing maid does not know. A cheaper reading refused 39 of those.
+- **The opt-in is the one for payload decryption** (`emulate-code`): the same interpreter reads the same untrusted code, with the same worst case.
+- **No claim is struck by a difference.** It shows that the C is wrong, and the C may be wrong where the claim is right. The result is stored
+  as evidence and shown beside the function; tying a difference to a claim needs a step that reads both.

@@ -28,6 +28,7 @@ What the model is, and is not:
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import threading
 import weakref
@@ -278,7 +279,56 @@ def bitop(op: str, a: X, b: X) -> X:
             return b
     if a == b:
         return C(0, w) if op == "xor" else a
+    if op in (a.op, b.op) and getattr(_how, "regroup", False):
+        return _regroup(op, a, b)
     return X(op, tuple(sorted((a, b), key=show)), w)
+
+
+_how = threading.local()
+
+
+@contextlib.contextmanager
+def regrouping():
+    """While it is on, a ^ (b ^ c) and (a ^ b) ^ c are one expression, and so with & and |. For comparing what
+    two compilers made of the same source; what the rest of maid prints is written as the code computes it."""
+    was = getattr(_how, "regroup", False)
+    _how.regroup = True
+    try:
+        yield
+    finally:
+        _how.regroup = was
+
+
+def _regroup(op: str, a: X, b: X, most: int = 24) -> X:
+    w, parts, todo = a.w, [], [a, b]
+    while todo:
+        x = todo.pop()
+        if x.op == op and len(parts) + len(todo) < most:
+            todo += x.a
+        else:
+            parts.append(x)
+    k, kept = C(mask(w) if op == "and" else 0, w), {}
+    for x in parts:
+        if x.op == "c":
+            k = bitop(op, k, x)
+        elif op == "xor" and x in kept:  # what is there twice is gone
+            del kept[x]
+        else:
+            kept[x] = None
+    out = k
+    for i, x in enumerate(sorted(kept, key=show)):
+        out = X(op, tuple(sorted((out, x), key=show)), w) if i else x
+    return bitop(op, out, k) if kept and out.op != op else _with(op, out, k) if kept else k
+
+
+def _with(op: str, x: X, k: X) -> X:
+    """x op k, x being of that operation already and k a number."""
+    v, w = k.a[0], x.w
+    if v == (mask(w) if op == "and" else 0):
+        return x
+    if op != "xor" and v == (0 if op == "and" else mask(w)):
+        return k
+    return X(op, tuple(sorted((x, k), key=show)), w)
 
 
 def shift(op: str, a: X, n: X) -> X:
@@ -304,7 +354,18 @@ def ext(op: str, a: X, w: int) -> X:
     return X(op, (a,), w)
 
 
-def trunc(a: X, w: int) -> X:
+def trunc(a: X, w: int, _memo: dict | None = None) -> X:
+    """The low w bits of a. Memoized per call, as subst is: a hash's rounds share all that came before."""
+    if a.op not in ("lin", "and", "or", "xor", "mul") or a.w <= w:
+        return _trunc(a, w, {})
+    memo = {} if _memo is None else _memo
+    got = memo.get(a)
+    if got is None:
+        got = memo[a] = _trunc(a, w, memo)
+    return got
+
+
+def _trunc(a: X, w: int, memo: dict) -> X:
     if a.w == w:
         return a
     if a.w < w:
@@ -317,14 +378,14 @@ def trunc(a: X, w: int) -> X:
         c, t = _lin_parts(a)
         terms: dict = {}
         for k, v in t.items():
-            tk = trunc(k, w)
+            tk = trunc(k, w, memo)
             terms[tk] = terms.get(tk, 0) + v
         out = _mk_lin(c, {}, w)
         for k, v in terms.items():
             out = add(out, mul(k, C(v, w)))
         return out
     if a.op in ("and", "or", "xor", "mul"):
-        p, q = (trunc(k, w) for k in a.a)
+        p, q = (trunc(k, w, memo) for k in a.a)
         return mul(p, q) if a.op == "mul" else bitop(a.op, p, q)
     return X("trunc", (a,), w)
 

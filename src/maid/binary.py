@@ -36,6 +36,7 @@ MAX_FILE = 256 * 1024 * 1024
 MAX_SWEEP_INSNS = 2_000_000
 MAX_SECTIONS = 16_384  # a crafted file can declare 60,000 sections; real ones (even -ffunction-sections objects) stay far below (P2)
 MAX_SYMBOLS = 2_000_000  # as for Mach-O and COFF
+R_COPY = 5  # R_X86_64_COPY and R_386_COPY: a variable of a library that the program has a place of its own for
 EXEC_STRING_MIN = 24  # printable bytes that x86 code almost never produces in a row
 MIN_STRING = 4
 _MASK64 = (1 << 64) - 1
@@ -203,6 +204,8 @@ class Binary:
         self.lsda: dict[int, int] = {}  # function part -> its table of exception handlers (.gcc_except_table)
         self._caught: list[tuple[int, int]] | None = None
         self.got_names: dict[int, str] = {}  # import slot (ELF GOT / PE IAT) -> imported symbol
+        self.weak_imports: set[str] = set()  # those the program can start without (ELF): their address is then 0
+        self.copied: set[int] = set()  # of the got_names, those that are no slot but the variable itself, moved in here (ELF)
         self.slot_suffix = "@got"
         self.stub_suffix = "@plt"
         self.stub_names: dict[int, str] = {}  # stub address -> import (Mach-O __stubs; ELF PLT is derived)
@@ -294,6 +297,7 @@ class Binary:
         self.symbols = {a: (sym(n), sz) for a, (n, sz) in self.symbols.items()}
         self.data_symbols = {a: (sym(n), sz) for a, (n, sz) in self.data_symbols.items()}
         self.got_names = {a: safe_name(n) for a, n in self.got_names.items()}
+        self.weak_imports = {safe_name(n) for n in self.weak_imports}
         self.stub_names = {a: safe_name(n) for a, n in self.stub_names.items()}
         self.reloc_names = {a: safe_name(n) for a, n in self.reloc_names.items()}
         self.imports = {safe_name(n) for n in self.imports}
@@ -447,6 +451,10 @@ class Binary:
                         self.reloc_names[target_base + r["r_offset"]] = sym.name
                     else:
                         self.got_names[r["r_offset"]] = sym.name
+                        if r["r_info_type"] == R_COPY:
+                            self.copied.add(r["r_offset"])
+                        if sym["st_shndx"] == "SHN_UNDEF" and sym["st_info"]["bind"] == "STB_WEAK":
+                            self.weak_imports.add(sym.name)
         self.sections.sort(key=lambda x: x.addr)
         if not relocatable and not any(x.exec for x in self.sections):
             self._elf_from_segments(elf)  # sstrip, UPX and much Linux malware: no usable section headers
@@ -512,6 +520,8 @@ class Binary:
                             continue
                         if sym["st_shndx"] == "SHN_UNDEF":
                             self.imports.add(sym.name)
+                            if sym["st_info"]["bind"] == "STB_WEAK":
+                                self.weak_imports.add(sym.name)
                         elif sym["st_info"]["type"] == "STT_FUNC" and sym["st_value"]:
                             self.symbols.setdefault(sym["st_value"], (sym.name, sym["st_size"]))
                             self.exports.add(sym.name)
@@ -520,6 +530,8 @@ class Binary:
                             i = r["r_info_sym"]
                             if i and i < len(syms) and syms[i].name:
                                 self.got_names[r["r_offset"]] = syms[i].name
+                                if r["r_info_type"] == R_COPY:
+                                    self.copied.add(r["r_offset"])
                             elif not i and r.is_RELA() and r["r_addend"]:
                                 self.reloc_targets.add(r["r_addend"])
                                 self.relative_slots[r["r_offset"]] = r["r_addend"]
