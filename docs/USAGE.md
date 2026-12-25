@@ -305,9 +305,16 @@ Reading a contract: `argN` is the Nth argument, `dword[a]` the 4 bytes at addres
 call, `old x` what x held when it was read, before the function may have changed it. A byte or word is unsigned
 unless the line says "signed byte"; for 4 and 8 bytes the operator says it (`<u`, `/u`, `>>u` are unsigned).
 "only when" lists conditions every way to that line has passed. They are necessary, not always enough:
-others may be missing where maid could not put them in words. The last line says for which of inputs, outputs and
+others may be missing where maid could not put them in words. A result that a loop made is given as the value it has
+when the loop is left, and in brackets what that is where the code proves it: "(1 for each time round the loop at 0x…)",
+"(the sum of dword[v1] over the arg2 times round the loop at 0x…)", "(the first for which byte[v1] == 0)". "before the
+last" means that the time round in which the loop is left is not in it. The last line says for which of inputs, outputs and
 effects nothing was left out. Limits: x86-64 only; not Go, which passes arguments its own way; a function that
 returns two registers at once shows the first; at most two minutes (`--seconds`), the biggest functions last.
+
+The options end with those the program's own help names and no line explains, and the summary counts them: "of the 22
+options the program's help names: 20". An option whose test was found and nothing else says "a branch tests for it;
+what it sets or runs was not found".
 
 Three checks come before a line is shown: the contract must fit single paths walked through the function by
 another method (of mistakes planted in real tools' contracts, this finds about half), the record must be stored

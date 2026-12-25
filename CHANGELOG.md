@@ -82,6 +82,13 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   with debug information on 8,002 of 8,008 facts it can settle; on 72 builds of programs kept aside for testing, on 905 of 905.
   `--contracts off` leaves it out. x86-64 only, and not for Go.
 - `maid spec FILE` prints the same for any file without a run; `maid spec FILE --db maid.db` adds it to a finished run.
+- In the computed description, a result that a loop made says what it is where the code proves it: how often the loop went round, a sum, or
+  the first value that passes a test. More values have words: 230 lines with "cannot put in words" on 30 tool builds, 538 before.
+- Its options cover more ways of reading them: letters read through a pointer that another function moves along the word, GNU long options with
+  values below zero, programs that also export functions. The options that the program's help names and no line explains are listed, and counted
+  in the summary. On eleven tools 284 of 304 options are explained, 247 before; on four real tools nobody tuned on, 16 of 115, no change (docs/ACCURACY.md).
+- `bench/emucheck.py` holds every computed line against a run of the function in Unicorn, and `tests/test_emucheck.py` does so for 21 small programs in
+  CI: 0 wrong lines on 162 builds of tools and held-out programs. maid itself does not use it.
 - The report's coverage table counts the functions with a contract, those a model reading describes and the options whose
   effect is shown. `bench/coverscore.py` puts them beside the graded truth of the claims and the rebuild score.
 - `maid explain FILE --db maid.db` (experimental, off in `maid run`): the model says in words what each option does along
@@ -137,6 +144,13 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Fixed
 
+- `maid spec` had six kinds of wrong or missing line, found while checking an outside review:
+  - a function that writes one byte below the address it is given (`p[-1] = 0`) was said to write into its own frame;
+  - "exit status 0" was listed for `exit(n)` where n is a sum that began as 0, and for ways out whose conditions cannot all hold;
+  - letters of a text that another function put into a pointer were listed as options when the pointer had held a word of the command line;
+  - code after `error(1, ...)`, which ends the program, was read as if it ran after the message;
+  - a local whose address was stored straight from the stack pointer (gcc 15 -Os) was taken to be unchanged by the function that got it;
+  - a function without a result "returned 0" when its caller next ran `sbb eax, eax`, which does not read what eax held.
 - `maid spec` says what more options do: 95% of those that the help texts of 15 real tools name (85% before), and 92% on six
   other tools (57% before; 60% before their causes were looked at). An option is now followed when its variable stays in a register or on the stack, when several
   options share one write or one variable with a bit for each, when a function of the program compares the name, and when

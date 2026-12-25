@@ -169,6 +169,8 @@ def describe(con: sqlite3.Connection, b, seconds: float = SECONDS) -> tuple[dict
          "withheld": [f"{p.name(lo) or hex(lo)}: {w}"[:300] for lo, w in sorted(wrong.items()) if lo not in lib],
          "options": len(out.options), "options_explained": sum(1 for x in out.options if x.does),
          "options_with_help": sum(1 for x in out.options if x.help),
+         # a denominator that is not maid's own: the options the program's help text names, and those of them with a line
+         "options_in_help": len(out.named), "options_in_help_explained": len(out.named) - len(out.bare),
          "lines": shown.n, "rejected": shown.bad[:20], "n_rejected": len(shown.bad),
          "seconds": round(time.monotonic() - t0, 1)}
     with tx(con):
@@ -186,6 +188,8 @@ def line(s: dict) -> str:
            "checked on single paths")
     if s["options"]:
         out += f" | options explained: {s['options_explained']}/{s['options']}"
+    if s.get("options_in_help"):
+        out += f" | of the {s['options_in_help']} options the program's help names: {s['options_in_help_explained']}"
     if s["withheld"] or s["n_rejected"]:
         out += f" | held back as rule mistakes: {len(s['withheld'])} contracts, {s['n_rejected']} lines"
     if s["why_not"]:

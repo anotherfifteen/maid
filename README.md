@@ -158,6 +158,12 @@ programs, and most of it in one of them, so the 19% says little about the lists.
 their summary. We tried five real tools too, and there the test says nothing: they are too long to write again in one
 answer, and a report did about as well as the program's name alone.
 
+**One of the five real tools is no longer unseen.** On 25 December `xxhsum` was used to tune how the computed description
+reads command-line options and loops. Its option and loop lines are tuned on, not held out, so every result on the real
+tools is given with and without it. With it, the description now says what 35 of the 136 options in their help texts do,
+up from 25. Without it the number is 16 of 115, the same as before: that round explained no more options on the four tools
+nobody tuned on.
+
 **To add a point:** copy the scores into [docs/paper/data/rebuild/](docs/paper/data/rebuild/), append a row to
 [coverage-history.csv](docs/paper/data/coverage-history.csv) and run `python scripts/coverage_chart.py`.
 
