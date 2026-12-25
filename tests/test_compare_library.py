@@ -2,14 +2,16 @@
 verified, by a reviewer who set out to get that; most of them print or return something else on a real processor
 (docs/COMPARE.md, "Where a mark would go wrong"). And each right one was once said to differ from itself."""
 
+import ctypes
 import os
+import random
 import subprocess
 import time
 
 import pytest
 
 import compare_fuzz_calls
-from maid import compare, rebuilt
+from maid import compare, libsigs, rebuilt
 from maid.binary import open_binary
 from maid.compare import AGREES, DIFFERS, MAY, UNTESTED, VERIFIED
 
@@ -76,6 +78,8 @@ WRONG = {
     "wide": ('const int *wide(void) { return L"hello"; }', 'const int *wide(void) { return L"help me"; }'),
     "wlen": ('size_t wlen(void) { return wcslen(L"hello"); }', 'size_t wlen(void) { return wcslen(L"hi"); }'),
     "wsame": ('int wsame(const int *a) { return wcscmp(a, L"yes") == 0; }', 'int wsame(const int *a) { return wcscmp(a, L"you") == 0; }'),
+    "wide_m": ('void wide_m(int x) { printf("%*m%hhd", x, 0); }', 'void wide_m(int x) { printf("%*m%hhd", (unsigned char)x, 0); }'),
+    "prec_m": ('void prec_m(int x) { printf("%.*m%c", x, 1); }', 'void prec_m(int x) { printf("%.*m%c", (signed char)x, 1); }'),
     "wprints": ('int wprints(void) { return printf("%ls\\n", L"hello"); }', 'int wprints(void) { return printf("%ls\\n", L"hXllo"); }'),
     "zeros": ("const unsigned char *zeros(void) { static const unsigned char k[4] = {0, 1, 2, 3}; return k; }", 'const unsigned char *zeros(void) { return ""; }'),
     "listed": ('const char *listed(void) { return "one\\0two\\0"; }', 'const char *listed(void) { return "one"; }'),
@@ -342,6 +346,28 @@ def test_two_functions_of_one_name(tmp_path):
         against(b, "a", "int helper(int); int a(int x) { return helper(x) + 1; }")
     at = min(a for a, (n, _) in b.symbols.items() if n == "helper")
     assert against(b, "a", f"int sub_{at:x}(int); int a(int x) {{ return sub_{at:x}(x) + 1; }}").kind == VERIFIED
+
+
+def test_formats_are_read_as_the_c_library_reads_them():
+    """glibc says itself what a format takes, so random formats are held against that."""
+    try:
+        parse = ctypes.CDLL(None).parse_printf_format
+    except AttributeError:
+        pytest.skip("this C library has no parse_printf_format")
+    parse.restype, parse.argtypes = ctypes.c_size_t, [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_int)]
+    sizes = {0: (32, False), 1: (8, False), 3: (64, True), 5: (64, False), 0x100: (64, False), 0x200: (64, False), 0x400: (16, False)}
+    rng, seen = random.Random(5), 0
+    for _ in range(20000):
+        fmt = "".join(rng.choice(["x", "%" + rng.choice(["", "-", "+", " ", "#", "0", "-0"]) + rng.choice(["", "", "5", "*"]) + rng.choice(["", ".", ".3", ".*"])
+                                  + rng.choice(["", "", "hh", "h", "l", "ll", "j", "z", "t", "L"]) + rng.choice("diouxXaAeEfFgGcspmnCS%")]) for _ in range(rng.randint(1, 4)))
+        if not libsigs.plain(fmt):
+            continue
+        out = (ctypes.c_int * 32)()
+        kinds = list(out[:parse(fmt.encode(), 32, out)])
+        whole = [sizes[k] for k in kinds if k & 255 not in (6, 7)]
+        assert (libsigs.conversion_widths(fmt), libsigs.conversions(fmt)) == (whole, (len(whole), len(kinds) - len(whole))), fmt
+        seen += 1
+    assert seen > 5000
 
 
 def test_random_functions_that_call_the_library_fuzzed():

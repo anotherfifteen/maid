@@ -176,6 +176,6 @@ Measured on 2026-12-25 on programs written or generated here, compiled with gcc 
 - **The model of x86**: about 600 forms of integer, packed and floating-point instructions give the same results and flags in the interpreter as on the
   processor (`tests/test_lockstep.py`). One that is not modelled stops the comparison.
 
-A false mark is the failure that matters, and none is known in this version. While it was built, attempts to get one found 63 ways to do so, 54 of them by reviewers who set out to. All are
+A false mark is the failure that matters, and none is known in this version. While it was built, attempts to get one found 64 ways to do so, 55 of them by reviewers who set out to. All are
 closed and kept as tests (`tests/test_compare*.py`, `tests/test_rebuilt.py`, `tests/test_resultuse.py`, `tests/test_spread.py`). There may be more, so a mark is strong evidence and not a proof.
 With gcc alone, an input for which C gives no meaning may still be shown as "differs", since gcc does not trap everything that clang does.

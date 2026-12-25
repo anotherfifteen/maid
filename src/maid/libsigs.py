@@ -146,10 +146,10 @@ def conversion_widths(fmt: str) -> list[tuple[int, bool]]:
     whether it is the address of a text."""
     out = []
     for m in _CONV.finditer(fmt):
-        if m[0] == "%%" or m[4] == "m":
+        if m[0] == "%%":
             continue
         out += [(32, False)] * ((m[1] == "*") + (m[2] == "*"))
-        if m[4] not in "aAeEfFgG":
+        if m[4] not in "aAeEfFgGm":  # %m takes no argument of its own, though a * in it does
             bits = 8 if m[4] == "c" else {"hh": 8, "h": 16, None: 32}.get(m[3], 64) if m[4] in "diouxX" else 64
             out.append((bits, m[4] == "s"))
     return out
