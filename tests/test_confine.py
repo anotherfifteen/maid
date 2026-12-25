@@ -894,6 +894,13 @@ def test_an_unconfirmed_memory_safe_state_is_dropped(monkeypatch, tmp_path, elf_
     assert far.stdout.strip() == "on"  # anything further away
     unsafe.turn_on()
     assert unsafe.ENV not in os.environ and unsafe.PROOF_ENV not in os.environ
+    # inside the fence (`maid mcp` with a grant) there is no key to sign with, and none is needed
+    monkeypatch.setenv(confine.ENV_INSIDE, json.dumps({"memory_safe": "on"}))
+    monkeypatch.setattr(authority, "require_user", lambda *a, **k: None)
+    monkeypatch.setattr(authority, "_key", lambda: pytest.fail("read the grant key inside the fence"))
+    unsafe.turn_off("off", "test")
+    assert unsafe.mode() == "off" and unsafe.PROOF_ENV not in os.environ
+    unsafe.turn_on()
 
 
 def test_a_knowledge_base_that_cannot_be_read_is_skipped(tmp_path, monkeypatch, capsys):

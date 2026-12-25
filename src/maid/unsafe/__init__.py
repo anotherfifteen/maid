@@ -95,10 +95,12 @@ def turn_off(how: str, detail: str, terminal=None, for_: str | None = None) -> N
     """Ask the user (code or grant) and switch memory safety off for this process and its workers."""
     if how not in MODES[1:]:
         raise ValueError(f"memory-safe mode {how!r}: use one of {', '.join(MODES)}")
+    from .. import confine
     from ..authority import require_user, sign_record
     require_user(ACTION, detail, terminal, for_)
     os.environ[ENV] = how
-    os.environ[PROOF_ENV] = json.dumps(sign_record({"memory_safe": how, "pid": os.getpid()}))
+    if not confine.inside():  # the key that signs stays outside the fence, where a new process asks its supervisor
+        os.environ[PROOF_ENV] = json.dumps(sign_record({"memory_safe": how, "pid": os.getpid()}))
     warn()
 
 
