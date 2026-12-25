@@ -341,7 +341,7 @@ maid is built to lower the risk of opening a hostile file, not to remove it. Wha
   process that the operating system fences in: on Linux (bubblewrap) no network but the model
   server, a filesystem view of only the system and Python folders, the input files (read-only) and
   the output folder, no terminal, no saved keys, all capabilities dropped, a seccomp filter against
-  kernel attack surface and a cgroup memory cap; on macOS a deny-by-default sandbox-exec profile
+  kernel attack surface and, with a systemd user session, a cgroup memory cap; on macOS a deny-by-default sandbox-exec profile
   (not yet tested on a Mac). A
   small supervisor outside holds the terminal, the keys, grants and the audit log, and relays model
   requests. If the fence cannot be built, nothing runs; `--no-confine` runs unconfined, with a
@@ -372,7 +372,7 @@ What remains:
   anyway.
 - **Confinement is a layer, not a VM.** A kernel bug reachable from the syscalls the analysis may
   still make would get past it, a compromised analysis can write false results into its own
-  output folder and knowledge base, and on macOS there is no memory cgroup and no namespaces. For
+  output folder, and on macOS there is no memory cgroup and no namespaces. For
   real malware, also use a disposable VM with no shared folders, or a separate machine with nothing
   you care about ([docs/CONFINE.md](docs/CONFINE.md#real-malware-use-a-disposable-vm-as-well)).
 

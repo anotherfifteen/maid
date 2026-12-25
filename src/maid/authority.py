@@ -442,23 +442,33 @@ class NoTerminal(Terminal):
 def is_local(url: str, resolve=socket.getaddrinfo) -> bool:
     """A model endpoint on this machine: every address the host resolves to is loopback. A name is
     resolved, not trusted by its spelling (`x.localhost` can point anywhere) (S6)."""
+    return local_url(url, resolve) is not None
+
+
+def local_url(url: str, resolve=socket.getaddrinfo) -> str | None:
+    """The URL of an endpoint on this machine with the address that was checked in place of its name, or
+    None when it is not on this machine. Whoever did not get the URL from the user connects to this one:
+    a name can resolve to another host the next time it is asked (review 4, S12)."""
     import ipaddress
-    from urllib.parse import urlsplit
-    host = (urlsplit(url).hostname or "").lower()
-    if not host:
-        return False
     try:
-        return ipaddress.ip_address(host).is_loopback
+        u = urlsplit(url)
+        host, port = (u.hostname or "").lower(), u.port
+    except ValueError:
+        return None
+    if not host:
+        return None
+    try:
+        return url if ipaddress.ip_address(host).is_loopback else None
     except ValueError:
         pass
     try:
-        addrs = {ai[4][0] for ai in resolve(host, None)}
-    except (OSError, UnicodeError):
-        return False
-    try:
-        return bool(addrs) and all(ipaddress.ip_address(a.split("%")[0]).is_loopback for a in addrs)
-    except ValueError:
-        return False
+        addrs = [ai[4][0].split("%")[0] for ai in resolve(host, None)]
+        if not addrs or not all(ipaddress.ip_address(a).is_loopback for a in addrs):
+            return None
+    except (OSError, UnicodeError, ValueError):
+        return None
+    ip = next((a for a in addrs if ":" not in a), addrs[0])
+    return u._replace(netloc=(f"[{ip}]" if ":" in ip else ip) + (f":{port}" if port else "")).geturl()
 
 
 def main_grant(action: str, for_: str | None = None, uses: int = 1, minutes: int | None = None) -> int:

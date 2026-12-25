@@ -37,11 +37,13 @@ A backend that is not installed is skipped with a note; nothing else changes. Wi
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from importlib import metadata, util
 
 ENV = "MAID_MEMORY_SAFE_STATE"  # internal: set by cli/mcp after the user confirmed; --procs workers inherit it
+PROOF_ENV = "MAID_MEMORY_SAFE_PROOF"  # says that this user confirmed it, and in which process (settle)
 USER_ENV = "MAID_MEMORY_SAFE"  # the user's default for --memory-safe (still needs the confirmation)
 MODES = ("on", "off", "off-flagged")
 ACTION = "memory-safe-off"
@@ -93,14 +95,37 @@ def turn_off(how: str, detail: str, terminal=None, for_: str | None = None) -> N
     """Ask the user (code or grant) and switch memory safety off for this process and its workers."""
     if how not in MODES[1:]:
         raise ValueError(f"memory-safe mode {how!r}: use one of {', '.join(MODES)}")
-    from ..authority import require_user
+    from ..authority import require_user, sign_record
     require_user(ACTION, detail, terminal, for_)
     os.environ[ENV] = how
+    os.environ[PROOF_ENV] = json.dumps(sign_record({"memory_safe": how, "pid": os.getpid()}))
     warn()
 
 
 def turn_on() -> None:
     os.environ.pop(ENV, None)
+    os.environ.pop(PROOF_ENV, None)
+
+
+def settle(told: str | None = None) -> None:
+    """At start-up: drop a memory-safe state that nobody confirmed. ENV is inherited, so one left in a
+    shell's environment used to turn safety off without a question or a warning (review 4, S9). It counts
+    when the supervisor of a confined process says the same (told), or with a record that this process
+    or the one that started it (a --procs worker's) made when the user confirmed."""
+    how = os.environ.get(ENV)
+    if how is None:
+        return
+    if told is not None:
+        ok = how == told
+    else:
+        from ..authority import check_record
+        try:
+            rec = check_record(json.loads(os.environ.get(PROOF_ENV) or "null")) or {}
+        except (ValueError, RecursionError):
+            rec = {}
+        ok = rec.get("memory_safe") == how and rec.get("pid") in (os.getpid(), os.getppid())
+    if not ok:
+        turn_on()
 
 
 def warn(stream=None) -> str:

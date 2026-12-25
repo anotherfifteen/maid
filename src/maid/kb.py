@@ -32,6 +32,7 @@ import os
 import re
 import sqlite3
 import struct
+import sys
 import time
 
 THRESHOLD = 0.75
@@ -71,10 +72,32 @@ def connect(p: str | None = None, create: bool = False) -> sqlite3.Connection | 
     p = p or path()
     if not create and not os.path.exists(p):
         return None
+    if not create and not os.access(p, os.W_OK):
+        try:
+            return _read_only(p)
+        except sqlite3.Error as e:  # a write another maid left half done, which only a writer can undo
+            print(f"maid: the knowledge base cannot be read here ({e}); going on without it", file=sys.stderr)
+            return None
     os.makedirs(os.path.dirname(os.path.abspath(p)), exist_ok=True)
     con = sqlite3.connect(p, timeout=30)
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
+    return con
+
+
+def _read_only(p: str) -> sqlite3.Connection:
+    """A knowledge base this process may only read: an analysis under confinement (confine.py). One an
+    older maid wrote may lack a table; it is read into memory and completed there."""
+    from urllib.parse import quote
+    con = sqlite3.connect(f"file:{quote(os.path.abspath(p))}?mode=ro", uri=True, timeout=30)
+    want = set(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SCHEMA))
+    if not want <= {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}:
+        mem = sqlite3.connect(":memory:")
+        con.backup(mem)
+        con.close()
+        mem.executescript(SCHEMA)
+        con = mem
+    con.row_factory = sqlite3.Row
     return con
 
 

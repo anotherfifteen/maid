@@ -737,3 +737,168 @@ def test_a_confined_hosted_run_end_to_end(home, tmp_path, elf_pair):
     assert set(paths) == {"/v1/models/claude-opus-5-5", "/v1/messages?beta=true"} or \
         set(paths) == {"/v1/models/claude-opus-5-5", "/v1/messages"}
     assert "the limit was reached" in p.stderr and 1 <= sum("messages" in x for x in paths) <= 5  # $0.18 a call
+
+
+def _bpf(prog: bytes, nr: int, *args: int) -> int:
+    """What a seccomp program answers for one x86-64 system call."""
+    import struct
+    data = struct.pack("<iIQ6Q", nr, 0xC000003E, 0, *(list(args) + [0] * 6)[:6])
+    ins = list(struct.iter_unpack("<HBBI", prog))
+    acc = pc = 0
+    while True:
+        code, jt, jf, k = ins[pc]
+        pc += 1
+        if code == 0x06:
+            return k
+        if code == 0x20:
+            acc = int.from_bytes(data[k:k + 4], "little")
+        else:
+            pc += jt if {0x15: acc == k, 0x35: acc >= k, 0x45: bool(acc & k)}[code] else jf
+
+
+@pytest.mark.skipif(confine.seccomp_program() is None, reason="x86-64 only")
+def test_only_the_sockets_an_analysis_needs():
+    """S11: a deny list of system calls says nothing about socket families, each its own kernel code."""
+    prog = confine.seccomp_program()
+    allow, refuse = 0x7FFF0000, 0x00050061
+    unix, inet, inet6, netlink, vsock, packet, alg, bluetooth = 1, 2, 10, 16, 40, 17, 38, 31
+    for args in ((unix, 1, 0), (inet, 1, 0), (inet, 1, 6), (inet, 2, 17), (inet6, 1, 0), (inet6, 2, 17), (netlink, 3, 0)):
+        assert _bpf(prog, 41, *args) == allow, args
+    for args in ((vsock, 1, 0), (packet, 3, 0), (alg, 5, 0), (bluetooth, 1, 0), (inet, 1, 132), (inet, 1, 262),
+                 (inet6, 3, 58), (netlink, 3, 12), (netlink, 3, 16), (0, 1, 0)):
+        assert _bpf(prog, 41, *args) == refuse, args
+    assert _bpf(prog, 53, unix, 1, 0) == allow and _bpf(prog, 53, inet, 1, 0) == refuse
+    # the rules around them still hold
+    assert _bpf(prog, 0) == _bpf(prog, 42) == _bpf(prog, 56, 0x1200011) == allow  # read, connect, fork
+    assert _bpf(prog, 101) == _bpf(prog, 56, 0x10000000) == 0x00050001  # ptrace, clone into a user namespace
+    assert _bpf(prog, 435) == 0x00050026
+    assert _bpf(confine.seccomp_program(trace=True), 41, packet, 3, 0) == allow
+
+
+FULL = r"""
+import os, socket, sys
+def t(f):
+    try: f(); return "ok"
+    except OSError as e: return e.strerror.split()[0]
+def fill(p):
+    n = 0
+    try:
+        with open(p, "wb") as f:
+            while n < 1400:
+                f.write(bytes(1 << 20)); n += 1
+    except OSError: pass
+    os.unlink(p)
+    return n
+import multiprocessing
+multiprocessing.Lock()
+print(t(lambda: open("/x", "w")), t(lambda: open("/dev/x", "w")), t(lambda: open("/dev/null", "w").write("x")),
+      t(lambda: open(sys.argv[1] + "/y", "w")), t(lambda: socket.socket(socket.AF_VSOCK)),
+      len(socket.if_nameindex()), fill("/tmp/f"), fill(os.path.expanduser("~/f")), fill("/dev/shm/f"), sep="|")
+"""
+
+
+@pytest.mark.skipif(not LINUX_BWRAP, reason="needs Linux and bubblewrap")
+def test_memory_backed_folders_are_bounded(tmp_path, home):
+    """S6: /tmp, the empty home, /dev and the root itself lay in memory without a limit."""
+    out = home / "runs" / "out"
+    argv, env = confine.bwrap_argv(shutil.which("bwrap"), confine._python_paths(), [str(out)], [], tempfile.mkdtemp(),
+                                   str(out), None, trace=False), {"HOME": str(home)}
+    prog = confine.seccomp_program()
+    with tempfile.TemporaryFile() as f:
+        if prog:
+            f.write(prog)
+            f.seek(0)
+            argv += ["--seccomp", str(f.fileno())]
+        p = subprocess.run([*argv, sys.executable, "-s", "-c", FULL, str(out)], capture_output=True, text=True,
+                           pass_fds=[f.fileno()], env=env)
+    if p.returncode and "namespace" in p.stderr.lower():
+        pytest.skip(p.stderr.strip())
+    root, dev, null, y, vsock, ifaces, tmp, hm, shm = p.stdout.strip().split("|")
+    assert (root, dev, null, y, ifaces) == ("Read-only", "Read-only", "ok", "ok", "1"), p.stderr
+    assert vsock == "Address" or not prog  # "Address family not supported"
+    if confine._bwrap_has(shutil.which("bwrap"), "--size"):
+        assert int(tmp) <= 1024 and int(hm) <= 64 and int(shm) <= 64
+
+
+def test_the_knowledge_base_is_readonly_for_an_analysis(tmp_path, monkeypatch):
+    """S8: a run that a sample took over could plant labels that later runs cite."""
+    from maid import kb
+    p = tmp_path / "know" / "kb.sqlite"
+    monkeypatch.setenv("MAID_KB", str(p))
+    assert not any("know" in x for x in sum(confine._paths(_ns(cmd="run")), []))  # none yet: nothing to show
+    kb.connect(create=True).close()
+    for cmd in ("run", "worker", "eval", "bench", "diff", "compare-agents"):
+        ro, rw = confine._paths(_ns(cmd=cmd))
+        assert str(p) in ro and str(p.parent) not in rw
+    for cmd in ("kb", "feedback"):
+        assert str(p.parent) in confine._paths(_ns(cmd=cmd))[1]
+
+
+@pytest.mark.skipif(not LINUX_BWRAP, reason="needs Linux and bubblewrap")
+def test_a_confined_run_reads_the_knowledge_base(tmp_path, elf_pair, home, monkeypatch):
+    import sqlite3
+
+    from maid import kb
+    from maid.binary import open_binary
+    b = open_binary(elf_pair[0])
+    p = tmp_path / "know" / "kb.sqlite"
+    con = kb.connect(str(p), create=True)
+    lo = next(f.lo for f in __import__("maid.inventory", fromlist=["inventory"]).inventory(b) if f.name == "checksum")
+    hi = next(f.hi for f in __import__("maid.inventory", fromlist=["inventory"]).inventory(b) if f.lo == lo)
+    kb.add(con, "known_checksum", kb.describe(b, lo, hi), "libx", "1", "test", {})
+    con.execute("DROP TABLE analyst_bands")  # as an older maid would have left it
+    con.commit()
+    con.close()
+    before = p.read_bytes()
+    env = dict(os.environ, MAID_KB=str(p), MAID_CONFINE_CGROUP="0")
+    r = subprocess.run([sys.executable, "-m", "maid", "run", elf_pair[1], "--out", str(home / "runs" / "out"), "--quiet"],
+                       capture_output=True, text=True, timeout=200, env=env)
+    if "user namespaces" in r.stderr:
+        pytest.skip(r.stderr.strip())
+    assert r.returncode == 0, r.stderr[-2000:]
+    texts = [t for t, in sqlite3.connect(home / "runs" / "out" / "maid.db").execute(
+        "SELECT text FROM evidence WHERE tool = 'kb.match'")]
+    assert any("known_checksum" in t for t in texts)
+    assert p.read_bytes() == before
+
+
+def test_an_unconfirmed_memory_safe_state_is_dropped(monkeypatch, tmp_path, elf_pair):
+    """S9: the variable alone turned memory safety off in an unconfined run, with no question asked."""
+    from maid import authority, cli, unsafe
+    seen = []
+    monkeypatch.setattr(cli, "cmd_xcheck", lambda a: 0)
+
+    def state():
+        seen.append(unsafe.mode())
+        return 0
+    monkeypatch.setattr(cli, "cmd_trust", lambda a: state())
+    monkeypatch.setenv(confine.ENV_OFF, "1")
+    monkeypatch.setenv(unsafe.ENV, "off-flagged")
+    monkeypatch.delenv(unsafe.PROOF_ENV, raising=False)
+    cli.main(["trust", "list"])
+    monkeypatch.setenv(unsafe.ENV, "off")
+    monkeypatch.setenv(unsafe.PROOF_ENV, json.dumps({"body": {"memory_safe": "off", "pid": os.getpid()}, "mac": "0" * 64}))
+    cli.main(["trust", "list"])
+    assert seen == ["on", "on"]
+    monkeypatch.setattr(authority, "confirm_on_terminal", lambda *a, **k: True)
+    authority.grant("memory-safe-off")
+    unsafe.turn_off("off", "test")
+    cli.main(["trust", "list"])  # this process asked the user
+    assert seen[-1] == "off"
+    code = "import os; from maid import unsafe; unsafe.settle(); print(unsafe.mode())"
+    run = [sys.executable, "-c", code]
+    env = dict(os.environ)
+    assert subprocess.run(run, capture_output=True, text=True, env=env).stdout.strip() == "off"  # a --procs worker
+    far = subprocess.run([sys.executable, "-c", "import subprocess, sys; subprocess.run(sys.argv[1:])", *run],
+                         capture_output=True, text=True, env=env)
+    assert far.stdout.strip() == "on"  # anything further away
+    unsafe.turn_on()
+    assert unsafe.ENV not in os.environ and unsafe.PROOF_ENV not in os.environ
+
+
+def test_a_knowledge_base_that_cannot_be_read_is_skipped(tmp_path, monkeypatch, capsys):
+    from maid import kb
+    p = tmp_path / "kb.sqlite"
+    p.write_bytes(b"not a database at all" * 100)
+    monkeypatch.setattr(kb.os, "access", lambda *a: False)
+    assert kb.connect(str(p)) is None and "cannot be read" in capsys.readouterr().err

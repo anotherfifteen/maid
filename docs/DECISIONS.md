@@ -1963,3 +1963,23 @@ two things out. Both were reproduced on main 9f22276 before anything was changed
 - Two faults in confined hosted runs came out on the way: with a gateway as `--endpoint` the run went to the
   provider's own address, and the broker refused the confined side its own hosted endpoint. A run through a
   ChatGPT sign-in did not use the streamed form that flow needs.
+
+## Smaller openings in the fence closed (2026-12-25)
+
+The rest of the fourth review's safety findings (S3, S6, S8, S9, S11, S12), each checked on main first.
+
+- **Names cannot hold braces** (S3). A function called `{debugger check: IsDebuggerPresent}` was printed like
+  maid's own note, which the prompts call a fact, and grounded a claim that the code detects a debugger. A name
+  of several words, `debugger check`, did the same without braces: for the purpose check it is now one word. The
+  test also showed that "checks for a debugger" was not held to the rule for "detects a debugger"; it is now.
+  The five graded banks replay byte for byte as before.
+- **A run only reads the knowledge base** (S8). Nothing in a run writes it, so the mount was wider than its use.
+- **Sockets are an allow list** (S11), unlike the rest of the filter: families are few, and new ones keep coming.
+- **Memory folders have sizes, output has none** (S6). The review asked for a disk quota and a default time
+  limit. A run is meant to go on until the program is completely dissected, and on a large one that takes long
+  and writes much; any default would be wrong for one of the two uses. maid documents it and says when the memory
+  cap over the whole analysis is missing.
+- **The memory-safe state needs a record** (S9), signed with the grant key and tied to the process that asked. The
+  variable alone was enough before, so an old `export` turned the switch without a word.
+- **The checked address is the one used** (S12). An `https` name needs your grant instead: its certificate would
+  not match the address.

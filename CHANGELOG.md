@@ -20,6 +20,14 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 - `maid mcp` no longer offers its whole start folder when that is `/` or your home folder: set `MAID_MCP_ROOTS`.
   `MAID_ROOTS` and `MAID_MCP_ROOTS` now mean the same.
 - The relay and the permission broker answer only requests with a token made for the run.
+- A run reads the knowledge base and cannot write it; only `maid kb` and `maid feedback` do.
+- A confined process can open only Unix, TCP and UDP sockets, and its folders in memory have a size limit. maid
+  says so when there is no systemd session to cap the memory of the whole analysis.
+- Names from the file cannot hold `{` or `}`, so none reads as one of maid's own notes about the code, and a name
+  of several words is no longer evidence for what the code does. "Checks for a debugger" (or a virtual machine)
+  now needs the same evidence as "detects a debugger".
+- `MAID_MEMORY_SAFE_STATE` left in the environment no longer turns memory safety off without a question.
+- `maid mcp` connects to the address it checked when a client names a model server by host name.
 
 ### Added
 
