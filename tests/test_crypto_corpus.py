@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from maid import cipherref
+from maid import cipherref, sigs
 from maid.binary import Binary
 from maid.db import connect
 from maid.evidence import EvidenceStore
@@ -23,6 +23,8 @@ KEY = bytes.fromhex("2b7e151628aed2a6abf7158809cf4f3c")
 PLAIN = b"attack at dawn! meet at the dock"
 CT = b"".join(cipherref.aes_encrypt_block(KEY, PLAIN[i:i + 16]) for i in (0, 16))
 C = lambda b: ", ".join(f"0x{x:02x}" for x in b)  # noqa: E731
+
+RULE = {r.name: r.pattern for r in sigs.RULES}
 
 USE = """
 volatile unsigned char sink;
@@ -68,6 +70,27 @@ static const unsigned int fk[4] = {0xa3b1bac6, 0x56aa3350, 0x677d9197, 0xb27022d
 __attribute__((noinline)) void run(unsigned char *s) {
     for (int i = 0; i < 16; i++) s[i] = sbox[s[i] & 15] ^ (unsigned char)fk[i & 3];
 }""" + USE, {"SM4_SBOX", "SM4_FK"}, set()),
+    "sm3": ("""
+static unsigned int rol(unsigned int x, int n) { n &= 31; return n ? x << n | x >> (32 - n) : x; }
+__attribute__((noinline)) void init(unsigned int *v) {
+    v[0] = 0x7380166f; v[1] = 0x4914b2b9; v[2] = 0x172442d7; v[3] = 0xda8a0600;
+}
+__attribute__((noinline)) void run(unsigned char *s) {
+    unsigned int v[4], *w = (unsigned int *)s;
+    init(v);
+    for (int j = 0; j < 16; j++) v[j & 3] += rol(rol(v[1], 12) + v[2] + rol(0x79cc4519, j), 7) ^ w[j & 7];
+    for (int i = 0; i < 4; i++) w[i] ^= v[i];
+}""" + USE, {"SM3_INIT", "SM3_T0"}, set()),
+    "zuc": (f"""
+static const unsigned char s0[16] = {{{C(RULE["ZUC_S0"])}}}, s1[16] = {{{C(RULE["ZUC_S1"])}}};
+__attribute__((noinline)) void run(unsigned char *s) {{
+    for (int i = 0; i < 16; i++) s[i] = i & 1 ? s0[s[i] & 15] : s1[s[i] & 15];
+}}""" + USE, {"ZUC_S0", "ZUC_S1"}, set()),
+    "gost_sbox": (f"""
+static const unsigned char pi[16] = {{{C(RULE["GOST_PI"])}}};
+__attribute__((noinline)) void run(unsigned char *s) {{
+    for (int i = 0; i < 16; i++) s[i] = pi[s[i] & 15];
+}}""" + USE, set(), {"GOST_PI"}),
     "des": ("""
 static const unsigned char ip[64] = {58,50,42,34,26,18,10,2,60,52,44,36,28,20,12,4,62,54,46,38,30,22,14,6,
     64,56,48,40,32,24,16,8,57,49,41,33,25,17,9,1,59,51,43,35,27,19,11,3,61,53,45,37,29,21,13,5,63,55,47,39,31,23,15,7};
@@ -122,7 +145,7 @@ def test_crypto_corpus(tmp_path, capsys):
     # Known misses: rc4 has no constant at all, and at -O0 the generated AES S-box keeps xtime (0x1b)
     # in its own function, too far from the affine 0x63 for the idiom window.
     assert scores["missed"] <= 3, rows
-    assert scores["exact"] >= 10, rows
+    assert scores["exact"] >= 14, rows
 
 
 def test_key_located_and_decrypted(tmp_path):
