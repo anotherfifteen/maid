@@ -51,11 +51,15 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   messages the program prints and which exit status follows. All of it is computed from the code after the run
   (`contracts.py`, `outside.py`); no model writes or sees it. Each contract is checked a second way against single paths
   through the function, and one that does not fit is held back. On 15 real tools the contracts agree with the source
-  on 1,296 of 1,298 facts that debug information can settle; on ten programs kept aside for testing, on 73 of 73.
+  on 1,287 of 1,289 facts that debug information can settle; on ten programs kept aside for testing, on 74 of 74.
   `--contracts off` leaves it out. x86-64 only, and not for Go.
 - `maid spec FILE` prints the same for any file without a run; `maid spec FILE --db maid.db` adds it to a finished run.
 - The report's coverage table counts the functions with a contract, those a model reading describes and the options whose
   effect is shown. `bench/coverscore.py` puts them beside the graded truth of the claims and the rebuild score.
+- `maid explain FILE --db maid.db` (experimental, off in `maid run`): the model says in words what each option does along
+  its whole path (`--option-paths on`) and writes a cited report of the whole program (`--program-report on`), from the
+  computed contracts after the run. Every sentence passes the validator and the judge; none changes a claim of the run.
+  Not measured yet: `bench/explain/PLAN.md` has the blind test it must pass first.
 - `--facts more` (experimental, off): computed notes beside the code the writer reads: the meaning of C-library
   constants where they are used, argument counts, functions that never return, tail calls, whether a function
   loops, and what a fixed address holds (`morefacts.py`). A call line's `{args: ...}` then names only the

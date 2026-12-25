@@ -1981,6 +1981,12 @@ named an option and did not say what it does, and most functions had no statemen
   of one. A test plants mistakes and requires that it finds them.
 - **Coverage next to accuracy, never in place of it.** The table counts what is described; how much of the model's part
   is true is measured by grading.
+- **The words are tested, not only the values.** An independent review found lines whose computed value was right and
+  whose words were not: an unsigned comparison written as a signed one, a variable named without saying it had changed
+  since, a loop's result put down to its last time round. `tests/wordeval.py` reads the words back as numbers and
+  compares them with the running function.
+- **An option is named only when every character of it was compared.** `argv[i][2] == 'v'` is `--v...` after two
+  dashes; with nothing known of what stands before it, it names no option.
 - **Not modelled:** Go's registers, 32-bit code, results in two registers, what a call through an unknown pointer does.
 
 ## A model explains the computed description, off by default (2026-12-25)

@@ -399,7 +399,8 @@ def _described(data: dict) -> list[str]:
 
 
 def _block(rows: list[str]) -> list[str]:
-    return ["```text", *rows, "```", ""]  # each row starts with an address or ";", so none can close the block
+    """Rows as they are. Each starts with an address or ";" and stays one line, so none can close the block."""
+    return ["```text", *(" ".join(r.splitlines()) for r in rows), "```", ""]
 
 
 def _met(data: dict) -> list[str]:

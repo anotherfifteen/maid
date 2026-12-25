@@ -30,10 +30,10 @@ import iced_x86 as ix
 
 from . import bottomup, cfg, effects, libsigs, values
 from . import symex as sx
-from .dataflow import KERNEL, Body, Exec, Flow, Site, body, demand, hidden_write, lowest, stack_base
+from .dataflow import KERNEL, Body, Exec, Flow, In, Site, body, demand, hidden_write, lowest, stack_base
 from .inventory import function_at, function_starting, inventory
 from .symex import S, X
-from .words import SIZE, Words
+from .words import INTS, SIZE, Words
 
 VERSION = "1"
 MAX_LINES = 160  # of one record
@@ -64,12 +64,14 @@ class Facts:
     used: set[str] = field(default_factory=set)  # argument registers its own code reads
     passes: list[tuple[Site, dict[int, set[str]]]] = field(default_factory=list)  # argument position -> registers it may carry
     xmm: set[int] = field(default_factory=set)  # floating-point argument registers read
-    stacked: int = 0  # arguments its own code reads from the stack, past those in registers
+    onstack: set[tuple[int, int]] = field(default_factory=set)  # (offset, bytes) its own code reads of what callers put on the stack
     variadic: int | None = None  # named arguments of a function that takes any number (-1: not known)
     sets_xmm0: bool = False
     leaves: dict[int, int] = field(default_factory=dict)  # block -> function a conditional jump leaves to
     kernel: list[int] = field(default_factory=list)  # system calls made without a library function
     hidden: bool = False  # an instruction reads or writes memory at an address this view cannot name
+    frame: list[tuple[int, int, X, int]] = field(default_factory=list)  # (instruction, block, address, bytes) stored in its own frame
+    vague: bool = False  # a branch or value rests on flags whose source is not known: it may read more
 
 
 @dataclass
@@ -136,15 +138,24 @@ class Program:
         self.facts: dict[int, Facts | None] = {}
         self.within: dict[int, int] = {}  # start of a split-off part -> the function it belongs to
         self.skipped: dict[int, str] = {}
+        self._pointed: set[int] | None = None
         self.noreturn = self._noreturn()
         self.nargs: dict[int, int | None] = {}
         self._insns: dict[int, list] = {}
         self._users: dict[int, tuple[int, int, int]] = {}
         self._reach: dict[int, dict[str, set[str]]] = {}
+        self._kept: dict[int, frozenset[str]] = {}
+        self._sets: dict[int, tuple[frozenset[str], frozenset[int]] | None] = {}
+        self._needs: dict[int, dict[str, int]] = {}
+        self._touched: dict[int, tuple[frozenset[tuple[int, int]], bool] | None] = {}
 
     # ---------------------------------------------------------------- names
     def name(self, a: int) -> str | None:
         return self.b.name_of(a)
+
+    def outer_name(self, a: int) -> str | None:
+        """The name of a function that is not the program's own: only that says what it does."""
+        return None if self.own(a) is not None else self.b.name_of(a)
 
     def import_at(self, a: int | None) -> str | None:
         return self.plt.get(a) if a is not None else None
@@ -162,6 +173,16 @@ class Program:
         for insns in b.sweep().values():
             for i in insns:
                 code[i.addr] = i
+        ends = {x.lstrip("_") for x in sx._NORET}
+
+        def quits(ins) -> bool:
+            """A call of a library function that ends the program. Not through a register: following each
+            such call in a large program takes longer than all the rest."""
+            if ins.flow == "icall":
+                n = next((b.got_names[r] for r in ins.refs if r in b.got_names), "")
+            else:
+                n = self.outer_name(ins.target) or "" if ins.target is not None else ""
+            return n.split("@")[0].lstrip("_") in ends
 
         def comes_back(f) -> bool:
             seen, todo = set(), [f.lo]
@@ -175,7 +196,7 @@ class Program:
                     return True
                 if ins.mnemonic in ("hlt", "ud2"):
                     continue
-                if ins.flow in ("call", "icall") and (ins.target in out or cfg._noreturn_call(ins, self.name, b)):
+                if ins.flow in ("call", "icall") and (ins.target in out or quits(ins)):
                     continue
                 if ins.flow in ("jump", "cjump"):
                     t = ins.target
@@ -196,8 +217,17 @@ class Program:
                 todo.append(ins.end)
             return False
 
+        late = False
         for _ in range(8):
-            new = {f.lo for f in self.funcs if f.lo not in out and not comes_back(f)}
+            new = set()
+            for k, f in enumerate(self.funcs):
+                if k % 64 == 0 and self.deadline is not None and time.monotonic() > self.deadline:
+                    late = True
+                    break
+                if f.lo not in out and not comes_back(f):
+                    new.add(f.lo)
+            if late:
+                break
             if not new:
                 break
             out |= new
@@ -210,7 +240,51 @@ class Program:
         for x in self.b.xref_index().get(g.lo, []):
             if x.flow not in ("jump", "cjump"):
                 return True
-        return bool(self.b.pointer_slots(g.lo, 1))
+        if self._pointed is None:
+            self._pointed = self.b.pointed_at()
+        return g.lo in self._pointed
+
+    # ---------------------------------------------------------------- registers a call leaves alone
+    def _writes(self, g) -> tuple[frozenset[str], frozenset[int]] | None:
+        """(registers a function's own instructions write, functions of the program it goes on to), or None when
+        it runs code not seen here, which may write any."""
+        if g.lo in self._sets:
+            return self._sets[g.lo]
+        got, to, info = set(), set(), ix.InstructionInfoFactory()
+        tables = cfg._switches(self.b)
+        for i in self.b.decode(g.lo, g.hi):
+            if i.flow in ("call", "jump", "cjump") and not (i.flow != "call" and i.target is not None and g.lo <= i.target < g.hi):
+                h = self.own(i.target) or (function_at(self.b, i.target) if i.target is not None and i.target not in self.plt else None)
+                if h is None or _stub(self.b, h):
+                    got = None
+                    break
+                to.add(h.lo)
+            elif i.flow in ("icall", "invalid") or i.flow == "ijump" and i.addr not in tables or i.mnemonic in KERNEL:
+                got = None
+                break
+            for u in info.info(next(iter(ix.Decoder(64, self.b.read(i.addr, i.length), ip=i.addr)))).used_registers():
+                fam = sx._REGNAME.get(ix.RegisterExt.full_register(u.register))
+                if fam and u.access not in (ix.OpAccess.READ, ix.OpAccess.COND_READ, ix.OpAccess.NONE):
+                    got.add(fam)
+        self._sets[g.lo] = None if got is None else (frozenset(got), frozenset(to))
+        return self._sets[g.lo]
+
+    def kept(self, a: int) -> frozenset[str]:
+        """The registers a caller may lose in a call that the program's function at a, and all it calls, never writes."""
+        g = self.own(a)
+        if g is None or self.b.bitness != 64:
+            return frozenset()
+        if g.lo not in self._kept:
+            left, seen, todo = set(sx.CALLER_SAVED_WIN if self.win else sx.CALLER_SAVED), {g.lo}, [g]
+            while todo and left:
+                got = self._writes(todo.pop()) if len(seen) < 200 else None
+                left = left - got[0] if got is not None else set()
+                for lo in (got[1] if got is not None else ()):
+                    if lo not in seen:
+                        seen.add(lo)
+                        todo.append(function_at(self.b, lo))
+            self._kept[g.lo] = frozenset(left)
+        return self._kept[g.lo]
 
     def parts(self, f) -> list[tuple[int, int]]:
         """Address ranges the compiler split off f (foo.cold): entered only by jumps from f and its parts."""
@@ -251,11 +325,13 @@ class Program:
                 self.skipped[f.lo] = f"more than {MAX_FUNCS} functions"
             else:
                 parts = self.parts(f)
-                bd = body(self.b, f, self.name, self.noreturn, parts)
+                bd = body(self.b, f, self.outer_name, self.noreturn, parts)
                 if bd is None:
                     self.skipped[f.lo] = "too large or not decodable"
                 else:
-                    out = gather(self, Flow(self.b, bd))
+                    ex = Exec(self.b)
+                    ex.kept, ex.own = self.kept, self.own
+                    out = gather(self, Flow(self.b, bd, ex))
                     self.within.update({lo: f.lo for lo, _ in parts})
         except (RuntimeError, RecursionError, ValueError, IndexError, KeyError) as e:
             self.skipped[f.lo] = f"{type(e).__name__}: {e}"[:120]
@@ -277,11 +353,9 @@ class Program:
                 self.nargs[f.lo] = None
                 continue
             n[f.lo] = max((self.regs.index(r) + 1 for r in x.used if r in self.regs), default=0)
-            if x.stacked and x.variadic is None:  # the stack is used only once the registers are full
-                n[f.lo] = len(self.regs) + x.stacked
             if x.variadic is not None and x.variadic >= 0:
                 n[f.lo] = x.variadic
-        self.unsure: dict[int, bool] = {lo: bool(self.facts[lo].kernel) for lo in n}
+        self.unsure: dict[int, bool] = {lo: bool(x.kernel) or x.vague or bool(x.onstack and not self._words(x)) for lo in n if (x := self.facts[lo])}
         ch = True
         while ch:
             ch = False
@@ -301,7 +375,147 @@ class Program:
                     g = self.own(site.target)
                     if g is not None and self.unsure.get(g.lo) and any(j >= n.get(g.lo, 0) for j in carry) and not self.unsure[lo]:
                         self.unsure[lo] = ch = True
+        for lo in n:  # the stack takes arguments only once the registers are full
+            x = self.facts[lo]
+            if x.onstack and x.variadic is None:
+                if n[lo] >= len(self.regs) and self._words(x):
+                    n[lo] = len(self.regs) + self._words(x)
+                else:
+                    self.unsure[lo] = True
         self.nargs.update(n)
+
+    @staticmethod
+    def _words(x: Facts) -> int:
+        """How many arguments what x reads on the stack makes, when it reads them one by one: a structure
+        passed whole is there too, whatever is in the registers."""
+        return 0 if any(o % 8 or not 0 < k <= 8 for o, k in x.onstack) else max((o // 8 + 1 for o, _ in x.onstack), default=0)
+
+    def counted(self, x: Facts) -> bool:
+        """Does x read arguments on the stack that can be numbered after those in registers?"""
+        return (self.nargs.get(x.body.f.lo) or 0) > len(self.regs)
+
+    # ---------------------------------------------------------------- how much of an argument is looked at
+    def needs(self, x: Facts) -> dict[str, int]:
+        """Which bits of each name anything a function does depends on."""
+        lo = x.body.f.lo
+        if lo not in self._needs:
+            self._needs[lo] = {}  # one that calls itself adds nothing by that
+            vs = []
+            for m in x.mem:
+                vs += [m.addr] + ([m.value if isinstance(m.value, X) else m.value[2]] if m.value is not None else [])
+            vs += [v for _, v, _ in x.rets]
+            vs += [c.value if isinstance(c, In) else c for c, _ in x.flow.edge.values()]
+            for c, _ in x.calls:
+                vs += self._passed(c) + c.stack + ([c.through] if c.through is not None else [])
+            self._needs[lo] = demand(x.flow, vs)
+        return self._needs[lo]
+
+    def _passed(self, c: Site) -> list[X]:
+        """A call's arguments, each cut to 4 bytes when the function called looks at no more."""
+        n = self.takes(c)[0] or 0
+        g = self.own(c.target)
+        x = self.facts.get(g.lo) if g is not None else None
+        bits = self.needs(x) if x is not None else {}
+        ints = INTS.get(libsigs.bare(c.name), ()) if g is None and c.name else ()
+        return [sx.trunc(v, 32) if j in ints or x is not None and j < len(self.regs) and bits.get(self.regs[j] + "0", 0).bit_length() <= 32
+                else v for j, v in enumerate(c.args[:n])]
+
+    # ---------------------------------------------------------------- what may change a variable
+    def fixed_data(self, a: int) -> bool:
+        """Is a an address nothing writes once the program runs?"""
+        sec = self.b.section_for(a)
+        return sec is not None and ("w" not in (sec.flags or "").lower() or sec.name in (".got", ".data.rel.ro"))
+
+    def touched(self, lo: int) -> tuple[frozenset[tuple[int, int]], bool] | None:
+        """((address, bytes) of the variables a function and what it calls may write, whether it may write through
+        a pointer); None when it may write anything."""
+        if lo not in self._touched:
+            seen, todo, at, far = {lo}, [lo], set(), False
+            while todo:
+                x = self.facts.get(todo.pop())
+                if x is None or x.kernel or x.hidden or x.body.lost or len(seen) > 100:
+                    self._touched[lo] = None
+                    return None
+                for m in x.mem:
+                    if m.write:
+                        a, f = _places(x, m.addr, m.size)
+                        at |= a
+                        far |= f
+                for site, _ in x.calls:
+                    g = self.own(site.target)
+                    if g is not None:
+                        if g.lo not in seen:
+                            seen.add(g.lo)
+                            todo.append(g.lo)
+                    elif site.name is None:
+                        self._touched[lo] = None
+                        return None
+                    elif libsigs.bare(site.name) not in libsigs.ONLY_READS:
+                        for v in site.args[:self._most(site)]:
+                            a, f = _places(x, v, 0)
+                            at |= a
+                            far |= f
+            self._touched[lo] = frozenset(at), far
+        return self._touched[lo]
+
+    def _most(self, site: Site) -> int:
+        n, sure = self.takes(site)
+        return n if n is not None and sure else len(self.regs)
+
+    def changes(self, x: Facts) -> list[tuple[int, int, object]]:
+        """Each place in a function that may change memory: (address, block, a test of (where, bytes) for whether
+        that may be changed there). Said to be apart only when it is known to be."""
+        out: list[tuple[int, int, object]] = []
+
+        def store(to: X, k: int):
+            sb = stack_base(to)
+
+            def hits(a: X, size: int) -> bool:
+                d = sx.apart(a, to)
+                if d is not None:
+                    return d + (size or 8) > 0 and (k == 0 or d < k)
+                mine = stack_base(a)
+                if (mine is None) != (sb is None):
+                    return False  # its own frame, and somewhere else
+                if a.op == "c":
+                    at, far = _places(x, to, k)
+                    return far or _meets(a.a[0], size, at)
+                return True
+            return hits
+
+        for m in x.mem:
+            if m.write:
+                out.append((m.at, m.block, store(m.addr, m.size)))
+        out += [(at, blk, store(a, k)) for at, blk, a, k in x.frame]
+
+        def call(c: Site):
+            g = self.own(c.target)
+            name = libsigs.bare(c.name) if c.name else None
+
+            def hits(a: X, size: int) -> bool:
+                if g is not None:
+                    got = self.touched(g.lo)
+                    if got is None:
+                        return True
+                    if a.op == "c":
+                        return got[1] or _meets(a.a[0], size, got[0])
+                    return got[1] or stack_base(a) is None and bool(got[0])
+                if name is None:
+                    return True
+                if a.op == "c" and "@" in (self.b.data_symbols.get(a.a[0]) or ("",))[0]:
+                    return True  # the library's own variable: optind
+                if name in libsigs.ONLY_READS:
+                    return False
+                places = [_places(x, v, 0) for v in c.args[:self._most(c)]]
+                if a.op == "c":
+                    return any(_meets(a.a[0], size, at) for at, _ in places)
+                if stack_base(a) is not None:
+                    return any(stack_base(v) is not None for v in c.args[:self._most(c)])
+                return any(far for _, far in places)
+            return hits
+
+        out += [(c.at, blk, call(c)) for c, blk in x.calls if not c.tail]
+        return out
 
     def takes(self, site: Site, n: dict | None = None) -> tuple[int | None, bool]:
         """(how many arguments the function called takes, whether nothing more can be passed)."""
@@ -376,6 +590,8 @@ class Program:
             if ins.flow in ("call", "icall"):
                 if ins.flow == "icall" and "rax" in ins.text:
                     return True
+                if ins.flow == "call" and ins.target is not None and "rax" in self.kept(ins.target):
+                    todo.append(ins.end)  # it is still there after that call
                 continue
             dec = next(iter(ix.Decoder(64, self.b.read(ins.addr, ins.length), ip=ins.addr)))
             rd = wr = False
@@ -434,8 +650,51 @@ class Program:
         return out, whole
 
 
+def _places(x: Facts, a: X, k: int) -> tuple[set[tuple[int, int]], bool]:
+    """(the fixed addresses a write to a may be in, with how many bytes from there on, whether it may be elsewhere)."""
+    if a.op == "c":
+        return {(a.a[0], k or 4096)}, False
+    if a.w < 64 or a.op in ("zext", "sext"):
+        return set(), False  # a number, not an address
+    r = x.flow.roots(a)
+    return {(q[1], 4096) for q in r if q[0] == "const"}, not r or any(q[0] not in ("const", "stack") for q in r)
+
+
+def _meets(a: int, size: int, at) -> bool:
+    return any(b < a + (size or 8) and a < b + k for b, k in at)
+
+
 # -------------------------------------------------------------------------------- gathering
-_XMM = {getattr(ix.Register, f"XMM{k}"): k for k in range(8)}
+_XMM = {getattr(ix.Register, f"{w}MM{k}"): k for w in "XYZ" for k in range(8)}  # the registers that pass floating-point values
+
+
+def _constant(mn: str, code) -> bool:
+    """Does a vector instruction make a constant of a register (xorps xmm0, xmm0), whatever it held? Not so
+    mulsd xmm0, xmm0: that squares it."""
+    n, m = code.op_count, mn.removeprefix("v")
+    if m.startswith("pternlog"):
+        return code.immediate8 in (0, 0xFF)
+    return m.startswith(("pxor", "xorp", "psub", "pcmpeq", "pcmpgt", "pandn", "andnp")) and n >= 2 \
+        and code.op_kind(n - 1) == code.op_kind(n - 2) == ix.OpKind.REGISTER and code.op_register(n - 1) == code.op_register(n - 2)
+
+
+# these write the low part of op0 and keep the upper: that is no use of what it held
+_KEEPS = re.compile(r"v?(movhlps|movlps|movlpd|cvtsi2s[sd]|cvtusi2s[sd]|cvtss2sd|cvtsd2ss|sqrts[sd]|rounds[sd]|rndscales[sd]|rcpss|rsqrtss|movs[sd])$")
+
+
+def _vector_uses(factory, mn: str, code) -> list[tuple[int, object]]:
+    """(xmm register, how it is used) for those an instruction works on."""
+    uses = [(_XMM[u.register], u.access) for u in factory.info(code).used_registers() if u.register in _XMM]
+    if not _KEEPS.match(mn):
+        return uses
+    n = code.op_count
+    regs = [_XMM.get(code.op_register(k)) if code.op_kind(k) == ix.OpKind.REGISTER else None for k in range(n)]
+    kept, rest = (regs[1], [regs[0], *regs[2:]]) if n > 2 and mn[0] == "v" else (regs[0], regs[1:])
+    if kept is None or kept in rest[1:] or mn[0] != "v" and kept in rest:
+        return uses
+    if mn[0] == "v" and n > 2:
+        return [(k, how) for k, how in uses if k != kept or how not in (ix.OpAccess.READ, ix.OpAccess.COND_READ)]
+    return [(k, ix.OpAccess.WRITE if k == kept else how) for k, how in uses]
 
 
 def _accesses(ex: Exec, s, code) -> list[tuple[X, int, bool, bool]]:
@@ -481,6 +740,7 @@ def gather(p: Program, flow: Flow) -> Facts:
     spills: list[tuple[int, X]] = []
     saved: dict[X, int] = {}  # stack slot -> the argument register kept there
     xmm_written: dict[int, set[int]] = {}
+    flagged: dict[int, list[X]] = {}  # block -> what the last instruction that set its flags read
     factory = ix.InstructionInfoFactory()
 
     def see(ins, s) -> None:
@@ -514,11 +774,13 @@ def gather(p: Program, flow: Flow) -> Facts:
             if sb is None or not (sb[1] < 0 or sb[0] is not S("rsp0")):
                 if rd and not (wr and mn == "mov"):
                     x.mem.append(Mem(ins.addr, a, n, False, None, blk))
-                    if sb is not None and sb[2] and not p.win and 8 <= sb[1] < 264 and sb[1] % 8 == 0:
-                        x.stacked = max(x.stacked, sb[1] // 8)
+                    if sb is not None and sb[2] and not p.win and 8 <= sb[1] < 264:
+                        x.onstack.add((sb[1] - 8, n))
                 if wr:
                     x.mem.append(Mem(ins.addr, a, n, True, value, blk))
-            elif wr and isinstance(value, X):
+            elif wr:
+                x.frame.append((ins.addr, blk, a, n))
+            if sb is not None and wr and isinstance(value, X) and (sb[1] < 0 or sb[0] is not S("rsp0")):
                 spills.append((ins.addr, value))
                 if n == 8 and value.op == "s" and value.a[0][:-1] in p.regs and sb[2]:
                     saved.setdefault(a, p.regs.index(value.a[0][:-1]))
@@ -551,6 +813,18 @@ def gather(p: Program, flow: Flow) -> Facts:
             if c is not None and ins.addr in bd.lost:
                 bd.lost.remove(ins.addr)
             pend.append(through)
+        # flags neither this view nor symex can say in terms of what set them: that was read all the same
+        if code.condition_code != ix.ConditionCode.NONE or mn in ("adc", "sbb"):
+            c = ex.cond(s, sx._CC.get(code.condition_code, "b"))
+            if any(n.startswith("?flags") for n in c.syms()):
+                pend.extend(flagged.get(blk, ()))
+                x.vague |= blk not in flagged
+        elif code.rflags_read and code.rflags_read & (ix.RflagsBits.CF | ix.RflagsBits.ZF | ix.RflagsBits.SF | ix.RflagsBits.OF):
+            pend.extend(flagged.get(blk, ()))
+            x.vague |= blk not in flagged
+        if code.rflags_modified:
+            flagged[blk] = [s.regs[fam] for k in range(code.op_count) if code.op_kind(k) == ix.OpKind.REGISTER
+                            and (fam := sx._REGNAME.get(ix.RegisterExt.full_register(code.op_register(k)))) in s.regs]
         # an instruction symex does not model reads a register: what it holds is used
         if ins.flow == "other" and mn not in _PLAIN and not mn.startswith(("nop", "endbr", "prefetch")):
             for u in factory.info(code).used_registers():
@@ -558,21 +832,14 @@ def gather(p: Program, flow: Flow) -> Facts:
                 fam = sx._REGNAME.get(full)
                 if fam in s.regs and u.access not in (ix.OpAccess.WRITE, ix.OpAccess.COND_WRITE, ix.OpAccess.NONE):
                     pend.append(s.regs[fam])
-        if ins.flow == "other" and code.op_count and (mn[:3] in ("mov", "cvt", "add", "sub", "mul", "div", "com", "uco", "pxo", "xor", "and", "sqr",
-                                                                 "uni", "unp", "min", "max", "shu", "por", "pan")):
+        if ins.flow == "other" and any(code.op_register(k) in _XMM for k in range(code.op_count)):
             wrote = xmm_written.setdefault(blk, set())
-            same = code.op_count == 2 and code.op0_kind == code.op1_kind == ix.OpKind.REGISTER and code.op0_register == code.op1_register
-            for u in factory.info(code).used_registers():
-                k = _XMM.get(u.register)
-                if k is None:
-                    k = {getattr(ix.Register, f"YMM{j}"): j for j in range(8)}.get(u.register)
-                if k is None:
-                    continue
-                if u.access in (ix.OpAccess.READ, ix.OpAccess.READ_WRITE, ix.OpAccess.COND_READ) and not same \
-                        and k not in wrote and not any(k in xmm_written.get(d, ()) for d in _doms(flow, blk)):
-                    if not (mn.startswith("mova") and x.variadic is not None):
-                        x.xmm.add(k)
-                if u.access in (ix.OpAccess.WRITE, ix.OpAccess.READ_WRITE):
+            uses = _vector_uses(factory, mn, code)
+            if not _constant(mn, code) and not (mn.removeprefix("v").startswith("mova") and x.variadic is not None):
+                x.xmm |= {k for k, how in uses if how in (ix.OpAccess.READ, ix.OpAccess.READ_WRITE, ix.OpAccess.COND_READ)
+                          and k not in wrote and not any(k in xmm_written.get(d, ()) for d in _doms(flow, blk))}
+            for k, how in uses:  # after the reads: vdivsd xmm0, xmm0, xmm1 reads the old xmm0
+                if how in (ix.OpAccess.WRITE, ix.OpAccess.READ_WRITE):
                     wrote.add(k)
                     x.sets_xmm0 |= k == 0
         if mn == "test" and ins.text == "test al, al" and s.regs["rax"] is S("rax0"):
@@ -583,6 +850,7 @@ def gather(p: Program, flow: Flow) -> Facts:
     for m in x.mem:
         m.addr = td(m.addr)
         m.value = td(m.value) if isinstance(m.value, X) else (*m.value[:2], td(m.value[2])) if m.value else None
+    x.frame = [(at, blk, td(a), n) for at, blk, a, n in x.frame]
     x.tests = [(at, td(c), blk) for at, c, blk in x.tests]
     x.rets = [(at, td(v), blk) for at, v, blk in x.rets]
     spills = [(at, td(v)) for at, v in spills]
@@ -645,7 +913,6 @@ def _doms(flow: Flow, s: int):
 def _xmm_from_entry(p: Program, flow: Flow, k: int) -> bool:
     """Is xmm k read before any call or write, on some way from the entry?"""
     bd, factory = flow.bd, ix.InstructionInfoFactory()
-    reg = getattr(ix.Register, f"XMM{k}")
     seen, todo = set(), [bd.f.lo]
     while todo:
         s = todo.pop()
@@ -658,8 +925,8 @@ def _xmm_from_entry(p: Program, flow: Flow, k: int) -> bool:
             code = flow.ex.fetch(ins.addr)
             if code is None:
                 break
-            acc = [u.access for u in factory.info(code).used_registers() if u.register == reg]
-            same = code.op_count == 2 and code.op0_kind == code.op1_kind == ix.OpKind.REGISTER and code.op0_register == code.op1_register
+            acc = [how for r, how in _vector_uses(factory, ins.mnemonic, code) if r == k]
+            same = _constant(ins.mnemonic, code)
             if any(a in (ix.OpAccess.READ, ix.OpAccess.READ_WRITE, ix.OpAccess.COND_READ) for a in acc) and not same:
                 return True
             if acc:
@@ -710,7 +977,10 @@ class _Maker:
         p, x, c = self.p, self.x, self.c
         n = c.nargs or 0
         regs = p.regs
-        what = [f"arg{k + 1} ({regs[k] if k < len(regs) else 'on the stack'})" for k in range(n)]
+        bits = {r: self.w.need.get(r + "0", 0).bit_length() for r in regs}
+        what = [f"arg{k + 1} ({(sx._subname(regs[k], 32) if 0 < bits[regs[k]] <= 32 else regs[k]) if k < len(regs) else 'on the stack'})"
+                for k in range(n)]
+        whole = x.onstack and x.variadic is None and not p.win and not p.counted(x)  # a structure passed whole, or arguments not used
         if x.variadic is not None:
             if x.variadic < 0:
                 t = f"takes {n} named argument{'s' if n != 1 else ''} or more, and any number after them"
@@ -725,11 +995,16 @@ class _Maker:
             t = f"takes {n} argument{'s' if n != 1 else ''}" if n else "takes no arguments"
         if p.unsure.get(self.f.lo) and x.variadic is None:
             t = f"takes at least {n} argument{'s' if n != 1 else ''}" if n else "reads no argument itself; it may pass some on"
+            if whole:
+                top = max(o + (k or 8) for o, k in x.onstack)
+                t = (f"takes {n} argument{'s' if n != 1 else ''} in registers and" if n else "takes") + \
+                    f" {top} bytes or more on the stack, dword[stack] the first 4: a structure passed whole, or the arguments after {len(regs)} in registers"
             self.known["inputs"] = False
         c.inputs.append(f"{self.f.lo:#x}: {t}" + (": " + ", ".join(what) if what else ""))
 
     def arguments(self) -> None:
         p, x, c, w = self.p, self.x, self.c, self.w
+        told: set[str] = set()  # a test of two arguments is said once
         for k in range(min(c.nargs or 0, len(p.regs))):
             r = p.regs[k]
             me = S(r + "0")
@@ -750,6 +1025,7 @@ class _Maker:
                 bits = [f"{SIZE.get(n, 'a run of bytes')} {'+' if o >= 0 else '-'}{abs(o):#x}" for o, n in fx[:10]]
                 if len(fx) > 10:
                     bits.append(f"{len(fx) - 10} more offsets")
+                    self.known["inputs"] = False
                 if mv:
                     bits.append("/".join(dict.fromkeys(SIZE.get(n, "a run of bytes") for n in mv)) + " at offsets that vary")
                 if bits:
@@ -764,11 +1040,15 @@ class _Maker:
                 few = x.flow.member(cd, x.flow.needed(blk))
                 if few is not None:
                     few.no = False
-                t = w.cond(few if few is not None else cd.a[0] if cd.op == "lnot" else cd)
-                if t and len(t) < 100:
-                    tests.setdefault(re.sub(r"@0x[0-9a-f]+", "", t), a)
-            for t, a in list(tests.items())[:5]:
+                t = w.cond(w.tested(few if few is not None else cd.a[0] if cd.op == "lnot" else cd, a))
+                if t and len(t) < 100 and t not in told:
+                    tests.setdefault(t, a)
+            told.update(tests)
+            for t, a in list(tests.items())[:8]:
                 c.inputs.append(f"{a:#x}: tests whether {t}")
+            if len(tests) > 8:
+                c.inputs.append(f"; and {len(tests) - 8} more tests of arg{k + 1}")
+                self.known["inputs"] = False
 
     def _about(self, c, name: str) -> bool:
         """Is a condition on the argument itself, or on memory it points to (not on a call's result)?"""
@@ -804,6 +1084,8 @@ class _Maker:
             elif not r or any(k[0] in ("unknown", "either") for k in r):
                 self.known["inputs"] = False
         rows = sorted(got.items(), key=lambda r: r[1])
+        if len(rows) > 36:
+            self.known["inputs"] = False
         for i in range(0, min(len(rows), 36), 6):
             part = rows[i:i + 6]
             self.c.inputs.append(f"{part[0][1]:#x}: reads " + ", ".join(t for t, _ in part)
@@ -815,8 +1097,8 @@ class _Maker:
 
     # ---------------------------------------------------------------- outputs
     def ret_text(self, y: X) -> str | None:
-        if y.op == "or" and any(k.op == "and" and any(c.op == "c" and c.a[0] & 0xFF == 0 for c in k.a) for k in y.a):
-            y = lowest(y, 8)  # only al was set
+        if y.op == "or" and (low := [c.a[0] for k in y.a if k.op == "and" for c in k.a if c.op == "c" and c.a[0] & 0xFF == 0]):
+            y = lowest(y, 16 if low[0] & 0xFFFF == 0 else 8)  # only ax was set, or al
         if y.op == "c":
             v = y.a[0]
             if v in self.w.addrs:
@@ -837,10 +1119,12 @@ class _Maker:
         tails = [(s, blk) for s, blk in x.calls if s.tail and not s.noreturn]
         if no and not yes and not other:
             n = f"none of the {no} calls to it reads" if no > 1 else "the one call to it does not read"
-            c.outputs.append(f"{self.f.lo:#x}: no result is used: {n} eax after it returns")
+            c.outputs.append(f"{self.f.lo:#x}: no result in eax is used: {n} eax after it returns" + (
+                "; it writes xmm0, where a floating-point result would be" if x.sets_xmm0 else ""))
             return
         rows: dict[str, tuple[int, list[list]]] = {}
         unknown = untouched = 0
+        now = self.w.then
         for at, v, blk in x.rets:
             leaves = x.flow.expand(v)
             if leaves is None:
@@ -852,7 +1136,7 @@ class _Maker:
                     continue
                 conds = x.flow.along(path, blk)
                 y = self.w.settled(y, conds)
-                t = self.ret_text(y)
+                t = self.ret_text(now(y, blk, at))
                 r = re.fullmatch(r"ret@(0x[0-9a-f]+)", y.a[0]) if y.op == "s" else None
                 if r:
                     s = self.w.sites.get(int(r[1], 16))
@@ -863,7 +1147,7 @@ class _Maker:
                 while bit.op == "zext":
                     bit = bit.a[0]
                 if bit.w == 1 or bit.op == "and" and any(k.const == 1 for k in bit.a):
-                    few = x.flow.member(bit, conds)
+                    few = x.flow.member(bit, conds) if now(bit, blk, at) is bit else None
                     said = self.w.cond(few) if few is not None else None
                     t = f"({said})" if said else t
                 if t is None:
@@ -883,17 +1167,20 @@ class _Maker:
         if unknown:
             self.known["outputs"] = False
         if not rows and not unknown:
-            t = "sets no result" if untouched else "has no way back found" if x.body.lost else "never returns"
+            t = ("sets no result in eax; it writes xmm0, where a floating-point result would be" if x.sets_xmm0 else "sets no result") if untouched else "has no way back found" if x.body.lost else "never returns"
             c.never_returns = t == "never returns"
             c.outputs.append(f"{self.f.lo:#x}: {t}")
             return
         plain = any(y.op == "c" for _, v, _ in x.rets for y, _ in x.flow.expand(v) or [])
         verb = "returns" if yes or plain else "leaves in eax"
-        for t, (where, ways) in sorted(rows.items(), key=lambda r: r[1][0])[:12]:
-            w = self.w.any_of(ways)
-            c.outputs.append(f"{where:#x}: {verb} {t}" + (f", only when {w}" if w else " on the other ways" if len(rows) > 1 and not unknown else ""))
+        said = [(t, where, self.w.any_of(ways)) for t, (where, ways) in sorted(rows.items(), key=lambda r: r[1][0])]
+        bare = sum(not w for _, _, w in said)
+        rest = "" if len(rows) == 1 else " on the other ways" if bare == 1 and not unknown else " on some ways"
+        for t, where, w in said[:12]:
+            c.outputs.append(f"{where:#x}: {verb} {t}" + (f", only when {w}" if w else rest))
         if len(rows) > 12:
             c.outputs.append(f"; and {len(rows) - 12} more results")
+            self.known["outputs"] = False
         if verb != "returns":
             c.outputs.append("; no caller seen reads eax after it: that may be left over and not a result")
         if unknown:
@@ -919,7 +1206,7 @@ class _Maker:
                 if mine:
                     continue
                 _, mn, by = v
-                q = w.val(by)
+                q = w.val(w.then(by, m.block, m.at))
                 op = {"add": "+=", "inc": "+=", "sub": "-=", "dec": "-=", "or": "|=", "and": "&=", "xor": "^="}[mn]
                 rows.append(self.fact(m.at, "write", f"writes {t} {op} {q}" if q else f"writes {t}", self.conds(m.block), m.block,
                                       addr=m.addr, step=(mn, by)))
@@ -935,6 +1222,7 @@ class _Maker:
         self.c.outputs += rows[:60]
         if len(rows) > 60:
             self.c.outputs.append(f"; and {len(rows) - 60} more writes")
+            self.known["outputs"] = False
 
     # ---------------------------------------------------------------- effects
     def calls(self) -> None:
@@ -952,6 +1240,7 @@ class _Maker:
                 c.effects.append(ln)
         if n > 90:
             c.effects.append(f"; and {n - 90} more calls")
+            self.known["effects"] = False
         for at in x.kernel:
             c.effects.append(f"{at:#x}: asks the kernel directly ({sx._MN.get(x.flow.ex.fetch(at).mnemonic)}), which can read and write memory")
             self.known = dict.fromkeys(self.known, False)
@@ -984,15 +1273,18 @@ class _Maker:
         c.names = self.w.name(c.inputs + c.outputs + c.effects)
         c.inputs, c.outputs, c.effects = ([self.w.fill(t) for t in rows] for rows in (c.inputs, c.outputs, c.effects))
         parts = " and ".join(f"[{lo:#x}, {hi:#x})" for lo, hi in self.x.body.ranges)
-        whole = [k for k in ("inputs", "outputs", "effects") if self.known[k]]
         head = [f"; contract of {self.f.name} {parts}, computed from its code, every way through it. argN is its Nth argument, "
-                "dword[a] the 4 bytes at address a, f(x) the result of that call, <u an unsigned compare.",
-                "; \"only when\" lists branch conditions every way to that line has passed; there may be others"]
-        tail = ["; nothing is left out of: " + ", ".join(whole)] if whole else []
+                "dword[a] the 4 bytes at address a, old x what x was when it was read, f(x) the result of that call. "
+                "A byte or word is unsigned unless it says signed; <u, /u and >>u take 4 or 8 bytes as unsigned.",
+                "; \"only when\" lists branch conditions every way to that line has passed, each as it was when it was tested; there may be others"]
         rows = c.inputs + c.names + c.outputs + c.effects
         if len(rows) > MAX_LINES:
+            ends = len(c.inputs) + len(c.names), len(c.inputs) + len(c.names) + len(c.outputs), len(rows)
+            for k, end in zip(("inputs", "outputs", "effects"), ends, strict=True):
+                self.known[k] = self.known[k] and end <= MAX_LINES
             rows = rows[:MAX_LINES] + [f"; and {len(rows) - MAX_LINES} more lines"]
-        c.lines = head + rows + tail
+        whole = [k for k in ("inputs", "outputs", "effects") if self.known[k]]
+        c.lines = head + rows + (["; nothing is left out of: " + ", ".join(whole)] if whole else [])
         return c
 
 

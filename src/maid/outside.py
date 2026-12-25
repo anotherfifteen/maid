@@ -13,6 +13,7 @@ involved, and nothing here goes into a model's prompt (spec.py runs it after the
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass, field
 
 from . import bottomup, interface, libsigs
@@ -29,6 +30,7 @@ PER_OPTION = 8  # things one option does that are listed, and as many places its
 COMPARE = frozenset("strcmp strcasecmp strcoll __strcmp_sse2".split())
 COMPARE_N = frozenset("strncmp strncasecmp".split())
 # where printing functions take the stream, the text and a format's first value
+BOTH = "stderr or stdout"
 PRINTS = {"printf": ("stdout", 0), "__printf_chk": ("stdout", 1), "puts": ("stdout", 0), "_IO_puts": ("stdout", 0), "vprintf": ("stdout", 0),
           "__vprintf_chk": ("stdout", 1), "perror": ("stderr", 0), "warn": ("stderr", 0), "warnx": ("stderr", 0), "vwarn": ("stderr", 0),
           "vwarnx": ("stderr", 0), "err": ("stderr", 1), "errx": ("stderr", 1), "verr": ("stderr", 1), "verrx": ("stderr", 1),
@@ -93,8 +95,9 @@ class Behaviour:
 
 
 class Outside:
-    def __init__(self, b, p: Program, contracts: list[Contract]):
+    def __init__(self, b, p: Program, contracts: list[Contract], deadline: float | None = None):
         self.b, self.p = b, p
+        self.deadline, self.cut = deadline, False
         self.cs = [c for c in contracts if c.words is not None]
         self.at = {c.lo: c for c in self.cs}
         self.main = bottomup.main_of(b)
@@ -108,6 +111,12 @@ class Outside:
         self.printers = self._printers()
         self.statuses: dict[int, set[int | None]] = {}
         self._statuses()
+        self.quits = self._quits()
+
+    def late(self) -> bool:
+        """Is the time up? What is found by then is kept, and the record says that more was not looked at."""
+        self.cut = self.cut or self.deadline is not None and time.monotonic() > self.deadline
+        return self.cut
 
     # ---------------------------------------------------------------- the command line
     def _argv(self) -> None:
@@ -321,32 +330,96 @@ class Outside:
                     out.append((("an unknown option or a missing value",), ""))
             return out or None
         y = peel(rows[0][0])
-        if y.op == "s" and y.a[0].startswith("ret@") and [v for _, v in rows] == [0]:
-            s = w.sites.get(int(y.a[0][4:], 16))
-            n = libsigs.bare(s.name or "") if s is not None else ""
-            if n in COMPARE or n in COMPARE_N:
-                for a in s.args[:2]:
-                    text = self.p.text_at(a.const)
-                    if text and interface.OPTION_RE.match(text):
-                        return [((text,), "a value" if text.endswith("=") else "")]
-                    if text and re.fullmatch(r"[A-Za-z][\w-]*", text) and any(self._word(c.lo, k, w.flow) == "word" for k in s.args[:2]):
-                        return [((f'the word "{text}"',), "")]  # tool add ..., tool remove ...
-            return None
-        if self._word(c.lo, rows[0][0], w.flow) == "char" and self._dashed(c, before):
-            return [((f"-{chr(v & 0xFF)}",), "") for _, v in rows if chr(v & 0xFF).isascii() and (chr(v & 0xFF).isalnum() or v & 0xFF in b"?@#")] or None
+        if (got := self._compared(c, y)) is not None and [v for _, v in rows] == [0]:
+            return self._worded(c, *got, before)
+        if self._word(c.lo, rows[0][0], w.flow) == "char" and (first := self._before(c, rows[0][0], before)):
+            return [((f"{first}{chr(v & 0xFF)}" + ("..." if first == "--" else ""),), "") for _, v in rows
+                    if chr(v & 0xFF).isascii() and (chr(v & 0xFF).isalnum() or v & 0xFF in b"?@#")] or None
         if (c.lo, y) in self.letters:
             return [((self.letters[(c.lo, y)][v],), "") for _, v in rows if v in self.letters[(c.lo, y)]] or None
         return None
 
-    def _dashed(self, c: Contract, before: list) -> bool:
-        """Was a character of the command line found to be '-' on the way?"""
+    def _compared(self, c: Contract, y: X) -> tuple[X, str, int | None] | None:
+        """(the text compared, what with, how many characters of it at most) when y is the result of a strcmp or strncmp."""
+        s = c.words.sites.get(int(y.a[0][4:], 16)) if y.op == "s" and y.a[0].startswith("ret@") else None
+        n = libsigs.bare(s.name or "") if s is not None and self.p.own(s.target) is None else ""
+        if n not in COMPARE and n not in COMPARE_N or len(s.args) < 3:
+            return None
+        for a, other in (s.args[:2], s.args[1::-1]):
+            text = self.p.text_at(a.const)
+            if text:
+                return other, text, s.args[2].const if n in COMPARE_N else None
+        return None
+
+    def _worded(self, c: Contract, v: X, text: str, n: int | None, before: list) -> list[tuple[tuple[str, ...], str]] | None:
+        """The option (or the word: tool add ...) a comparison of one word of the command line looks for."""
+        flow, word = c.words.flow, self._word(c.lo, v, c.words.flow) == "word"
+        if not word and any(k[0] in ("stack", "const", "call") for k in flow.roots(v)):
+            return None  # a line of a file, say
+        first = self._before(c, v, before, text=True) if word else ""
+        if first is None:
+            return None  # the end of a word whose beginning is not known
+        full, part = first + text, n is not None and n <= len(text)  # n characters are compared: any word that starts so
+        full = full[:len(first) + n] if part else full
+        part &= not full.endswith("=") and not any(full in o.names for o in self.out.options)
+        if interface.OPTION_RE.match(full) or part and full.startswith("-") and full.strip("-"):
+            return [((full + "..." * part,), "a value" if full.endswith("=") else "")]
+        if word and not first and re.fullmatch(r"[A-Za-z][\w-]*", full):
+            return [((f'the word "{full}{"..." * part}"',), "")]
+        return None
+
+    @staticmethod
+    def _spot(flow, a: X) -> tuple[str, int]:
+        """An address as (what it counts from, how far): the same for a pointer that is read again."""
+        def same(x: X, depth: int = 0) -> X:  # what is read from memory, by where it is read
+            x = flow.tidy(x)
+            reads = [y for y in sx._walk(x) if y.op == "s" and y.a[0] in flow.ex.loads] if depth < 6 else []
+            return sx.subst(x, {y: X("s", (f"[{sx.show(same(flow.ex.loads[y.a[0]][0], depth + 1))}]",), y.w) for y in reads}) if reads else x
+
+        k, terms = sx._lin_parts(same(a))
+        return re.sub(r"@0x[0-9a-f]+", "", " ".join(sorted(f"{sx.show(t)}*{m}" for t, m in terms.items()))), sx.signed(k, a.w)
+
+    def _before(self, c: Contract, v: X, before: list, text: bool = False) -> str | None:
+        """What stands before a character of a word (or before a place in it, text), as the conditions on the way
+        found it: "-" for the letter of -v, "--" for that of --verbose. None when that is not known, or no option."""
+        flow, w = c.words.flow, c.words
+        known: dict[str, dict[int, str]] = {}
+
+        def learn(q) -> None:
+            if isinstance(q, Ways):
+                return
+            pin = w._pin(q)
+            if pin is None:
+                return
+            t = peel(pin[0])
+            if (got := self._compared(c, t)) is not None and pin[1] == [0]:
+                at, k = self._spot(flow, got[0])
+                known.setdefault(at, {}).update({k + i: ch for i, ch in enumerate(got[1][:got[2]])})
+            elif t.op == "s" and t.a[0] in flow.ex.loads and len(pin[1]) == 1 and self._word(c.lo, pin[0], flow) == "char":
+                at, k = self._spot(flow, flow.ex.loads[t.a[0]][0])
+                known.setdefault(at, {})[k] = chr(pin[1][0] & 0xFF)
+
         def dash(q) -> bool:
             if isinstance(q, Ways):
-                return all(any(dash(k) for k, _ in w) for w in q.ways)
-            pin = c.words._pin(q)
-            return bool(pin) and {v & 0xFF for v in pin[1]} == {ord("-")} and self._word(c.lo, pin[0], c.words.flow) == "char"
+                return all(any(dash(k) for k, _ in way) for way in q.ways)
+            pin = w._pin(q)
+            return bool(pin) and {k & 0xFF for k in pin[1]} == {ord("-")} and self._word(c.lo, pin[0], flow) == "char"
 
-        return any(dash(q) for q, _ in before)
+        for q, _ in before:
+            learn(q)
+        t = v if text else peel(v)
+        a = v if text else flow.ex.loads[t.a[0]][0] if t.op == "s" and t.a[0] in flow.ex.loads else None
+        at, k = self._spot(flow, a) if a is not None else ("", 0)
+        if at in known and any(i < k for i in known[at]):
+            lo = min(known[at])
+            got = "".join(known[at].get(i, "\0") for i in range(lo, k))
+            return got if got.startswith("-") and "\0" not in got else None
+        if text:
+            return "" if k == 0 or not known and self._word(c.lo, a, flow) == "word" and k == 0 else None
+        # a pointer that moves along the word: one dash was seen, and not two
+        if a is not None and at in known or any(known[j].get(i) == known[j].get(i + 1) == "-" for j in known for i in known[j]):
+            return None
+        return "-" if any(dash(q) for q, _ in before) else None
 
     def _letters(self) -> dict[tuple[int, X], dict[int, str]]:
         """Values a function compares with the letters of options the help text lists, however it got them
@@ -381,6 +454,8 @@ class Outside:
             o.sets[(("mem",), flag)] = self.cs[0].words.place(flag), val
             o.does.append(Row(table, "the option table", f"writes {self.cs[0].words.place(flag)} = {val}"))
         for c in self.cs:
+            if self.late():
+                break
             memo: dict[tuple, tuple[int, list, str] | None] = {}
             for f in c.facts:
                 if self._noise(f):
@@ -428,10 +503,9 @@ class Outside:
                 q.sets.update(r.sets)
         return out
 
-    @staticmethod
-    def _noise(f: Fact) -> bool:
+    def _noise(self, f: Fact) -> bool:
         return f.site is not None and f.site.name is not None and (
-            libsigs.bare(f.site.name) in PURE or libsigs.bare(f.site.name) in interface.GETOPT)
+            self.p.own(f.site.target) is None and libsigs.bare(f.site.name) in PURE or libsigs.bare(f.site.name) in interface.GETOPT)
 
     def _rank(self, f: Fact) -> int:
         n = libsigs.bare(f.site.name or "") if f.site is not None else ""
@@ -476,7 +550,7 @@ class Outside:
             return
         for c in self.cs:
             loads = self._reads(c, want)
-            if not loads:
+            if not loads or self.late():
                 continue
             for f in c.facts:
                 if self._noise(f):
@@ -519,7 +593,7 @@ class Outside:
                 for at, q, _ in c.words.x.tests:
                     hit = [ps for n in q.syms() if n in c.words.flow.ex.loads
                            for ps in self._places(c, c.words.flow.ex.loads[n][0]) if ps in o.sets]
-                    if hit and (t := c.words.cond(q)):
+                    if hit and (t := c.words.cond(c.words.tested(q, at))):
                         self.out.names += [f"{ln} [in {c.name}]" for ln in c.words.name([t])]
                         o.decides.append(Row(at, c.name, f"a branch tests whether {c.words.fill(t)}", "", 2, f"after {{}}, through {o.sets[hit[0]][0]}"))
 
@@ -548,18 +622,19 @@ class Outside:
         return q.value.syms() if isinstance(q, In) else q.syms()
 
     # ---------------------------------------------------------------- what it prints
-    def _printers(self) -> dict[int, tuple[int, object, str | None]]:
+    def _printers(self) -> dict[int, tuple[int, object, str | None, bool]]:
         """Functions of the program that print the text they are given -> (which argument, stream, the
-        format it goes into or None)."""
-        out: dict[int, tuple[int, object, str | None]] = {}
+        format it goes into or None, whether they always do)."""
+        out: dict[int, tuple[int, object, str | None, bool]] = {}
         for _ in range(3):
             n = len(out)
             for c in self.cs:
                 if c.lo in out:
                     continue
+                rows = []
                 for s, blk in c.words.x.calls:
                     p = self._print_of(s, out, c)
-                    if p is None or p[1] is None or p[0] not in ("stdout", "stderr", "the system log"):
+                    if p is None or p[1] is None or p[0] not in ("stdout", "stderr", BOTH, "the system log"):
                         continue
                     k, fmt = self._mine(p[1]), p[3]
                     if k is None and not c.words.flow.needed(blk) and p[3] is None and self.p.own(s.target) is None:
@@ -568,8 +643,12 @@ class Outside:
                         most = libsigs.conversions(fmt)[0] if fmt and "%s" in fmt else 0
                         k = next((j for v in s.args[at:at + most] if (j := self._mine(v)) is not None), None)
                     if k is not None:
-                        out[c.lo] = k, p[0], fmt
-                        break
+                        rows.append((k, p[0], fmt, p[4] and not c.words.flow.needed(blk)))
+                if rows:
+                    k, stream, fmt, sure = next((r for r in rows if r[3]), rows[0])
+                    if not sure:
+                        stream = " or ".join(sorted({w for r in rows if r[0] == k for w in r[1].split(" or ")}))
+                    out[c.lo] = k, stream, fmt, sure
             if len(out) == n:
                 break
         return out
@@ -580,13 +659,13 @@ class Outside:
         v = v.a[0] if v.op == "trunc" else v
         return next((j for j, r in enumerate(self.p.regs) if v is sx.S(r + "0")), None)
 
-    def _print_of(self, s: Site, printers: dict, c: Contract) -> tuple[str | None, X | None, str, str | None] | None:
-        """(stream, the text's address, the function, the format it goes into) when a call prints a text."""
+    def _print_of(self, s: Site, printers: dict, c: Contract) -> tuple[str | None, X | None, str, str | None, bool] | None:
+        """(stream, the text's address, the function, the format it goes into, whether it always prints it) when a call prints a text."""
         g = self.p.own(s.target)
         if g is not None:
             if g.lo in printers and len(s.args) > printers[g.lo][0]:
-                k, stream, fmt = printers[g.lo]
-                return stream, s.args[k], g.name, fmt
+                k, stream, fmt, sure = printers[g.lo]
+                return stream, s.args[k], g.name, fmt, sure
             return None
         n = libsigs.bare(s.name or "")
         if n not in PRINTS:
@@ -597,9 +676,24 @@ class Outside:
         if where == "fd":
             where = {1: "stdout", 2: "stderr"}.get(s.args[0].const, "a file")
         elif isinstance(where, int):
-            t = c.words.val(s.args[where]) or ""
-            where = t if t in ("stdout", "stderr") else "a file"
-        return where, s.args[k], n, None
+            names = self._streams(c, s.args[where])
+            where = BOTH if names == {"stdout", "stderr"} else names.pop() if names in ({"stdout"}, {"stderr"}) else "a file"
+        return where, s.args[k], n, None, True
+
+    def _streams(self, c: Contract, v: X) -> set[str | None]:
+        """The names of the streams a value can be; also of one read through a choice of two addresses."""
+        flow, out = c.words.flow, set()
+
+        def ends(x: X) -> list[X]:
+            return [z for y, _ in flow.expand(x, 8) or [] for z in ([y.a[1], y.a[2]] if y.op == "ite" else [y])]
+
+        for y in ends(v):
+            t = c.words.val(y)
+            if t not in ("stdout", "stderr") and y.op == "s" and y.a[0] in flow.ex.loads:
+                out |= {(c.words.val(z) or "").removeprefix("&") for z in ends(flow.ex.loads[y.a[0]][0])}
+            else:
+                out.add(t)
+        return out
 
     def _texts(self, c: Contract, v: X) -> list[str]:
         """The constant texts a value can point to."""
@@ -632,6 +726,27 @@ class Outside:
                 for s, _ in self.at[lo].words.x.calls:
                     got |= self._exit_of(s, self.at[lo])
                 self.statuses[lo] = got
+
+    def _quits(self) -> set[int]:
+        """Functions that may end the program, themselves or in one they call."""
+        out: set[int] = set()
+        up: dict[int, set[int]] = {}
+        for c in self.cs:
+            for s, _ in c.words.x.calls:
+                g = self.p.own(s.target)
+                if g is not None:
+                    up.setdefault(g.lo, set()).add(c.lo)
+                    if g.lo not in self.at:
+                        out.add(g.lo)  # not read: it may
+                elif s.noreturn or libsigs.bare(s.name or "") in interface.EXITS:
+                    out.add(c.lo)
+        todo = list(out)
+        while todo:
+            for k in up.get(todo.pop(), ()):
+                if k not in out:
+                    out.add(k)
+                    todo.append(k)
+        return out
 
     def _exit_of(self, s: Site, c: Contract) -> set:
         """The exit statuses a call can end the program with; empty when it comes back."""
@@ -666,7 +781,10 @@ class Outside:
             seen.add(k)
             if len(seen) > 60:
                 return ""
-            s = next((s for s in sorted(by.get(k, []), key=lambda s: s.at) if s.at >= a and self._exit_of(s, c)), None)
+            here = [s for s in sorted(by.get(k, []), key=lambda s: s.at) if s.at >= a]
+            s = next((s for s in here if self._exit_of(s, c)), None)
+            if any((g := self.p.own(q.target)) is not None and g.lo in self.quits and not self._exit_of(q, c) for q in here if s is None or q.at < s.at):
+                return ""  # that one may end it first
             if s is not None:
                 own = self.p.own(s.target) is not None
                 ends.append(("exit", None if own else s.args[0], self._exit_of(s, c) if own else set(), k))
@@ -693,13 +811,15 @@ class Outside:
     def printed(self) -> None:
         helps: dict[tuple[int, int], list[tuple[int, str]]] = {}  # what is printed in one go
         for c in self.cs:
+            if self.late():
+                break
             for f in c.facts:
                 if f.kind != "call" or f.site is None:
                     continue
                 got = self._print_of(f.site, self.printers, c)
                 if got is None:
                     continue
-                stream, v, how, fmt = got
+                stream, v, how, fmt, sure = got
                 texts = self._texts(c, v)
                 given = texts[:4] if fmt else []  # what goes into the format
                 if fmt and texts:
@@ -715,8 +835,8 @@ class Outside:
                 said = " or ".join(f'"{escape(t[:240 // min(len(texts), 4)])}"' for t in texts[:4])
                 if given:
                     said += " with " + ", ".join(f'"{escape(t[:120 // len(given)])}"' for t in given)
-                extra = " and the system's error text" if how in ADDS_ERRNO else ""
-                row = Row(f.at, c.name, f"message to {where}: {said}{extra}", when)
+                extra = " and the system's error text" if how in ADDS_ERRNO and self.p.own(f.site.target) is None else ""
+                row = Row(f.at, c.name, f"message to {where}{'' if sure else f', if {how} passes it on'}: {said}{extra}", when)
                 if stream == "stderr" or extra:
                     row.text += self._fate(c, f.block, f.at)
                     self.out.messages.append(row)
@@ -796,6 +916,9 @@ class Outside:
             if rows:
                 o.groups.append((title, rows))
 
+        def some(title: str, rows: list[str], n: int) -> None:
+            group(title, rows[:n] + ([f"; {title.lower()}: {len(rows) - n} more"] if len(rows) > n else []))
+
         def best(rows: list[Row], n: int) -> list[Row]:
             keep = {id(r) for r in sorted(rows, key=lambda r: r.rank)[:n]}
             return [r for r in rows if id(r) in keep]
@@ -815,7 +938,7 @@ class Outside:
         help_ats = {(r.at, r.text) for x in o.options for r in x.help}
         group("Help text", [f'{r.at:#x}: help text: "{escape(r.text[:240])}" [in {r.func}]'
                             for r in {r.text: r for r in reversed(o.help)}.values() if (r.at, r.text) not in help_ats][::-1])
-        group("Messages", [r.line() for r in o.messages[:80]])
+        some("Messages", [r.line() for r in o.messages], 80)
         L = []
         for st, rows in sorted(o.exits.items(), key=lambda r: (r[0] < 0, r[0])):
             what = f"exit status {st if st >= 0 else 'computed'}"
@@ -823,10 +946,10 @@ class Outside:
             if len(rows) > 12:
                 L.append(f"; {what}: at {len(rows) - 12} more places")
         group("Exit statuses", L)
-        group("Files and programs", [f"{r.at:#x}: file or program: {r.text}{r.when} [in {r.func}]" for r in o.files[:30]])
-        group("Environment variables", [f"{r.at:#x}: environment: {r.text}{r.when} [in {r.func}]" for r in o.env[:20]])
-        group("Input formats", [f"{r.at:#x}: input format: {r.text}{r.when} [in {r.func}]" for r in o.inputs[:20]])
-        group("Output", [r.line() for r in o.prints[:80]])
+        some("Files and programs", [f"{r.at:#x}: file or program: {r.text}{r.when} [in {r.func}]" for r in o.files], 30)
+        some("Environment variables", [f"{r.at:#x}: environment: {r.text}{r.when} [in {r.func}]" for r in o.env], 20)
+        some("Input formats", [f"{r.at:#x}: input format: {r.text}{r.when} [in {r.func}]" for r in o.inputs], 20)
+        some("Output", [r.line() for r in o.prints], 80)
         left, kept = MAX_LINES, []
         for title, rows in o.groups:
             if left:
@@ -838,9 +961,12 @@ class Outside:
         group("Names used above", [n for n in dict.fromkeys(o.names) if (m := re.search(r": (v\d+) is ", n)) and m[1] in used][:40])
         if n:
             o.groups.append(("", [f"; and {n} more lines"]))
+        if self.cut and o.groups:
+            o.groups.append(("", ["; the time ran out before every function was looked at for this"]))
         o.lines = [x for _, rows in o.groups for x in rows]
         return o
 
 
-def compute(b, p: Program, contracts: list[Contract]) -> Behaviour:
-    return Outside(b, p, contracts).write()
+def compute(b, p: Program, contracts: list[Contract], deadline: float | None = None) -> Behaviour:
+    """deadline: on time.monotonic()'s clock; what is found by then is kept."""
+    return Outside(b, p, contracts, deadline).write()

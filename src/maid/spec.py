@@ -34,6 +34,14 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS specs(
     PRIMARY KEY(kind, addr)
 )"""
 _LINE = re.compile(r"^(0x[0-9a-f]+): (.*)$")
+_WORD = re.compile(r'"(?:[^"\\]|\\.)*"|(?<![\w`.@$-])[A-Za-z]+(?![\w.@$])')
+# the words of the lines themselves: a program may have a function of the same name
+_OURS = frozenset("""a about after also an and any argument arguments as asks at be branch by bytes call called calls capitals depends
+directly end ends environment error exit first for free from function gives has help if in into is it itself jump kernel leaves line
+lines main memory message more most named needs never no none not nothing of offsets on once only option or other output own pass
+passes past point pointer program qword dword word byte read reads register result results return returned returns same set sets some
+stack status stderr stdout tail takes test tests text than that the them then there they this through to too up used value values vary
+way ways what when where whether which while with without write writes""".split())
 
 
 def shorter(text: str, room: int) -> str:
@@ -54,35 +62,50 @@ def shorter(text: str, room: int) -> str:
     return f"{head}, only in some cases"
 
 
-def claim(ev: str, line: str, who: str = "", at: bool = True) -> dict | None:
+def claim(ev: str, line: str, who: str = "", at: bool = True, room: int = 400) -> dict | None:
     """One line of a record as a claim that cites it; None for a note without an address. at: whether the
     citation says the address too, which finds the record's first line for it (the quote finds any)."""
     m = _LINE.match(line)
     if m is None:
         return None
     who = f"{who}: " if who else ""
-    return {"claim": who + shorter(m[2], 400 - len(who)), "kind": "behavior", "confidence": "high",
+    return {"claim": who + shorter(m[2], room - len(who)), "kind": "behavior", "confidence": "high",
             "cites": [{"ev": ev, "quote": line[:300]} | ({"addr": m[1]} if at else {})]}
 
 
 class _Shown:
     """Passes on the lines the validator accepts, and keeps the others."""
 
-    def __init__(self, v: Validator):
+    def __init__(self, v: Validator, names: set[str] | frozenset = frozenset()):
         self.v, self.n, self.bad = v, 0, []
+        self.names = {n for n in names if n.isalpha()} - _OURS
+
+    def marked(self, text: str) -> str:
+        """The program's own names in backquotes: the validator would take a function called parser, or a
+        variable called filter, for what the claim says of the code. Names no word could be need none."""
+        return _WORD.sub(lambda m: f"`{m[0]}`" if m[0] in self.names else m[0], text)
 
     def __call__(self, ev: str, record: list[str], lines: list[str], c: Contract | None = None) -> list[str]:
-        out, who = [], c.name if c else ""
+        # by address: the validator takes a name such as parse_line for a claim about the function's role
+        out, who = [], f"sub_{c.lo:x}" if c else ""
         first = {ln.split(":", 1)[0]: ln for ln in reversed(record)}
         for line in lines:
             at = line.split(":", 1)[0]
             near = c is None or not line.startswith("0x") or c.lo <= int(at, 16) < c.hi  # else in a part moved away
             said = claim(ev, line, who, near and first.get(at) == line)
             if said is None:
-                out.append(line)
+                if line.startswith(";") and "\n" not in line:
+                    out.append(line)  # a note of maid's own
+                else:
+                    self.n += 1
+                    self.bad.append({"claim": line[:300], "errors": ["not one line of a record"]})
                 continue
             self.n += 1
-            got = self.v.check(said)
+            put = self.marked(said["claim"])
+            if len(put) > 400:
+                said = claim(ev, line, who, bool("addr" in said["cites"][0]), 400 - (len(put) - len(said["claim"])))
+                put = self.marked(said["claim"])
+            got = self.v.check(said | {"claim": put})
             if got.ok:
                 out.append(f"{at}: {said['claim'][len(who) + 2 if who else 0:]}")
             else:
@@ -100,23 +123,32 @@ def describe(con: sqlite3.Connection, b, seconds: float = SECONDS) -> tuple[dict
     t0 = time.monotonic()
     lib = set(getattr(b, "go_library", None) or getattr(b, "library", None) or ()) | _covered(con)
     p, cs = contracts.compute(b, t0 + 0.6 * seconds, lib)
-    checked = replay.check_all(p, cs, t0 + 0.8 * seconds)
+    checked = replay.check_all(p, cs, t0 + 0.75 * seconds)
     wrong = {lo: r.wrong[0] for lo, r in checked.items() if r.wrong}
     good = [c for c in cs if c.lo not in wrong]
-    out = outside.compute(b, p, good)
+    out = outside.compute(b, p, good, t0 + 0.85 * seconds)
     store = EvidenceStore(con, b.sha256)
-    shown = _Shown(Validator(store, b.known_names()))
+    shown = _Shown(Validator(store, b.known_names()), b.known_names())
     rows, count = [], Counter()
-    for c in good:
+    rank = {f.lo: k for k, f in enumerate(p.order)}
+    for c in sorted(good, key=lambda c: rank.get(c.lo, len(rank))):  # main first, then the smallest
         if c.lo in lib:
             continue
+        if c.lines and time.monotonic() - t0 > 1.2 * seconds:
+            c.lines, p.skipped[c.lo] = [], "out of time"
         if not c.lines:
             count["not read"] += 1
             continue
         count["part" if c.part_of is not None else "contract"] += 1
         r = checked.get(c.lo) or replay.Checked()
         ev = store.put(TOOL, contracts.VERSION, {"addr": c.lo}, "\n".join(c.lines), {**c.as_dict(), "paths": r.paths}, c.lo, c.hi)
+        before = len(shown.bad)
         lines = shown(ev, c.lines, c.lines, c)
+        gone = len(shown.bad) - before
+        if gone:
+            lines = [ln for ln in lines if not ln.startswith("; nothing is left out")]
+            lines.append(f"; {gone} line{'s' if gone > 1 else ''} left out: maid's own check did not pass {'them' if gone > 1 else 'it'}")
+            c.known = dict.fromkeys(c.known, False)
         count["full"] += c.full
         count["replayed"] += r.paths > 0
         rows.append(("func", c.lo, c.name, ev, {"hi": c.hi, "lines": lines, "known": c.known, "full": c.full, "paths": r.paths,

@@ -73,12 +73,69 @@ class Steps:
     """Instructions and branch conditions symex.Executor leaves unknown: stepping them there would change
     what records made from it say, and with them what a model is shown."""
 
+    kept = None  # contracts.Program.kept: the registers a function of the program leaves as they are
+    own = None  # contracts.Program.own: the program's function at an address
+
+    def _call(self, s, ins, target, at: int) -> X:
+        """A function of the program that never writes a register its caller could lose in it is known not to by
+        the compiler too, which then keeps values there over the call (gcc's -fipa-ra)."""
+        ret = super()._call(s, ins, target, at)
+        if target is not None and self.own is not None and self.own(target) is not None:
+            s.calls[-1].noreturn = False  # its name may be that of a library function, err, that ends the program
+        for r in self.kept(target) if self.kept is not None and target is not None else ():
+            s.regs[r] = s.calls[-1].regs[r]
+        return ret
+
     def step(self, s, ins, lo: int, hi: int, case):
         mn = sx._MN.get(ins.mnemonic)
+        if mn in ("mul", "imul") and ins.op_count == 1 and self.width(ins, 0) == 64:
+            a, b = s.regs["rax"], self.get(s, ins, 0, 64)
+            self.setr(s, ix.Register.RAX, sx.mul(a, b), ins.ip)
+            self.setr(s, ix.Register.RDX, sx.mulh("umulh" if mn == "mul" else "smulh", a, b), ins.ip)
+            s.flags = None
+            return None
+        if mn in ("div", "idiv") and self.width(ins, 0) == 64:
+            a, top = s.regs["rax"], s.regs["rdx"]
+            if top is (C(0, 64) if mn == "div" else sx.shift("ashr", a, C(63, 64))):  # what cqo leaves: a on its own
+                b, kind = self.get(s, ins, 0, 64), "u" if mn == "div" else "s"
+                self.setr(s, ix.Register.RAX, X(f"{kind}div", (a, b), 64), ins.ip)
+                self.setr(s, ix.Register.RDX, X(f"{kind}rem", (a, b), 64), ins.ip)
+                s.flags = None
+                return None
+        if mn in ("adc", "sbb") and ins.op_count == 2:
+            w = self.width(ins, 0)
+            a, b = self.get(s, ins, 0, w), self.get(s, ins, 1, w)
+            b = b if b.w == w else sx.ext("sext", b, w) if b.w < w else sx.trunc(b, w)
+            carry = sx.ext("zext", self.cond(s, "b"), w)
+            r = sx.add(sx.add(a, b), carry) if mn == "adc" else sx.sub(sx.sub(a, b), carry)
+            self.put(s, ins, 0, r)
+            s.flags = ("other", a, None, r)
+            return None
         if mn == "bt" and not (ins.op0_kind == ix.OpKind.MEMORY and ins.op1_kind == ix.OpKind.REGISTER):
             w = self.width(ins, 0)  # one bit of a value, in the carry
             a, n = self.get(s, ins, 0, w), self.get(s, ins, 1, w if ins.op1_kind == ix.OpKind.REGISTER else 8)
             s.flags = ("bit", a, n, sx.trunc(sx.shift("lshr", a, sx.trunc(n, w)), 1))
+            return None
+        if mn in ("rorx", "shlx", "shrx", "sarx"):  # the BMI2 forms: a register of their own, no flags
+            w = self.width(ins, 0)
+            a = self.get(s, ins, 1, w)
+            if mn == "rorx":
+                k = ins.immediate(2) % w
+                r = sx.bitop("or", sx.shift("lshr", a, C(k, w)), sx.shift("shl", a, C(w - k, w))) if k else a
+            else:
+                r = sx.shift({"shlx": "shl", "shrx": "lshr", "sarx": "ashr"}[mn], a, self.get(s, ins, 2, 8))
+            self.put(s, ins, 0, r)
+            return None
+        if mn in ("andn", "blsr", "blsi", "blsmsk"):
+            w = self.width(ins, 0)
+            a = self.get(s, ins, 1, w)
+            if mn == "andn":
+                r = sx.bitop("and", sx.bitop("xor", a, C(-1, w)), self.get(s, ins, 2, w))
+                s.flags = ("logic", r, r, r)
+            else:
+                r = sx.bitop("xor" if mn == "blsmsk" else "and", a, sx.sub(C(0, w), a) if mn == "blsi" else sx.sub(a, C(1, w)))
+                s.flags = ("other", a, None, r)
+            self.put(s, ins, 0, r)
             return None
         if mn in ("rol", "ror") and ins.op_count == 2 and ins.op1_kind == ix.OpKind.IMMEDIATE8:
             w = self.width(ins, 0)
@@ -97,6 +154,11 @@ class Steps:
         elif s.flags is not None and s.flags[0] == "other" and mn in ("inc", "dec", "neg"):
             _, a, _, r = s.flags  # as if a had been compared with 1, -1; 0 with a
             s.flags = ("sub", C(0, a.w), a, r) if mn == "neg" else ("step", a, C(1 if mn == "dec" else -1, a.w), r)
+        elif s.flags is not None and s.flags[0] == "other" and mn in ("shl", "sal", "shr", "sar"):
+            _, a, _, r = s.flags
+            k = (ins.immediate(1) if ins.op_count > 1 and ins.op1_kind == ix.OpKind.IMMEDIATE8 else 1) & (63 if a.w == 64 else 31)
+            if ins.op_count == 1 or ins.op1_kind == ix.OpKind.IMMEDIATE8 and 0 < k <= a.w:  # the last bit moved out
+                s.flags = ("shift", a, C(a.w - k if mn in ("shl", "sal") else k - 1, a.w), r)
         return got
 
     def cond(self, s, cc: str) -> X:
@@ -104,6 +166,10 @@ class Steps:
         f = s.flags
         if f is not None and f[0] == "bit":
             return f[3] if cc == "b" else sx.lnot(f[3]) if cc == "ae" else self.fresh("flags", 1)
+        if f is not None and cc in ("b", "ae", "be", "a") and (f[0] == "shift" or f[0] == "add" and f[2].op != "c"):
+            c = sx.trunc(sx.shift("lshr", f[1], f[2]), 1) if f[0] == "shift" else sx.cmp("ult", f[3], f[1])
+            c = c if cc in ("b", "ae") else sx.lor(c, sx.cmp("eq", f[3], C(0, f[3].w)))
+            return c if cc in ("b", "be") else sx.lnot(c)
         if f is not None and f[0] in ("step", "add") and cc not in ("e", "ne", "s", "ns") and f[2].op == "c":
             kind, a, b, _r = f
             w, k = a.w, b.a[0]
@@ -168,6 +234,7 @@ class Exec(Steps, values._Dated):
         s.mem = keep + [last]
 
     def _call(self, s, ins, target, at: int) -> X:
+        slot = self.get(s, ins, 0, self.bits) if ins.op_count and ins.op_kind(0) == ix.OpKind.MEMORY else None  # before rax is its result
         ret = super()._call(s, ins, target, at)
         c = s.calls[-1]
         sp, w = s.regs["rsp"], self.bits // 8
@@ -181,7 +248,7 @@ class Exec(Steps, values._Dated):
             stack.append(v)
         through = None
         if target is None and c.name is None:
-            through = self.get(s, ins, 0, self.bits) if ins.op_kind(0) == ix.OpKind.MEMORY else \
+            through = slot if slot is not None else \
                 c.regs.get(sx._REGNAME.get(ix.RegisterInfo(ins.op_register(0)).full_register)) \
                 if ins.op_kind(0) == ix.OpKind.REGISTER else None
         self.sites[at] = Site(at, target, c.name, c.args, through, stack, ins.flow_control in (
@@ -329,7 +396,17 @@ def body(b, f, names, noreturn=frozenset(), parts: list[tuple[int, int]] = ()) -
         return post[::-1]
 
     out.order = walk(f.lo)
-    rest = [s for s in starts if s not in seen]
+    # What a compiler leaves after a call that never returns (the jump of `die(...); break;`) nothing runs: it is
+    # no way into the block it jumps to. It is only ruled out where no other way could hide.
+    plain = b.format.startswith("ELF") and not b.from_segments and not any(i.flow == "ijump" for i in insns) \
+        and not any(x.name == ".gcc_except_table" for x in b.sections)
+    prev = {i.addr: p for p, i in zip(insns, insns[1:])}
+
+    def dead(s: int) -> bool:
+        return plain and s not in foreign and s in prev and prev[s].end == s and prev[s].flow != "ret" \
+            and all(x.flow in ("jump", "cjump") for x in xr.get(s, ()))
+
+    rest = [s for s in starts if s not in seen and not dead(s)]
     for s in rest:
         if s in seen or all(i.pad for i in blocks[s].insns):
             continue
@@ -446,7 +523,7 @@ def _allowed(conds: list, t: X, name: str, limit: int) -> list[int] | None:
             continue
         tests.append(c)
         consts |= {k.a[0] & sx.mask(w) for k in ks if k.op in ("c", "lin")}
-    if not tests:
+    if not tests or len(consts) > 24:  # that many take long to tell apart, and leave more than a few values
         return None
     # where a comparison of t plus one constant with another can change: between two such points it does not
     ends = sorted({v & sx.mask(w) for a in consts for b in consts for d in (-1, 0, 1) for v in (a - b + d, b - a + d, a + b + d, -a - b + d)}
@@ -552,24 +629,39 @@ def spread(way: list[tuple[object, int]]) -> list[list[tuple[object, int]]]:
     return out
 
 
-def lowest(x: X, w: int) -> X:
+def _bare(x: X) -> tuple[X, list]:
+    """(what x is made from by changes of width and constant shifts alone, those changes)."""
+    wrap = []
+    while x.op in ("trunc", "zext", "sext") or x.op in ("shl", "lshr", "ashr") and x.a[1].op == "c":
+        wrap.append((x.op, x.w if len(x.a) == 1 else x.a[1]))
+        x = x.a[0]
+    return x, wrap
+
+
+def lowest(x: X, w: int, memo: dict[X, X] | None = None) -> X:
     """The low w bits of x, without what never reaches them: a byte moved into the bottom of a register
-    leaves the register's old upper part in the expression."""
+    leaves the register's old upper part in the expression. memo: parts done already for this w; a hash
+    function's value holds the same parts many times over, and going through each again never ends."""
     if x.w <= w or x.op in ("s", "c"):
         return sx.trunc(x, w)
+    memo = {} if memo is None else memo
+    if x in memo:
+        return memo[x]
     a = x.a
     if x.op in ("zext", "sext"):
-        return lowest(a[0], w) if a[0].w >= w else sx.ext(x.op, a[0], w)
-    if x.op == "trunc":
-        return lowest(a[0], w)
-    if x.op in ("and", "or", "xor"):
-        return sx.bitop(x.op, lowest(a[0], w), lowest(a[1], w))
-    if x.op == "lin":
+        out = lowest(a[0], w, memo) if a[0].w >= w else sx.ext(x.op, a[0], w)
+    elif x.op == "trunc":
+        out = lowest(a[0], w, memo)
+    elif x.op in ("and", "or", "xor"):
+        out = sx.bitop(x.op, lowest(a[0], w, memo), lowest(a[1], w, memo))
+    elif x.op == "lin":
         out = sx.C(a[0], w)
         for t, k in a[1]:
-            out = sx.add(out, sx.mul(lowest(t, w), sx.C(k, w)))
-        return out
-    return sx.trunc(x, w)
+            out = sx.add(out, sx.mul(lowest(t, w, memo), sx.C(k, w)))
+    else:
+        out = sx.trunc(x, w)
+    memo[x] = out
+    return out
 
 
 def demand(flow: Flow, values) -> dict[str, int]:
@@ -626,6 +718,7 @@ class Flow:
         self.same: dict[X, X] = {}  # a meeting where every way brings one value -> that value
         self._needed: dict[int, list] = {}
         self._roots: dict[X, set[tuple]] = {}
+        self._cycles: set[str] | None = None
         self._solve()
 
     # ---------------------------------------------------------------- the fixed point
@@ -715,13 +808,14 @@ class Flow:
             if k not in nmem:
                 ch = True
                 continue
-            name = f"?{sx.show(k[0])}:{k[1]}~{t:#x}"
+            name = f"?{sx.show(k[0]).replace(':', '.')}/{k[1]}~{t:#x}"  # no colon: symex reads that as fs:[...]
             if v is nmem[k] or v.op == "s" and v.a[0] == name:
                 omem[k] = v
             else:
                 omem[k], ch = S(name, k[1] * 8), True
         if flags is not None and flags != nflags:
-            flags, ch = None, True
+            alone = len(self.bd.blocks[t].preds) == 1 and t != self.bd.f.lo and t not in self.bd.orphans
+            flags, ch = nflags if alone else None, True  # one way in: not two values, a later round's
         return (out, omem, flags) if ch else None
 
     def _solve(self) -> None:
@@ -973,40 +1067,53 @@ class Flow:
     # ---------------------------------------------------------------- where a value comes from
     def expand(self, v: X, limit: int = 24) -> list[tuple[X, list[tuple[int, int]] | None]] | None:
         """The values v may be where ways met, each with the joins (from, to) it came through, once for each
-        such path. When there are too many paths, each value once and no path; None when that is too many too."""
+        such path. No path either for a value a loop carries: it may be from an earlier time round, when other
+        conditions held. When there are too many paths, each value once and no path; None when that is too
+        many too."""
         got = self._expand(v, limit, True)
         if got is None:
             got = self._expand(v, limit, False)
             got = got and [(x, None) for x in {x: 1 for x, _ in got}]
         return got
 
-    def _expand(self, v: X, limit: int, every: bool) -> list[tuple[X, list[tuple[int, int]]]] | None:
-        out: list = []
-        seen: set[str] = set()
+    def _carried(self) -> set[str]:
+        """Meetings that a loop brings back to themselves."""
+        if self._cycles is None:
+            def after(n: str) -> list[str]:
+                return [b.a[0] for _, y in self.meet[n] if (b := _bare(y)[0]).op == "s" and b.a[0] in self.meet]
+            self._cycles = {n for c in components(list(self.meet), after) for n in c if len(c) > 1 or n in after(n)}
+        return self._cycles
 
-        def go(x: X, path: list) -> bool:
-            base, wrap = x, []
-            while base.op in ("trunc", "zext", "sext") or base.op in ("shl", "lshr", "ashr") and base.a[1].op == "c":
-                wrap.append((base.op, base.w if len(base.a) == 1 else base.a[1]))
-                base = base.a[0]
+    def _expand(self, v: X, limit: int, every: bool) -> list[tuple[X, list[tuple[int, int]] | None]] | None:
+        out: dict = {}
+        seen: set[str] = set()
+        steps = 0
+
+        def go(x: X, path: list | None) -> bool:
+            nonlocal steps
+            steps += 1
+            if steps > 40 * limit + 400:
+                return False
+            base, wrap = _bare(x)
             if base.op == "s" and base.a[0] in self.meet:
                 n = base.a[0]
                 if n in seen:
                     return True
                 seen.add(n)
                 t = int(n.rsplit("~", 1)[1], 16)
+                loop = path is None or n in self._carried()
                 for p, y in self.meet[n]:
                     for op, w in reversed(wrap):
                         y = sx.shift(op, y, w) if isinstance(w, X) else sx.trunc(y, w) if op == "trunc" else sx.ext(op, y, w) if y.w <= w else sx.trunc(y, w)
-                    if not go(y, path + ([(p, t)] if p is not None else [])):
+                    if not go(y, None if loop else path + ([(p, t)] if p is not None else [])):
                         return False
                 if every:
                     seen.remove(n)
                 return True
-            out.append((x, path))
+            out.setdefault((x, None if path is None else tuple(path)), None)
             return len(out) <= limit
 
-        return out if go(v, []) else None
+        return [(x, path if path is None else list(path)) for x, path in out] if go(v, []) else None
 
     def roots(self, v: X) -> set[tuple]:
         got = self._roots.get(v)

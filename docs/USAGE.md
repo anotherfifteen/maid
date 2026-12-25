@@ -285,7 +285,9 @@ maid spec path/to/file --db out/maid.db    # add it to a finished run; then `mai
 ```
 
 Reading a contract: `argN` is the Nth argument, `dword[a]` the 4 bytes at address a, `f(x)` the result of that
-call. "only when" lists conditions every way to that line has passed. They are necessary, not always enough:
+call, `old x` what x held when it was read, before the function may have changed it. A byte or word is unsigned
+unless the line says "signed byte"; for 4 and 8 bytes the operator says it (`<u`, `/u`, `>>u` are unsigned).
+"only when" lists conditions every way to that line has passed. They are necessary, not always enough:
 others may be missing where maid could not put them in words. The last line says for which of inputs, outputs and
 effects nothing was left out. Limits: x86-64 only; not Go, which passes arguments its own way; a function that
 returns two registers at once shows the first; at most two minutes (`--seconds`), the biggest functions last.

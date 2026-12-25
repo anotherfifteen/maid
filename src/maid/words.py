@@ -1,7 +1,10 @@
 """Values and conditions of one function as a reader of C would write them, for contracts.py.
 
 A value is an expression over the function's inputs (symex.py): `rdi0` is written arg1, a read from memory
-`dword[arg1 + 8]`, a call's result by the call, `strlen(arg1)`. Three things have no such name and get one,
+`dword[arg1 + 8]`, a call's result by the call, `strlen(arg1)`. A byte or word is unsigned unless it says
+signed; 4 and 8 bytes are written alike either way, and the operator says which it is (`<u`, `/u`, `>>u`).
+A variable is what it is at the place the line speaks of; one read before something that may have changed
+it is "old x". Three things have no such name and get one,
 with a line that says what it is: a long or repeated call's result (r1), a value that ways through the code
 bring differently (v1 is 0 or 5), and one that changes in a loop (v1 is arg1, then v1 + 1).
 
@@ -16,7 +19,7 @@ import re
 from . import libsigs
 from . import symex as sx
 from .binary import escape
-from .dataflow import In, Site, Ways, demand, lowest, reduce, simplest, spread, stack_base
+from .dataflow import In, Site, Ways, lowest, reduce, simplest, spread, stack_base
 from .inventory import function_starting
 from .symex import S, X
 
@@ -34,6 +37,15 @@ _MARK = re.compile("\x01([rv])([0-9a-f]+)\x02")
 _CALL_MARK = re.compile("\x03([0-9a-f]+)\x04")
 _CHARS = frozenset("getopt getopt_long getopt_long_only getc fgetc getchar _IO_getc getc_unlocked fgetc_unlocked getchar_unlocked "
                    "__uflow tolower toupper".split())
+# arguments of library functions that are plain numbers of 4 bytes or sizes: never an address
+INTS = {k: {int(c) for c in v} for k, v in (r.split(":") for r in """exit:0 _exit:0 _Exit:0 close:0 dup:0 dup2:01 read:0 write:0
+open:1 lseek:0 fsync:0 ftruncate:0 fchmod:0 fchown:0 fstat:0 isatty:0 tcgetattr:0 tcsetattr:01 ioctl:0 fcntl:01 fdopen:0 signal:0
+kill:01 raise:0 sleep:0 usleep:0 alarm:0 umask:0 putchar:0 fputc:0 putc:0 ungetc:0 toupper:0 tolower:0 strerror:0 error:01 err:0
+errx:0 warnc:0 socket:012 bind:0 listen:01 accept:0 connect:0 send:0 recv:0 sendto:0 recvfrom:0 shutdown:01 setsockopt:012
+strchr:1 strrchr:1 memchr:1 memset:1 abs:0 srand:0 htonl:0 htons:0 ntohl:0 ntohs:0 waitpid:02 fseek:2 getopt:0 getopt_long:0
+gai_strerror:0""".split())}
+_SIZES = {k: {int(c) for c in v} for k, v in (r.split(":") for r in """malloc:0 calloc:01 realloc:1 fgets:1 fread:12 fwrite:12
+read:2 write:2 memcpy:2 memmove:2 memset:2 memcmp:2 strncmp:2 strncpy:2 snprintf:1 vsnprintf:1""".split())}
 
 
 def peel(x: X) -> X:
@@ -95,26 +107,13 @@ class Words:
         self.named_calls: dict[int, str] = {}  # call site -> its result's name
         self._busy: set[int] = set()
         self._seen_calls: dict[str, set[int]] = {}
-        self._widths: dict[str, int] = {}
-        self.need = self._needed()
-        self.stores: dict[X, list] = {}
-        for m in x.mem:
-            if m.write:
-                self.stores.setdefault(m.addr, []).append(m)
+        self._spans: dict[str, tuple[int, int]] = {}
+        self.need = p.needs(x)  # which bits of each name anything this function does depends on
+        self.changes = p.changes(x)
+        self._old: dict[tuple[str, int, int], bool] = {}
+        self._ways_to: dict[tuple[int, int], tuple[frozenset[int], bool]] = {}
         for c in sorted(self.sites.values(), key=lambda c: c.at):
             self._seen_calls.setdefault(self.callee(c), set()).add(c.at)
-
-    def _needed(self) -> dict[str, int]:
-        """Which bits of each name anything this function does depends on."""
-        x, vs = self.x, []
-        for m in x.mem:
-            vs += [m.addr] + ([m.value if isinstance(m.value, X) else m.value[2]] if m.value is not None else [])
-        vs += [v for _, v, _ in x.rets]
-        for c, _ in self.flow.edge.values():
-            vs.append(c.value if isinstance(c, In) else c)
-        for c in self.sites.values():
-            vs += c.args[:self.p.takes(c)[0] or 0] + c.stack + ([c.through] if c.through is not None else [])
-        return demand(self.flow, vs)
 
     def bits(self, n: str, w: int) -> int:
         """How many low bits of a meeting matter: 8, 16, 32 or all."""
@@ -134,14 +133,19 @@ class Words:
 
     # ------------------------------------------------ constants and places
     def number(self, v: int, w: int, char: bool = False) -> str:
-        s = sx.signed(v, w) if w > 1 else v
+        s = sx.signed(v, w) if w >= 32 else v
         if char and 0x20 <= s < 0x7F:
             return "'" + (chr(s) if chr(s) not in "'\\" else "\\" + chr(s)) + "'"
         if char and s in (9, 10, 13, 0):
             return {9: "'\\t'", 10: "'\\n'", 13: "'\\r'", 0: "'\\0'"}[s]
         if -65536 < s < 10000:
             return str(s)
-        return f"{s:#x}" if s >= 0 or w < 32 else f"{v:#x}"
+        return f"{s:#x}" if s >= 0 else f"{v:#x}"
+
+    @staticmethod
+    def signed_number(v: int) -> str:
+        """A number beside an operator that takes it as signed."""
+        return str(v) if abs(v) < 10000 or -1000000 < v < 0 else f"{v:#x}"
 
     def place(self, a: int) -> str:
         """A fixed address as a name: optind, data_4060."""
@@ -154,7 +158,7 @@ class Words:
         return g.name if g is not None else f"data_{a:x}"
 
     def fixed(self, v: int, w: int) -> bool:
-        return w >= 32 and v >= 0x400 and (v in self.addrs or not self.p.pie and w == 64) and self.b.section_for(v) is not None
+        return w == 64 and v >= 0x400 and (v in self.addrs or not self.p.pie) and self.b.section_for(v) is not None
 
     def const(self, v: int, w: int, char: bool = False) -> str:
         if self.fixed(v, w):
@@ -184,7 +188,7 @@ class Words:
     def wrap(t: str) -> str:
         """t in brackets when it has an operator outside its own brackets and strings."""
         depth, quiet, k = 0, False, 0
-        bare = _LITERAL.sub('""', t.removeprefix("old "))
+        bare = _LITERAL.sub('""', t).replace("old ", "").replace("signed byte[", "byte[").replace("signed word[", "word[")
         for k, ch in enumerate(bare):
             if ch in "([":
                 depth += 1
@@ -194,28 +198,105 @@ class Words:
                 quiet = True
         return f"({t})" if quiet and not bare.startswith("16 bytes[") else t
 
-    def width(self, x: X, seen: frozenset = frozenset()) -> int:
-        """How many low bits of x can be anything but a copy of the sign or zero."""
-        if x.op in ("zext", "sext"):
-            return self.width(x.a[0], seen)
-        if x.op == "trunc":
-            return min(x.w, self.width(x.a[0], seen))
-        if x.op == "c":
-            v = sx.signed(x.a[0], x.w) if x.w > 1 else x.a[0]
-            return 8 if -128 <= v < 256 else 16 if -32768 <= v < 65536 else x.w
-        if x.op == "s" and x.a[0] in self.flow.meet:
-            n = x.a[0]
-            if n in seen:
-                return 1
-            if n not in self._widths:
-                k = self.bits(n, x.w)
-                rows = [self.width(lowest(y, k), seen | {n}) for _, y in self.flow.meet[n]]
-                w = min(k, max(rows, default=x.w))
-                if seen:
-                    return w
-                self._widths[n] = w
-            return self._widths[n]
-        return x.w
+    def span(self, x: X) -> tuple[int, int]:
+        """The least and the greatest number the words for x can stand for: from 0 for a byte or a word, signed
+        for 4 and 8 bytes. A value that wraps round can be any."""
+        op, a, w = x.op, x.a, x.w
+        every = (0, sx.mask(w)) if w < 32 else (-(1 << (w - 1)), (1 << (w - 1)) - 1)
+        if op == "c":
+            v = sx.signed(a[0], w) if w >= 32 else a[0]
+            return v, v
+        if op == "s":
+            if a[0] not in self.flow.meet:
+                return every
+            if a[0] not in self._spans:
+                self._meet_spans(x)
+            return self._spans[a[0]]
+        if op == "zext":
+            lo, hi = self.span(a[0])
+            return (lo, hi) if lo >= 0 else (0, sx.mask(a[0].w))
+        if op == "sext":
+            lo, hi = self.span(a[0])
+            half = 1 << (a[0].w - 1)
+            return (lo, hi) if hi < half else (-half, half - 1)
+        got = None
+        if op == "trunc":
+            got = self.span(a[0])
+        elif op == "and":
+            tops = [hi for lo, hi in map(self.span, a) if lo >= 0]
+            got = (0, min(tops)) if tops else None
+        elif op in ("lshr", "ashr") and a[1].op == "c" and a[1].a[0]:
+            lo, hi = self.span(a[0])
+            if op == "lshr" and lo < 0:
+                lo, hi = 0, sx.mask(w)
+            got = (lo >> a[1].a[0], hi >> a[1].a[0]) if op == "lshr" or w >= 32 else None
+        elif op == "ite":
+            (p, q), (r, t) = self.span(a[1]), self.span(a[2])
+            got = min(p, r), max(q, t)
+        elif op == "lin":
+            got = self._wide(x)
+        elif op in ("udiv", "urem", "sdiv", "srem"):
+            lo, hi = self.span(a[0] if op[0] == "u" else self._dividend(a[0]))
+            top = max(-lo, hi)
+            got = (0, hi) if lo >= 0 and self.span(a[1])[0] >= 0 else None if op[0] == "u" else (-top, top)
+        return got if got is not None and every[0] <= got[0] and got[1] <= every[1] else every
+
+    def _wide(self, x: X) -> tuple[int, int]:
+        """The span of a sum as if nothing wrapped round."""
+        lo = hi = sx.signed(x.a[0], x.w)
+        for t, c in x.a[1]:
+            c = sx.signed(c, x.w)
+            p, q = sorted(c * k for k in self.span(t))
+            lo, hi = lo + p, hi + q
+        return lo, hi
+
+    def _meet_spans(self, x: X) -> None:
+        """The spans of a meeting and of those that meet in it: each holds all that comes in, starting from
+        nothing and growing until they fit, in few steps."""
+        rows: dict[str, tuple[int, list[X]]] = {}
+        todo = [x]
+        while todo:
+            y = todo.pop()
+            if y.a[0] in rows or y.a[0] in self._spans:
+                continue
+            k = self.bits(y.a[0], y.w)
+            memo: dict = {}
+            rows[y.a[0]] = k, [lowest(v, k, memo) for _, v in self.flow.meet[y.a[0]]]
+            todo += [z for v in rows[y.a[0]][1] for z in sx._walk(v) if z.op == "s" and z.a[0] in self.flow.meet]
+        self._spans.update({n: (0, 0) for n in rows})
+        steps = sorted({0, *(sgn * (1 << b) - (sgn > 0) for b in (7, 8, 15, 16, 31, 32, 63) for sgn in (1, -1))})
+        for turn in range(40):
+            grew = False
+            for n, (k, vs) in rows.items():
+                lo, hi = self._spans[n]
+                got = [self.span(v) for v in vs]
+                p, q = min([lo, *(g[0] for g in got)]), max([hi, *(g[1] for g in got)])
+                if (p, q) != (lo, hi):
+                    if turn > 2:
+                        p = max((s for s in steps if s <= p), default=-(1 << 63)) if p < lo else p
+                        q = min((s for s in steps if s >= q), default=(1 << 63) - 1) if q > hi else q
+                    self._spans[n], grew = (p, q), True
+            if not grew:
+                return
+        self._spans.update({n: (-(1 << 63), (1 << 63) - 1) for n in rows})
+
+    def signed(self, t: str, w: int) -> str:
+        """Words for a byte or word, taken as a signed one."""
+        n = SIZE[w // 8]
+        whole = self.wrap(t) == t
+        if whole and t.startswith(f"({n})"):
+            return f"(signed {t[1:]}"
+        if whole and re.match(rf"(old )?{n}\[", t):
+            return t.replace(f"{n}[", f"signed {n}[", 1)
+        return f"(signed {n}){self.wrap(t)}"
+
+    def _whole(self, y: X) -> bool:
+        """Is what y names 4 bytes, as far as this function uses it, though a register holds 8?"""
+        if y.op != "s":
+            lo, hi = self.span(y)
+            return lo >= -(1 << 31) and hi < 1 << 32
+        n = y.a[0]
+        return n.startswith(("ret@", "?")) and n not in self.flow.meet or self.need.get(n, 0).bit_length() <= 32
 
     def _val(self, x: X, char: bool) -> str | None:
         op, a, w = x.op, x.a, x.w
@@ -223,8 +304,18 @@ class Words:
             return self.const(a[0], w, char)
         if op == "s":
             return self._sym(a[0], w)
-        if op in ("zext", "sext"):
+        if op == "zext":
             return self.val(a[0], char)
+        if op == "sext":
+            y, k = a[0], a[0].w
+            if k >= 32 or self.span(y)[1] < 1 << (k - 1):
+                return self.val(y, char)
+            z = lowest(y.a[0], k) if y.op == "trunc" else y
+            z = y.a[0] if z is y and y.op == "trunc" else z
+            if z.w >= 32 and self.span(z)[0] >= -(1 << (k - 1)) and self.span(z)[1] < 1 << (k - 1):
+                return self.val(z, char)
+            t = self.val(y, char)
+            return None if t is None else self.signed(t, k)
         if op == "trunc":
             y = lowest(a[0], w)
             y = a[0] if y is x else y
@@ -234,8 +325,23 @@ class Words:
                 t = self.atom(y)
                 return None if t is None else f"{t} & 1"
             t = self.val(y, char)
-            # the low half of a register or a result keeps its name; a byte of something wider says so
-            return t if t is None or w >= 32 or self.width(y) <= w else f"({SIZE[w // 8]}){self.wrap(t)}" if w in (8, 16) else None
+            if t is None or w not in (8, 16, 32):
+                return None
+            lo, hi = self.span(y)
+            fits = self._whole(y) if w == 32 else lo >= 0 and hi <= sx.mask(w)
+            return t if fits else f"({SIZE[w // 8]}){self.wrap(t)}"
+        if w in (8, 16) and op in ("lin", "mul", "shl", "xor") and (op != "lin" or not self._fits(x)):
+            t = self.plain(x, char)
+            return t if t is None or op == "xor" and not t.startswith("~") else f"({SIZE[w // 8]})({t})"
+        return self.plain(x, char)
+
+    def _fits(self, x: X) -> bool:
+        lo, hi = self._wide(x)
+        return lo >= 0 and hi <= sx.mask(x.w)
+
+    def plain(self, x: X, char: bool = False) -> str | None:
+        """An operation in words, without saying that a byte or word wraps round."""
+        op, a, w = x.op, x.a, x.w
         if op == "lin":
             return self._divided(x) or self._sum(x)
         if op == "ite":
@@ -249,14 +355,21 @@ class Words:
             return d
         if op in ("sdiv", "udiv", "srem", "urem"):
             p, q = self.atom(self._dividend(a[0])), self.atom(a[1])
-            return None if None in (p, q) else f"{p} {'/' if 'div' in op else '%'} {q}"
+            u = "u" if op[0] == "u" and not all(self.span(k)[0] >= 0 for k in (self._dividend(a[0]), a[1])) else ""
+            return None if None in (p, q) else f"{p} {'/' if 'div' in op else '%'}{u} {q}"
+        if op in ("umulh", "smulh"):  # the upper 64 bits of the 128 a multiplication gives
+            p, q = self.atom(a[0]), self.atom(a[1])
+            u = "u" if op[0] == "u" else ""
+            return None if None in (p, q) else f"({p} *{u} {q}) >>{u} {w}"
         sym = {"and": "&", "or": "|", "xor": "^", "mul": "*", "shl": "<<", "lshr": ">>", "ashr": ">>"}.get(op)
         if sym is None:
             return None
         if op == "xor" and any(k.op == "c" and k.a[0] == sx.mask(w) for k in a):
             p = self.atom(next(k for k in a if not (k.op == "c" and k.a[0] == sx.mask(w))))
             return None if p is None else f"~{p}"
-        p, q = self.atom(a[0]), self.atom(a[1])
+        if op == "lshr" and w >= 32 and self.span(a[0])[0] < 0:
+            sym = ">>u"
+        p, q = self.atom(sx.ext("sext", a[0], 32) if op == "ashr" and w < 32 else a[0]), self.atom(a[1])
         if a[0].op == "c" and op in ("and", "or", "xor", "mul"):
             p, q = q, p
         return None if None in (p, q) else f"{p} {sym} {q}"
@@ -288,7 +401,7 @@ class Words:
 
     def _divided(self, x: X) -> str | None:
         """A division by a constant, which compilers write as a multiplication and shifts: checked on
-        many values, not matched by shape."""
+        many values of either sign, not matched by shape."""
         if x.w not in (32, 64) or x.depth > 16:
             return None
         y = None
@@ -297,29 +410,42 @@ class Words:
                     and k.a[0].a[1][0][1] >= 1 << 28:
                 y = k.a[0].a[1][0][0]
                 break
-        if y is None:
-            return None
-        y = y.a[0] if y.op in ("zext", "sext") else y
-        if y.w != x.w or x.syms() != y.syms():
+            if k.op in ("umulh", "smulh") and k.a[1].op == "c":
+                y = k.a[0]
+                break
+        while y is not None and (y.op in ("zext", "sext") or y.op == "lshr" and y.a[1].op == "c" and x.w == 64):
+            y = y.a[0]  # an even divisor's twos are shifted out first
+        if y is None or y.w not in (32, 64) or y.w > x.w or x.syms() != y.syms():
             return None
         e = sx.subst(x, {y: S("divided", y.w)})
         name = self.atom(y)
         if e.syms() != {"divided"} or name is None:
             return None
+        w = y.w
 
         def at(v: int) -> int:
-            return sx.signed(sx.ev(e, sx.Env(1, {"divided": v & sx.mask(64)})), x.w)
+            return sx.ev(e, sx.Env(1, {"divided": v & sx.mask(w)}))
 
-        big, rng = (1 << (x.w - 2)) - 1, random.Random(1)
+        big, rng = (1 << (w - 2)) - 1, random.Random(1)
         tests = [0, 1, 2, 3, 5, 7, 9, 10, 11, 59, 60, 99, 100, 101, 1000, 12345, big, big - 1, big - 77] + \
-            [rng.randrange(1 << (x.w - 2)) for _ in range(40)]
+            [rng.randrange(1 << (w - 2)) for _ in range(40)]
+        below = [] if self.span(y)[0] >= 0 else [-v for v in tests if v] + [-(1 << (w - 1))]
+
+        def says(op: str, f) -> str | None:
+            """f gives the magnitude for a magnitude: the operator, when it holds for every value tried."""
+            if any(at(v) != f(v) for v in tests):
+                return None
+            if all(at(v) == -f(-v) & sx.mask(x.w) for v in below):
+                return op
+            return op + "u" if all(at(v) == f(v & sx.mask(w)) for v in below) else None
+
         q = at(big)
-        for d in ((round(big / q) + k for k in (0, -1, 1)) if q > 0 else ()):
-            if d > 1 and all(at(v) == v // d for v in tests):
-                return f"{name} / {d}"
+        for d in ((round(big / q) + k for k in (0, -1, 1)) if 0 < q <= big else ()):
+            if d > 1 and (o := says("/", lambda v: v // d)):
+                return f"{name} {o} {d}"
         for d in range(2, 1001):  # a remainder: x - x / d * d
-            if at(d) == 0 and at(d - 1) == d - 1 and at(d + 1) == 1 and all(at(v) == v % d for v in tests):
-                return f"{name} % {d}"
+            if at(d) == 0 and at(d - 1) == d - 1 and at(d + 1) == 1 and (o := says("%", lambda v: v % d)):
+                return f"{name} {o} {d}"
         return None
 
     def _sym(self, n: str, w: int) -> str | None:
@@ -343,19 +469,45 @@ class Words:
         return None
 
     def then(self, v: X, blk: int, at: int) -> X:
-        """v as it is said at one place: a variable read earlier and written since is "old x" there."""
-        sub = {}
-        for k in sx._walk(v):
-            if k.op != "s" or k.a[0] not in self.ex.loads:
-                continue
-            a, _, read = self.ex.loads[k.a[0]]
-            b0 = self.x.owner.get(read)
-            for m in self.stores.get(a, ()):
-                if b0 is not None and m.at != at and (read < m.at if m.block == b0 else self.flow.dominates(b0, m.block)) and \
-                        (m.at < at if m.block == blk else self.flow.dominates(m.block, blk)):
-                    sub[k] = S("!" + k.a[0], k.w)
-                    break
+        """v as it is said at one place: what was read from memory that may have changed since is "old x" there."""
+        sub = {k: S("!" + k.a[0], k.w) for k in sx._walk(v) if k.op == "s" and k.a[0] in self.ex.loads and self._stale(k.a[0], blk, at)}
         return sx.subst(v, sub) if sub else v
+
+    def _stale(self, n: str, blk: int, at: int) -> bool:
+        """Can what was read into n have changed on a way from there to the place at in blk?"""
+        key = (n, blk, at)
+        if key not in self._old:
+            self._old[key] = False
+            a, size, read = self.ex.loads[n]
+            b0 = self.x.owner.get(read)
+            got = any(self._stale(k, blk, at) for k in a.syms() if k in self.ex.loads)
+            if not got and b0 is not None and not (a.op == "c" and self.p.fixed_data(a.a[0])):
+                if b0 == blk and read < at:
+                    got = any(b == blk and read < c < at and hits(a, size) for c, b, hits in self.changes)
+                else:
+                    mid, again = self._between(b0, blk)
+                    got = any((b in mid or b == b0 and c > read or b == blk and (c < at or again and c != at)) and hits(a, size)
+                              for c, b, hits in self.changes)
+            self._old[key] = got
+        return self._old[key]
+
+    def _between(self, b0: int, blk: int) -> tuple[frozenset[int], bool]:
+        """(blocks on the ways from b0 to blk that do not come through b0 again, whether blk comes round to itself)."""
+        if (b0, blk) not in self._ways_to:
+            blocks = self.x.body.blocks
+
+            def spread_out(start: int, step: str) -> set[int]:
+                seen, todo = set(), [start]
+                while todo:
+                    for k in getattr(blocks[todo.pop()], step):
+                        if k != b0 and k not in seen and k in blocks:
+                            seen.add(k)
+                            todo.append(k)
+                return seen
+
+            fore, back = spread_out(b0, "succs"), spread_out(blk, "preds")
+            self._ways_to[(b0, blk)] = frozenset(fore & back - {blk}), blk != b0 and blk in back
+        return self._ways_to[(b0, blk)]
 
     def _mark(self, kind: str, n: str) -> str:
         if n not in self._num:
@@ -404,7 +556,9 @@ class Words:
         if sb is not None:
             if sb[0].op == "s" and sb[1] >= 8 and sb[2] and self.b.bitness == 64:
                 k = (sb[1] - 8) // 8 + (1 if self.p.win else len(self.p.regs) + 1)
-                return f"arg{k}"
+                if self.p.win or sb[1] % 8 == 0 and size <= 8 and self.p.counted(self.x):
+                    return f"arg{k}"
+                return f"{w}[stack + {sb[1] - 8:#x}]" if sb[1] > 8 else f"{w}[stack]"
             return f"local_{-sb[1]:x}" if sb[2] and sb[1] < 0 else None
         t = self.val(a)
         if t is None:
@@ -437,7 +591,12 @@ class Words:
             if j >= len(c.args):
                 out.append(self._stacked(c, j - len(c.args)) or "?")
                 continue
-            out.append(self.vague(self.then(c.args[j], blk, c.at), libsigs.CHAR_ARG.get(name) == j))
+            v = self.then(c.args[j], blk, c.at)
+            if v.op == "c" and (j in INTS.get(name, ()) or j in _SIZES.get(name, ())):
+                out.append(self.number(v.a[0] & (sx.mask(32) if j in INTS.get(name, ()) else sx.mask(64)), 32 if j in INTS.get(name, ()) else 64,
+                                       libsigs.CHAR_ARG.get(name) == j))
+                continue
+            out.append(self.vague(v, libsigs.CHAR_ARG.get(name) == j))
         if not sure:
             out.append("...")
         return ", ".join(out)
@@ -452,8 +611,8 @@ class Words:
             ts = list(dict.fromkeys(self.val(y, char) if y.op == "c" else "?" for y, _ in rows))
             if "?" not in ts and None not in ts and len(ts) <= 3 and sum(map(len, ts)) < 110:
                 return " or ".join(ts)
-        t = self.val(v, char)
-        if t is not None:
+        t = self.plain(v, char) if v.w in (8, 16) and v.op in ("lin", "mul", "shl", "xor") else self.val(v, char)
+        if t is not None and len(t) <= MAX_TEXT:
             return t
         sb = stack_base(v)
         if sb is not None and sb[1] < 0:
@@ -516,13 +675,27 @@ class Words:
                 if r:
                     return r
             sym = {("lt", False): "<", ("le", False): "<=", ("lt", True): ">=", ("le", True): ">"}[(op[1:], flip)]
-            ch = self._charish(a) or self._charish(b)
+            ch = any(k.op == "c" and 0x20 <= k.a[0] < 0x7F for k in (a, b)) and (self._charish(a) or self._charish(b))
+            u = op[0] == "u"
+            if a.w < 32 and not u:
+                a, b = sx.ext("sext", a, 32), sx.ext("sext", b, 32)
             if a.op == "c":  # 5 < x reads better as x > 5
                 a, b, sym = b, a, {"<": ">", "<=": ">=", ">=": "<=", ">": "<"}[sym]
+            mark, wide = "", [self._widened(k) for k in (a, b)]
+            if a.w >= 32 and (True in wide or u and min(self.span(a)[0], self.span(b)[0]) < 0):
+                # an unsigned int in a signed comparison of 8 bytes: the same as an unsigned one, or said so
+                mark = "u" if u or min(self.span(a)[0], self.span(b)[0]) >= 0 else ""
             p = self.atom(a)
-            q = self.atom(b) if b.op != "c" or self.fixed(b.a[0], b.w) else self.number(b.a[0], b.w, ch) \
-                if op[0] == "s" or b.a[0] < 1 << (b.w - 1) else f"{b.a[0]:#x}"
-            return None if None in (p, q) else f"{p} {sym}{'u' if op[0] == 'u' else ''} {q}"
+            if b.op != "c" or self.fixed(b.a[0], b.w):
+                q = self.atom(b)
+            else:
+                v = b.a[0] if u else sx.signed(b.a[0], b.w)
+                q = self.number(v, b.w, ch) if 0 <= v < 1 << (b.w - 1) else f"{v:#x}" if v >= 10000 else self.signed_number(v)
+            if None in (p, q):
+                return None
+            if True in wide and not mark:
+                p, q = (f"(unsigned){self.wrap(t)}" if k else t for t, k in zip((p, q), wide))
+            return f"{p} {sym}{mark} {q}"
         if op != "c" and c.w == 1:
             t = self.val(c)
             return None if t is None else f"{self.wrap(t)} {'==' if flip else '!='} 0"
@@ -538,6 +711,8 @@ class Words:
                         or t.op == "zext" and v > sx.mask(y.w) \
                         or t.op == "sext" and sx.signed(v & sx.mask(y.w), y.w) & sx.mask(t.w) != v:
                     return t, v
+                if t.op == "sext" and y.w < 32 and v >> (y.w - 1) & 1:
+                    return t, v  # x == -5 of a signed byte, not 251
                 t, v = y, v & sx.mask(y.w)
                 continue
             if t.op in ("ashr", "lshr") and t.a[1].op == "c" and (y := _shifted(t.a[0], n := t.a[1].a[0])) is not None and \
@@ -552,6 +727,14 @@ class Words:
             if len(terms) != 1 or not k or next(iter(terms.values())) != 1:
                 return t, v
             t, v = lowest(next(iter(terms)), t.w), (v - k) & sx.mask(t.w)
+
+    def _widened(self, x: X) -> bool:
+        """4 bytes taken as unsigned into 8, that would be negative read as signed: the words show only the 4."""
+        while x.op == "zext" and x.a[0].w >= 32:
+            x = x.a[0]
+            if x.op != "zext":
+                return self.span(x)[0] < 0
+        return False
 
     def _equal(self, d: X, sym: str) -> str | None:
         """d == 0, where d is one side of the comparison minus the other."""
@@ -568,6 +751,9 @@ class Words:
             if inner.w == 1 and inner.op != "s" and v in (0, 1):
                 return self.cond(inner, flip=(v == 0) == (sym == "=="))
             t, v = self.solved(t, v)
+            if t.op == "trunc" and t.w < 32 and v < 1 << (t.w - 1) and t.a[0].w >= 32 and \
+                    self.span(t.a[0])[0] >= -(1 << (t.w - 1)) and self.span(t.a[0])[1] <= sx.mask(t.w):
+                t = t.a[0]  # its low byte is v only when it is v
             p = self.atom(t)
             q = self.const(v, t.w) if self.fixed(v, t.w) else self.number(v, t.w, self._charish(t) and v != 0)
             return None if p is None else f"{p} {sym} {q}"
@@ -592,7 +778,7 @@ class Words:
         c &= sx.mask(inner.w)
         lo = -c & sx.mask(inner.w)
         hi = lo + b.a[0] - (0 if incl else 1)
-        if c == 0 or len(terms) != 1 or next(iter(terms.values())) != 1 or hi >= 1 << (inner.w - 1) or lo > hi:
+        if c == 0 or len(terms) != 1 or next(iter(terms.values())) != 1 or hi >= 1 << (inner.w - (inner.w >= 32)) or lo > hi:
             return None
         t = lowest(next(iter(terms)), inner.w)
         p, ch = self.atom(t), self._charish(t)
@@ -628,8 +814,11 @@ class Words:
         if any(at(v) != (v % d == 0) for v in [*range(2 * d + 2), *some, *(v - v % d for v in some)]):
             return None
         low = [-v for v in range(1, 2 * d + 2)] + [v % d - v for v in some]  # below zero, or far above it
-        if all(at(v) == (v % d == 0) for v in low) or all(at(v) == ((v & sx.mask(y.w)) % d == 0) for v in low):
+        signs = self.span(y)[0] < 0
+        if not signs or all(at(v) == (v % d == 0) for v in low):
             return f"{name} % {d} {'!=' if flip else '=='} 0"
+        if all(at(v) == ((v & sx.mask(y.w)) % d == 0) for v in low):
+            return f"{name} %u {d} {'!=' if flip else '=='} 0"
         return None
 
     def _cases(self, c: In) -> str | None:
@@ -694,7 +883,7 @@ class Words:
         for c, at in conds:
             if pins and self._implied(c, at, pins):
                 continue
-            t = self._ways(c) if isinstance(c, Ways) else self.cond(c)
+            t = self._ways(c) if isinstance(c, Ways) else self.cond(self.tested(c, at))
             if at in rows and rows[at] != t:
                 t = None  # one branch passed both ways, in a loop: neither holds throughout
             rows.pop(at, None)
@@ -706,6 +895,13 @@ class Words:
         ways = [w for way in ways for w in spread(way)]
         ways = simplest(ways) if len(ways) <= 24 else ways
         return either([self.texts(w)[-MAX_WHEN:] for w in ways], room)
+
+    def tested(self, c, at: int):
+        """A condition as it is said at the branch that tests it."""
+        blk = self.x.owner.get(at)
+        if blk is None or isinstance(c, Ways):
+            return c
+        return In(self.then(c.value, blk, at), c.cases, c.rest, c.no) if isinstance(c, In) else self.then(c, blk, at)
 
     def _ways(self, c: Ways) -> str | None:
         t = self.any_of(c.ways, 160)
@@ -727,6 +923,8 @@ class Words:
             if self._gone(y):
                 continue
             y = lowest(y, self.bits(name, y.w))
+            if p in self.x.body.blocks and self.x.body.blocks[p].insns:
+                y = self.then(y, p, self.x.body.blocks[p].insns[-1].end)
             s = self.val(y)
             if s is None:
                 sb = stack_base(y)

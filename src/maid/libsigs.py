@@ -89,6 +89,18 @@ __isoc23_strtoll __isoc23_strtoull __stack_chk_fail __fdelt_chk mbrtowc mbtowc m
 fileno gettext dcgettext ngettext strsignal""".split())
 
 # the int argument that is a character
+# write no memory that a program reads by itself: what was read before such a call is still what is there
+ONLY_READS = frozenset("""abort abs access alarm atexit atof atoi atol atoll bcmp calloc chdir chmod chown close closedir creat dup dup2
+err errx error execl execle execlp execv execve execvp exit fchdir fchmod fchown fclose feof ferror fflush fileno flock fnmatch fopen
+fopen64 fdopen fork fprintf fputc fputs fputwc fseek fseeko fsync ftell ftello ftruncate fwrite getegid geteuid getenv getgid getpgrp
+getpid getppid getuid getc fgetc getchar htonl htons isalnum isalpha isatty isdigit isspace kill lchown link listen lseek lseek64 malloc
+memchr memcmp memrchr mkdir mkfifo ntohl ntohs open open64 openat opendir pause pclose perror popen printf putc putchar puts raise rand
+random remove rename rewind rmdir send sendto setenv setgid setlocale setpgid setsid setuid shutdown signal sleep socket srand srandom
+strcasecmp strchr strchrnul strcmp strcoll strcspn strdup strerror strlen strncasecmp strncmp strndup strnlen strpbrk strrchr strspn
+strstr symlink sysconf syslog tcgetpgrp tcsetattr tolower toupper truncate umask ungetc unlink usleep utime utimes vfprintf vprintf
+warn warnx wctomb write __assert_fail __ctype_b_loc __ctype_tolower_loc __ctype_toupper_loc __errno_location __fprintf_chk __printf_chk
+__stack_chk_fail __vfprintf_chk __vprintf_chk _exit _IO_getc _IO_putc dcgettext dgettext gettext bindtextdomain textdomain""".split())
+
 CHAR_ARG = {"putchar": 0, "putc": 0, "fputc": 0, "_IO_putc": 0, "strchr": 1, "strrchr": 1, "memchr": 1, "index": 1, "rindex": 1,
             "ungetc": 0, "putchar_unlocked": 0, "putc_unlocked": 0, "fputc_unlocked": 0, "strchrnul": 1, "memrchr": 1, "getdelim": 2}
 
