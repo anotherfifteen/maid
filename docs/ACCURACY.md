@@ -721,13 +721,42 @@ the source (ceiling), Ghidra's C alone, maid's report with and without Ghidra's 
 baseline (Ghidra plus the same raw model, one function at a time). A per-function key of inputs,
 outputs and effects, written in the sources before any model saw them, gives a coverage figure, and
 the two arms' claims are graded together, blind, with purpose claims scored apart and coverage
-("facets explained") beside the true share, so saying less does not score better. No model run yet: the first round
-(`bench/rebuild/jobs/job-rebuild-v1-9b.sh`, all local, the 9B as rewriter) is queued for the PC.
+("facets explained") beside the true share, so saying less does not score better.
 The cases tell 77 of 96 single-operator mutants of the C programs apart from the original.
 A pre-registered head-to-head (`bench/rebuild/PROTOCOL.md`) compares maid against Ghidra plus the
 same local 9B with a good prompt, at equal token budgets (and a hosted-model arm, built, not run), and
 `bench/rebuild/calib.py` checks the keep score's calibration on these unseen programs against labels
 from their debug builds (ECE, reliability table).
+
+**Results so far** (runs that match the original, of 40 for each of the twelve own programs; interval with programs
+resampled). The scores are in [paper/data/rebuild/](paper/data/rebuild/), as `rebuild.py compare` wrote them, and
+[coverage-history.csv](paper/data/coverage-history.csv) says what each file is. The README's coverage chart is drawn from them.
+
+| rewriter, round | only the name | bare 9B on Ghidra's C | Ghidra's C | report | report and Ghidra's C | source |
+|---|---|---|---|---|---|---|
+| the local 9B, 20 December | 1% | 2% | 6% | 1% | 2% | 45% |
+| Claude Sonnet 5.5, 20 December | 5% | 7% | 19% | 26% | 34% | 100% |
+| Claude Sonnet 5.5, 22 December | 5% | | | 24%, newer reports 19% | | |
+
+- The 9B cannot rebuild from anything, not even from most of the sources, so its round says nothing about the reports. The
+  chart uses Sonnet, and only Sonnet: a stronger rewriter lifts every arm and would look like progress.
+- With Sonnet, the report beats the bare 9B on Ghidra's code by 19 points (95% interval 9 to 32), and adds 16 points
+  (4 to 29) to Ghidra's code. Report against Ghidra's code alone: 8 points (-10 to 21), not shown.
+- The changes of 21 December (`722e0ba`: options, effects, always a whole-program part) did not raise it: -7 points
+  (-18 to 4) against both rounds on the older reports, -6 (-18 to 5) against the one made with the same settings.
+- The two rounds on the same reports of 16 December came out at 26% and 24%.
+- `digest()` shortens a report to 26,000 characters and takes the summary as one line, so one of more than 2,580 characters was left
+  out whole. The lists of 21 December stand in the summary: that version may score lower than it should. How many of the
+  twelve reports this hit has not been counted. Reports with the computed description are shortened line by line.
+- The five real tools are left out: they are too long for one answer, and in both rounds a report did about as well as the name alone
+  (15% and 16%; 18 to 24% and 20%).
+- **Not measured:** reports with the computed description of 25 December (`maid spec`; x86-64, not Go). `bench/rebuild/jobs/PLAN-v4.md` has the
+  arms and the pass bar. An outside review had another model rebuild the eight C programs once from that description
+  and, for five of them, the list of strings: 311 of 320. Scored again here on fresh builds the eight rewrites get the same 311, and `maid spec` at `b056276` writes the same eight
+  descriptions byte for byte. The rewriting was not repeated, was not done by the benchmark's rewriter, and the reviewer had read the one-line
+  summaries of the programs. On those eight, Sonnet got 104 and 100 of 320 from the reports of 16 December.
+
+To add a round, follow the docstring of `scripts/coverage_chart.py`.
 
 ## Iteration 9: conditions, and saying "unsure" (2026-12-22)
 

@@ -66,3 +66,30 @@ def test_the_accuracy_chart_refuses_a_sheet_with_another_sheets_key(tmp_path, mo
     (tmp_path / "s.key.json").write_text(key("It returns 1."))
     with pytest.raises(SystemExit, match="do not hold the same claims"):
         accuracy_chart.claims("s.jsonl", "new")
+
+
+def test_the_coverage_chart_shows_the_rebuild_scores():
+    """docs/paper/data/coverage-history.csv, the scores it names, the charts and the README block agree."""
+    run = subprocess.run([sys.executable, str(ROOT / "scripts" / "coverage_chart.py"), "--check"], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr
+
+
+@pytest.mark.parametrize(("old", "new", "error"), [
+    ("version,12,480,89,", "version,12,480,90,", "holds .*'passed': 89"),  # a count the scores do not bear out
+    ("version,12,480,89,", "outside,12,480,89,", None),
+    ("outside,8,320,311,", "version,8,320,311,", "only an outside check may have fewer"),
+    ("maid's report,Claude Sonnet 5.5,version,12,480,89,", "maid's report,Another model,version,12,480,89,", "one model for all"),
+    (",2026-12-25,b056276,", ",2026-12-21,722e0ba,", "differ in date, new or label"),
+])
+def test_the_coverage_chart_refuses_what_does_not_belong(tmp_path, monkeypatch, old, new, error):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import coverage_chart
+    text = coverage_chart.HISTORY.read_text()
+    assert old in text
+    monkeypatch.setattr(coverage_chart, "HISTORY", tmp_path / "coverage-history.csv")
+    coverage_chart.HISTORY.write_text(text.replace(old, new, 1))
+    if error is None:
+        assert [v["commit"] for v in coverage_chart.collect(coverage_chart.history())["versions"]] == ["6982c3c", "b056276"]
+        return
+    with pytest.raises(SystemExit, match=error):
+        coverage_chart.collect(coverage_chart.history())
