@@ -6,6 +6,8 @@ came from or the mark it got; those go to a key file, opened after the verdicts 
 
 Several runs of one program (arms) are drawn only from tasks that every arm finished: a slower arm that
 meets its time limit finishes fewer functions, and other ones, so its claims would not be comparable.
+A function the knowledge base told any arm about is left out for all of them, and a run that read
+the program's own answers there is refused (kbhistory.told).
 """
 
 from __future__ import annotations
@@ -40,20 +42,32 @@ def claims_of(con: Any) -> tuple[list[dict], set[tuple]]:
 
 def make(runs: list[tuple[str, str, Any]], size: int, seed: int) -> tuple[list[dict], dict, list[str]]:
     """runs: (arm, program, database). Returns the sheet, its key, and what was left out."""
+    from .kbhistory import told
+
     arms = list(dict.fromkeys(a for a, _, _ in runs))
     got = {(a, p): claims_of(con) for a, p, con in runs}
     drawn, reports, notes, rng = [], [], [], random.Random(seed)
+    known: dict[str, set[int]] = {}
+    for a, p, con in runs:
+        why, funcs = told(con)
+        if why:
+            raise ValueError(f"{p} of {a}: {why}, so its claims do not measure maid. Run it again with --kb off")
+        known.setdefault(p, set()).update(funcs)
     for p in dict.fromkeys(p for _, p, _ in runs):
         missing = [a for a in arms if (a, p) not in got]
         if missing:
             notes.append(f"{p}: left out, no run in {', '.join(missing)}")
             continue
         every = set.intersection(*(got[a, p][1] for a in arms))
+        if known[p]:
+            n, every = len(every), {t for t in every if t[1] not in known[p]}
+            notes.append(f"{p}: {n - len(every)} tasks left out: the knowledge base held an earlier finding or your verdict on "
+                         "their functions")
         for a in arms:
             rows, done = got[a, p]
             fair = [r for r in rows if r["_task"] in every]
             if len(done) > len(every):
-                notes.append(f"{p}: {len(done) - len(every)} of {len(done)} tasks of {a} are not finished in every arm; "
+                notes.append(f"{p}: {len(done) - len(every)} of {len(done)} tasks of {a} are left out or not finished in every arm; "
                              f"their {len(rows) - len(fair)} claims are not drawn")
             reports.append({"arm": a, "program": p, "claims": len(rows), "tasks_done": len(done),
                             "stated": sum(r["mark"] != "unsure" for r in fair),  # of the tasks the claims are drawn from

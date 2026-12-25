@@ -21,6 +21,7 @@ OUT="${OUT:-$HOME/Downloads/CLAUDEHOME/maid-eval/ab}"
 ENDPOINT="${MAID_ENDPOINT:-http://127.0.0.1:8080/v1}"
 MODEL="${MAID_MODEL:-qwen3.5-9b}"
 PY="${PYTHON:-python}"
+export MAID_KB=off  # no arm may read what an earlier run learned
 ARMS="${ARMS:-base reason values}"
 SETS="${SETS:-combo heldout}"
 SEEDS="${SEEDS:-1}"

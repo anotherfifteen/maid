@@ -121,6 +121,12 @@ def forbidden_shas() -> set[str]:
     return out
 
 
+def told_of(con: sqlite3.Connection) -> set[str]:
+    """The files a run's knowledge-base matches were read in: their text is in its recorded prompts."""
+    return {s for r in con.execute("SELECT result FROM evidence WHERE tool = 'kb.match'")
+            for m in json.loads(r[0]) or [] if isinstance(m, dict) for s in m.get("shas") or []}
+
+
 _HELD_SOURCES: set[str] | None = None
 
 
@@ -355,6 +361,9 @@ def main(argv=None) -> int:
             if sha in bad:
                 print(f"{out}: this binary is test data only (a hand-graded bank, bench/heldout or a --forbid list)",
                       file=sys.stderr)
+                return 2
+            if told_of(con) & bad:
+                print(f"{out}: its knowledge base told it about a program that is test data only", file=sys.stderr)
                 return 2
             program = f"{os.path.basename(os.path.abspath(corpus))}/{prog}"
             why = held_out(d)

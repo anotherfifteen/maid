@@ -51,7 +51,7 @@ UNCONFINED = frozenset({"serve", "trust", "grant", "audit", "doctor", "sandbox",
 # the `maid trust` actions that parse the file; add, list and remove hash it or read the list
 TRUST_READS = frozenset({"check", "signals"})
 # argparse destinations the confined process may write (a folder, or the folder of a file)
-WRITE_DESTS = frozenset({"out", "db", "runs", "record_dir", "json", "kb"})
+WRITE_DESTS = frozenset({"out", "db", "runs", "record_dir", "json"})
 # the commands that teach the knowledge base, and those that only look things up in it
 KB_WRITERS = frozenset({"kb", "feedback"})
 KB_READERS = frozenset({"run", "worker", "bench", "eval", "compare-agents", "diff"})
@@ -216,7 +216,7 @@ def _paths(args) -> tuple[list[str], list[str]]:
     """(read-only paths, read-write folders) from the parsed command line."""
     ro, rw = [], []
     for dest, v in sorted(vars(args).items()):
-        if dest in WORD_DESTS:
+        if dest in WORD_DESTS or dest == "kb":  # the knowledge base: below
             continue
         vals = v if isinstance(v, list) else [v]
         for x in vals:
@@ -247,9 +247,10 @@ def _paths(args) -> tuple[list[str], list[str]]:
         from .mcp_server import _home
         rw.append(resolve(_home()))
     if args.cmd in KB_WRITERS or args.cmd in KB_READERS:
-        from .kb import path as kb_path
-        kb = resolve(getattr(args, "kb", None) or kb_path())
-        if args.cmd in KB_WRITERS:
+        from .kb import OFF as KB_OFF, path as kb_path
+        named = getattr(args, "kb", None) or kb_path()
+        kb = resolve(named) if named and named != KB_OFF else ""
+        if kb and args.cmd in KB_WRITERS:
             rw.append(os.path.dirname(kb))
         elif os.path.isfile(kb):  # an analysis looks functions up in it; what it writes would be believed later
             ro.append(kb)
