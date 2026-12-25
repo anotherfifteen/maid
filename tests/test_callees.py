@@ -175,6 +175,9 @@ TRUE = [
     ("open_twice", "sub_{} opens the file with the ANSI version CreateFileA."),
     ("open_twice", "sub_{} converts the wide string to UTF-8 with WideCharToMultiByte."),
     ("open_twice", "sub_{} passes the wide path to WideCharToMultiByte."),
+    ("open_twice", "sub_{} calls CreateFileA to open a file containing UTF-16 text."),
+    ("open_twice", "sub_{} calls CreateFileW to open a file whose name list is ANSI text in an ANSI string table."),
+    ("open_twice", "sub_{} calls MultiByteToWideChar and later adds the result to ANSI output."),
     ("screen", "sub_{} calls EnumDisplaySettingsW through the looked-up pointer."),
     ("nap", "sub_{} calls NtDelayExecution."),
     ("setup", 'sub_{} calls GetProcAddress to look up "NtDelayExecution" and stores the pointer.'),
@@ -185,6 +188,8 @@ FALSE = [
     ("open_twice", "MultiByteToWideChar converts the wide string to UTF-8.", "8-bit text to UTF-16"),
     ("open_twice", "sub_{} calls CreateFileA with a wide-character path.", "takes 8-bit"),
     ("open_twice", "sub_{} calls CreateFileW with an ANSI path string.", "takes UTF-16"),
+    ("open_twice", "sub_{} opens the file with the ANSI version CreateFileW.", "takes UTF-16"),
+    ("open_twice", "sub_{} calls CreateFileA, the wide variant.", "takes 8-bit"),
     ("setup", "sub_{} calls NtDelayExecution to pause.", "only as a string"),
     ("note", "sub_{} injects code into another process.", "role injection"),
 ]

@@ -512,16 +512,20 @@ class Validator:
         if len(conv) == 1:
             name = conv.pop()
             into, other, does = _CONVERTS[name]
-            if re.search(_INTO + other + r"\b", text) and not re.search(_INTO + into + r"\b", text):
+            if re.search(r"(?i)\b(?:convert|translat|transform|encod|chang|turn)\w*\b[^.;]{0,80}?" + _INTO[4:] + other + r"\b", text) and not re.search(_INTO + into + r"\b", text):
                 errors.append(f"{name} converts {does}, not the other way round")
         forms = {n for n in API_WORD_RE.findall(text) if text_form(n)}
         if len(forms) == 1 and not CONVERT_NAME_RE.search(text):
             name = forms.pop()
             wrong = _WIDE if name[-1] == "A" else r"(?:8-bit|ANSI|narrow)"
-            m = re.search(r"(?i)\b" + wrong + r"\b(?=[^.;]*\b(?:string|path|name|text|argument|parameter|version|variant|form)s?\b)", text)
+            api, kind = re.escape(name) + r"(?:@iat)?`?", r"[\s-]+(?:version|variant|form)\b"
+            # only the text the function is given, or the letter itself: what an opened file holds is its own matter
+            m = re.search(r"(?i)" + api + r"(?: at 0x[0-9a-f]+)?,? (?:with|on|for|given|takes|taking|passing|using) (?:an? |the |its )?"
+                          + wrong + r"[\s-]+(?:\w+ )?(?:string|path|(?:file ?)?name|argument|parameter)s?\b|"
+                          + wrong + kind + r",? (?:of )?`?" + api + "|" + api + r",? (?:is )?(?:the|an?) " + wrong + kind, text)
             if m and not re.search(r"(?i)\b(?:not|than|instead|converted|converts)\b", text):
-                errors.append(f"{name} takes {'8-bit (ANSI)' if name[-1] == 'A' else 'UTF-16'} text, not {m[0]}: the "
-                              "letter it ends in says so")
+                errors.append(f"{name} takes {'8-bit (ANSI)' if name[-1] == 'A' else 'UTF-16'} text, as its last letter "
+                              f"says, not \"{m[0]}\"")
         code = [structural(ln, r["tool"]) for r in recs if r["tool"] in CODE_TOOLS for ln in r["text"].splitlines()]
         for name in set(CALLED_NAME_RE.findall(STR_RE.sub('""', text))):
             named = re.compile(r"(?<!\w)" + re.escape(name) + r"(?!\w)")
