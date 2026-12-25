@@ -49,6 +49,12 @@ int flag;
 int *alias = &flag;
 NOINLINE void set_flag(void) { flag = 1; }
 NOINLINE void set_alias(void) { *alias = 2; }
+long wide;
+NOINLINE void wide_zero(void) { wide = 0; }
+NOINLINE void wide_byte(void) { ((unsigned char *)&wide)[1] = 2; }
+NOINLINE long wide_get(void) { return wide; }
+NOINLINE long ident(long x) { return x + counter; }
+NOINLINE long low_byte(long x) { return ident((x & ~255L) | 1); }
 NOINLINE int is_upper(int c) { return isupper(c) != 0; }
 NOINLINE int open_as(const char *p, int flags, int mode) { return open(p, flags, mode); }
 NOINLINE int open_read(const char *p) { return open(p, O_RDONLY); }
@@ -65,7 +71,7 @@ int main(int argc, char **argv) {
     char *buf = xmalloc(64);
     int n = no_args() + tail(argc) + three(buf, "x", 3) + interrupted() + would_block() + is_dir(".")
         + count_spaces(argv[0]) + is_quote(argv[0]) + straight(argc) + first_of_name() + (int)get_limit()
-        + (int)wrap7(argc) + (set_flag(), set_alias(), flag) + fill() + is_upper(argc) + open_as("/dev/null", O_RDONLY, 0) + open_read("/dev/null") + through_hook(argc) + after_call(argc) + depth(argc) + ignores(5, 7) + first_only(argc, 9);
+        + (int)wrap7(argc) + (set_flag(), set_alias(), flag) + (wide_zero(), wide_byte(), (int)wide_get()) + (int)low_byte(argc) + fill() + is_upper(argc) + open_as("/dev/null", O_RDONLY, 0) + open_read("/dev/null") + through_hook(argc) + after_call(argc) + depth(argc) + ignores(5, 7) + first_only(argc, 9);
     stop_child(getpid());
     n += open_log("/dev/null");
     if (got_signal) die("signal\n");

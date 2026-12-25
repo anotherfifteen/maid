@@ -242,24 +242,29 @@ def _dest(text: str) -> str | None:
 _SETS = re.compile(rf"^(?:or {_REG}, 0xf{{8}}(?:f{{8}})?|and {_REG}, 0|sbb ({_REG}), \1)$")
 
 
-def _usage(b, ins, partial: bool = False) -> tuple[set[int], set[int]]:
-    """(argument registers read, argument registers written) by one instruction, as indexes into _ARG.
+_HIGH = (ix.Register.AH, ix.Register.BH, ix.Register.CH, ix.Register.DH)
+
+
+def _usage(b, ins, partial: bool = False) -> tuple[dict[int, int], dict[int, int]]:
+    """(argument registers read, argument registers written) by one instruction: index into _ARG -> how
+    many of the register's low bytes (1, 2, 4 or 8; a 4-byte write clears the rest, so it is the whole).
     partial: also count a write that may not happen (cmov), for "what may this code change"."""
     raw = b.read(ins.addr, ins.length)
     dec = ix.Decoder(64, raw, ip=ins.addr)
-    reads, writes = set(), set()
+    reads: dict[int, int] = {}
+    writes: dict[int, int] = {}
     sets = _SETS.match(ins.text)  # `or edx, 0xffffffff`, `sbb eax, eax`: the old value does not matter
     for u in ix.InstructionInfoFactory().info(dec.decode()).used_registers():
         full = ix.RegisterExt.full_register(u.register)
         if full not in _ARG:
             continue
         k = _ARG.index(full)
+        high = u.register in _HIGH  # ch, dh: the second byte alone
+        size = 2 if high else ix.RegisterExt.size(u.register)
         if u.access in _READS and ins.mnemonic != "cpuid" and not sets:  # cpuid reads ecx as a sub-leaf, set or not
-            reads.add(k)
-        # A write to any part counts: after `sete dl`, `or eax, edx` reads no argument, only upper bits the
-        # code then ignores. Counting those reads gave 8 of 252 real-tool functions an argument too many.
-        if u.access in (_ANY_WRITE if partial else _WRITES):
-            writes.add(k)
+            reads[k] = max(reads.get(k, 0), size)
+        if u.access in (_ANY_WRITE if partial else _WRITES) and (partial or not high):
+            writes[k] = max(writes.get(k, 0), size)
     return reads, writes
 
 
@@ -415,14 +420,18 @@ def _arity(b, p: Program, f, name, depth: int = 0) -> int | None:
     p.arity[f.lo] = None  # a cycle: unknown
     code = _insns(b, p, f)
     used: set[int] = set()
+    # Registers read whole after only their low byte or word was written: `sete dl; or eax, edx` reads no
+    # argument (upper bits the code then ignores), `xor dil, dil; or rdi, 1` reads most of one. Not told
+    # apart, so the count is not stated when such a register would raise it.
+    maybe: set[int] = set()
     unclear = _unclear_pushes(code)
-    seen, work, steps = set(), [(f.lo, 0)], 0
+    seen, work, steps = set(), [(f.lo, 0, 0)], 0
     ok = bool(code)
     while work and ok:
-        a, written = work.pop()
-        if (a, written) in seen:
+        a, written, narrow = work.pop()  # written: whole registers, a bit each; narrow: low bytes written, 2 bits each
+        if (a, written, narrow) in seen:
             continue
-        seen.add((a, written))
+        seen.add((a, written, narrow))
         steps += 1
         ins = code.get(a)
         if ins is None or ins.flow in ("ijump", "invalid") or steps > MAX_STEPS:
@@ -430,7 +439,7 @@ def _arity(b, p: Program, f, name, depth: int = 0) -> int | None:
             break
         if written == 0x3F or ins.flow == "ret":
             continue
-        free = [k for k in range(6) if not written >> k & 1]
+        free = [k for k in range(6) if not written >> k & 1 and not narrow >> 2 * k & 3]
 
         def passed(target, nm) -> bool:
             """Counts what a callee reads of the registers still untouched; False when that is unknown."""
@@ -456,7 +465,7 @@ def _arity(b, p: Program, f, name, depth: int = 0) -> int | None:
                 break
             g = function_starting(b, ins.target) if ins.flow == "call" and ins.target is not None else None
             kept = g is not None and not _stub(b, g)  # a function of the program: only what it may write is lost
-            work.append((ins.end, written | (_clobbers(b, p, g) if kept else 0x3F)))
+            work.append((ins.end, written | (_clobbers(b, p, g) if kept else 0x3F), narrow))
             continue
         if ins.flow == "jump" and ins.target is not None and not f.lo <= ins.target < f.hi:
             if not passed(ins.target, name(ins.target)):
@@ -473,22 +482,33 @@ def _arity(b, p: Program, f, name, depth: int = 0) -> int | None:
         if a in unclear and any(k in free for k in reads):
             ok = False  # padding or a stack argument: not told apart
             break
-        used.update(k for k in reads if k in free)
-        for k in writes:
-            written |= 1 << k
+        for k, size in reads.items():
+            if written >> k & 1:
+                continue
+            had = narrow >> 2 * k & 3
+            if not had:
+                used.add(k)
+            elif size > had:
+                maybe.add(k)
+        for k, size in writes.items():
+            if size >= 4:
+                written |= 1 << k
+            else:
+                narrow = narrow & ~(3 << 2 * k) | max(narrow >> 2 * k & 3, size) << 2 * k
         if ins.flow in ("jump", "cjump"):
             if ins.target is None:
                 ok = False
                 break
             if f.lo <= ins.target < f.hi:
-                work.append((ins.target, written))
+                work.append((ins.target, written, narrow))
             else:
                 ok = False  # a conditional jump out of the function: a split-off part
                 break
             if ins.flow == "jump":
                 continue
-        work.append((ins.end, written))
-    p.arity[f.lo] = (max(used) + 1 if used else 0) if ok else None
+        work.append((ins.end, written, narrow))
+    n = max(used) + 1 if used else 0
+    p.arity[f.lo] = n if ok and not any(k >= n for k in maybe) else None
     return p.arity[f.lo]
 
 
@@ -617,9 +637,18 @@ def _globals(b, name) -> dict[int, str]:
     for a in _stored_in_data(b, set(g)):  # `int *alias = &flag;`: the image holds the address
         g[a].taken = True
     known = sorted(a for a, st in g.items() if st.taken)  # addresses that go somewhere as pointers
+    # Accesses of different addresses that overlap (a qword at x, a byte at x+1) are one object seen two
+    # ways: nothing is said of either.
+    spans = sorted((a, max(st.widths, default=1)) for a, st in g.items())
+    overlap: set[int] = set()
+    for i, (a, w) in enumerate(spans):
+        for a2, _ in spans[i + 1:]:
+            if a2 >= a + w:
+                break
+            overlap |= {a, a2}
     out = {}
     for a, st in g.items():
-        if st.indexed or len(st.widths) != 1 or not (st.reads or st.writes):
+        if st.indexed or a in overlap or len(st.widths) != 1 or not (st.reads or st.writes):
             continue
         w = next(iter(st.widths))
         # An address that is also taken (lea, or kept in data) may be the start of an array or be written

@@ -133,6 +133,8 @@ def test_call_lines_name_only_the_arguments_the_callee_reads(prog, built):
     assert morefacts.arity(prog.b, prog.f("after_call"), name) == 1
     # gcc passes x on as the seventh argument with `push rdi` and drops it with `pop rdx`: a read, not padding
     assert morefacts.arity(prog.b, prog.f("wrap7"), name) in (None, 1)
+    # gcc: `xor dil, dil; or rdi, 1; jmp ident` keeps the upper bytes of x: not "reads no argument registers"
+    assert morefacts.arity(prog.b, prog.f("low_byte"), name) in (None, 1)
     assert morefacts.arity(prog.b, prog.f("ignores"), name) == 0
     assert morefacts.arity(prog.b, prog.f("first_only"), name) == 1
 
@@ -211,6 +213,8 @@ def test_a_call_or_a_division_through_an_address_is_not_a_store(prog):
     assert "changed in place" in p.globals.get(data["counter"], "")  # counter++ does write
     # flag = 1 directly, *alias = 2 through `int *alias = &flag;`: the address sits in data, so not "only 1 stored"
     assert "only" not in p.globals.get(data["flag"], ""), p.globals.get(data["flag"])
+    # wide = 0 (eight bytes) and a byte store at wide+1: one object seen two ways, so not "its stores write only 0"
+    assert data["wide"] not in p.globals and data["wide"] + 1 not in p.globals
     # line[0] = 1 and read(0, line, 64): the address is also passed on, so it is not "a 1-byte value, only 1 stored"
     assert "1-byte value" not in p.globals.get(data["line"], "") and "only" not in p.globals.get(data["line"], "")
 
