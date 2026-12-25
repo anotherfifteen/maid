@@ -55,8 +55,8 @@ WRITE_DESTS = frozenset({"out", "db", "record_dir", "json", "kb"})
 # destinations whose value is a word, never a path: a folder of that name here is not an input
 WORD_DESTS = frozenset({"cmd", "action", "provider", "judge_provider", "synth_provider", "model", "model_name",
                         "judge_model_name", "synth_model_name", "fallback_model_name", "judge", "effort", "agents",
-                        "memory_safe", "symbolic", "judge_style", "judge_abstain", "trace_evidence", "values", "name",
-                        "role", "note", "claims", "verdict", "label"})
+                        "memory_safe", "symbolic", "judge_style", "judge_abstain", "trace_evidence", "values", "facts",
+                        "name", "role", "note", "claims", "verdict", "label"})
 # commands that run a trusted program under gdb + unshare: nested namespaces and ptrace stay allowed
 TRACING = frozenset({"trace"})
 LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
