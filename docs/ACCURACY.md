@@ -914,7 +914,7 @@ unknown pointer. Import calls named there, first 250 functions of six Windows pr
 852**. Calls through a register or memory named in the disassembly of seven programs: 594 and 666 of 907; with
 argument notes: 0 and 309.
 
-- **Are the names right?** Two stripped Linux programs (ripgrep, uv) were run under a debugger: all 168 register calls
+- **Are the names right?** Two stripped Linux programs (ripgrep, uv) were run under a debugger: all 166 register calls
   that ran and that maid had named went to the function it named.
 - **Graded claims:** the five banks replay to the same verdicts, no true claim lost and no false one caught. They are all
   Linux programs, so they cannot show what this does for Windows.

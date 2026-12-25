@@ -37,6 +37,7 @@ _WRITES = {ix.OpAccess.WRITE, ix.OpAccess.READ_WRITE, ix.OpAccess.COND_WRITE, ix
 _IMM32 = {ix.OpKind.IMMEDIATE32, ix.OpKind.IMMEDIATE32TO64}
 MAX_INSNS = 20_000  # of one function
 REGION = 1 << 20  # stack offsets counted from a base not known relative to the function's own frame
+BEFORE = 0x40  # a write or an address this close below a variable may belong to a structure that holds it
 NEAR = 0x80  # a frame slot this close above one whose address was taken may be part of the same structure
 
 
@@ -142,7 +143,8 @@ class _Flow:
             del s[r]
         if self.w == 4 and self.win:  # a stdcall callee pops its arguments, and how many is not known
             s["rsp"] = ("frame", -REGION * (at - self.base + 1))
-        for k in [k for k in s if isinstance(k, tuple) and any(t <= k[1] < t + NEAR for t in self.taken)]:
+        for k in [k for k in s if isinstance(k, tuple) and (self.loose or any(
+                t <= k[1] < t + NEAR for t in self.taken))]:
             del s[k]  # its address was taken, or it may be a field of something whose address was
         if result:
             s["rax"] = result
@@ -178,6 +180,8 @@ class _Flow:
                 s[_full(i.op_register(0))] = v
                 if v[0] == "frame":
                     self.taken.add(v[1])
+            elif v is None and (base := s.get(_full(i.memory_base))) and base[0] == "frame":  # an element of an array
+                self.taken.add(base[1] + i.memory_displacement - ((1 << 64) if i.memory_displacement >> 63 else 0))
             return
         if mn in (M.MOV, M.PUSH, M.POP):
             if mn == M.POP:
@@ -185,6 +189,9 @@ class _Flow:
                 v = s.get(sp) if sp and sp[0] == "frame" else None
             else:
                 v = self._value(s, i, 1 if mn == M.MOV else 0)
+                if v and v[0] == "frame" and not (mn == M.MOV and i.op_kind(0) == ix.OpKind.REGISTER
+                                                  and _full(i.op_register(0)) in ("rsp", "rbp")):
+                    self.taken.add(v[1])  # `mov rdi, rsp` hands the address on as lea does
             if mn == M.PUSH:
                 sp = s.get("rsp")
                 if sp and sp[0] == "frame":
@@ -227,6 +234,11 @@ class _Flow:
                 s["rsp"] = ("frame", bp[1] + self.w)
             return
         info = self.info.info(i)
+        dest = i.op_kind(0) == ix.OpKind.REGISTER if i.op_count else False
+        if dest and mn not in (M.CMP, M.TEST) and any(
+                i.op_kind(k) == ix.OpKind.REGISTER and (s.get(_full(i.op_register(k))) or ("",))[0] == "frame"
+                for k in range(i.op_count)):
+            self.loose = True  # arithmetic on a stack address: it may now point at any slot
         for u in info.used_registers():
             if u.access in _WRITES:
                 s.pop(_full(u.register), None)
@@ -257,6 +269,7 @@ class _Flow:
         self.tables = b.jump_table_details()
         self.lost = False  # a jump to an address not known, which may be a block here: an arrival nothing shows
         self.taken: set[int] = set()
+        self.loose = False
         code: dict[int, list] = {}
         for bl in blocks:
             if bl.pad or not bl.insns:
@@ -296,7 +309,8 @@ class _Flow:
         # settled: read off the results, now that every address the function takes is known
         self.found, self.stores, self.rets, self.lost = {}, [], [], False
         for at, s0 in into.items():
-            s = {k: v for k, v in s0.items() if not (isinstance(k, tuple) and any(t <= k[1] < t + NEAR for t in self.taken))}
+            s = {k: v for k, v in s0.items() if not (isinstance(k, tuple) and (
+                self.loose or any(t <= k[1] < t + NEAR for t in self.taken)))}
             for i in code[at]:
                 self.step(s, i)
         if self.lost:
@@ -379,12 +393,31 @@ def _program(b) -> tuple[dict, dict]:
     return b.__dict__["_callee_program"]
 
 
+def _overlapped(b, a: int, xr: dict) -> bool:
+    """Code may write the variable at a without naming it: a wider store that starts below it or one inside it, or
+    an address taken just below it, which may be a structure that holds it."""
+    w = b.bitness // 8
+    if any(b.pointer_slots(t, 1) for t in range(a - BEFORE, a + 1, w)):
+        return True
+    fac = ix.InstructionInfoFactory()
+    for t in range(a - BEFORE, a + w):
+        for ref in xr.get(t, []) if t != a else []:
+            i = next(iter(ix.Decoder(b.bitness, b.read(ref.addr, ref.end - ref.addr), ip=ref.addr)), None)
+            mem = [m for m in fac.info(i).used_memory()] if i else []
+            if not mem or i.mnemonic == ix.Mnemonic.LEA:
+                return True  # its address, not what it holds
+            size = max(ix.MemorySizeInfo(m.memory_size).size for m in mem)
+            if any(m.access in _WRITES for m in mem) and (t + max(size, 1) > a or i.memory_index != ix.Register.NONE):
+                return True
+    return False
+
+
 def _only_writes(b, a: int, name: str, refs: list, looked: dict, wrappers: dict) -> bool:
     """Every instruction that names the variable at a reads it, compares it, or stores the pointer looked up as
     name (or 0): its address is never taken, and nothing else is written there."""
     from .inventory import function_at
-    if b.pointer_at(a) or b.pointer_slots(a, 1):
-        return False  # it starts out holding something else, or its address is stored in data
+    if b.pointer_at(a) or _overlapped(b, a, b.xref_index()):
+        return False  # it starts out holding something else, or something may write it without naming it
     for i in refs:
         op = i.mnemonic
         if op in ("cmp", "test", "call", "jmp", "push") or re.match(r"mov \w+, (?!0x)", i.text) and "[" in i.text.split(",", 1)[1]:

@@ -74,13 +74,21 @@ def elf(tmp_path_factory):
     (d / "a.c").write_text("""#include <dlfcn.h>
 #include <stdlib.h>
 #define FN __attribute__((noinline))
-static int (*g_puts)(const char *); static int (*g_two)(const char *);
+static struct { char pad[64]; int (*f)(const char *); } g_one; static int (*g_two)(const char *);
 FN int direct(void) { int (*f)(const char *) = dlsym(0, "puts"); return f ? f("x") : 0; }
-FN void setup(int k) { g_puts = dlsym(0, "puts"); g_two = dlsym(0, "puts"); if (k) g_two = dlsym(0, "perror"); }
-FN int stored(void) { return g_puts("y"); }
+FN void setup(int k) { g_one.f = dlsym(0, "puts"); g_two = dlsym(0, "puts"); if (k) g_two = dlsym(0, "perror"); }
+FN int stored(void) { return g_one.f("y"); }
 FN int either(void) { return g_two("z"); }
 FN int chosen(int k) { int (*f)(const char *) = dlsym(0, k ? "puts" : "perror"); return f("w"); }
 FN int given(int (*f)(int)) { return f(3) + 1; }
+struct two { long n; int (*f)(const char *); } g_pair, g_new;
+FN void fill(struct two *p) { __asm__("" : : "r"(p) : "memory"); }
+FN void pair(int k) { g_pair.f = dlsym(0, "puts"); if (k > 1) { fill(&g_new); g_pair = g_new; } }
+FN int paired(void) { return g_pair.f("s"); }
+__asm__(".globl spilled\\n.type spilled,@function\\nspilled:\\n push %rbx\\n sub $32,%rsp\\n mov puts@GOTPCREL(%rip),%rax\\n"
+        " mov %rax,(%rsp)\\n mov %rsp,%rdi\\n call fill\\n mov (%rsp),%rax\\n lea 1(%rbx),%rdi\\n call *%rax\\n"
+        " add $32,%rsp\\n pop %rbx\\n ret\\n.size spilled,.-spilled\\n");
+int spilled(void);
 static char name[8] = "puts";
 FN int renamed(void) { name[0] = 'x'; int (*f)(const char *) = dlsym(0, name); return f("v"); }
 FN int lands(int k) {
@@ -89,7 +97,7 @@ FN int lands(int k) {
 there: return f("u") + 1;
 other: return f("t") + 2;
 }
-int main(int c, char **v) { setup(c); return direct() + stored() + either() + chosen(c) + given(abs) + renamed() + lands(c); }
+int main(int c, char **v) { setup(c); return direct() + stored() + either() + chosen(c) + given(abs) + renamed() + lands(c) + (pair(c), paired()) + spilled(); }
 """)
     subprocess.run(["gcc", "-O1", "-o", "a", "a.c", "-ldl"], check=True, capture_output=True, cwd=d)
     return Prog(d / "a")
@@ -112,6 +120,9 @@ def test_a_pointer_that_may_be_another_function_has_no_name(win, elf):
     assert named(elf, "chosen") == []  # the name itself is chosen at run time
     assert named(elf, "given") == []
     assert named(elf, "renamed") == []  # the program can write over the name
+    assert named(elf, "paired") == []  # a wider store may replace it with the structure around it
+    f = function_starting(elf.b, elf.names["spilled"])
+    assert callees.callees(elf.b, f) == {}  # another function was given the address of the slot
     assert named(elf, "lands") == []  # a computed jump may arrive at the call from anywhere
 
 
