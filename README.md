@@ -40,8 +40,8 @@ output it rests on: an address, a disassembly line, a string, a call-graph edge.
    names, and a symbolic checker tests claims about values and branches; a claim that fails is
    struck, and stays visible in the report. Then the model reads the whole function again as a
    judge and says how likely each claim is to be right. The report marks the doubtful ones
-   **unsure** and, with the default model, the likely ones **sure**. Under each function it lists
-   facts first and the model's guesses after them, apart.
+   **unsure** and, with the default model, the likely ones **sure**; with that model it also lists
+   each function's facts first and the model's guesses after them, apart.
 4. **The report says how far to trust each part.** Every function is graded **verified**,
    **interpreted**, **accounted for** or **unresolved**, so a reader can see what was only
    located and what was actually read.
