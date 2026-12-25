@@ -17,7 +17,7 @@ def built(request, tmp_path_factory):
     if shutil.which(CC) is None:
         pytest.skip("no C compiler")
     d, out = tmp_path_factory.mktemp("outside"), {}
-    for name in ("behaviour", "ownargs"):
+    for name in ("behaviour", "ownargs", "steps"):
         exe = str(d / name)
         subprocess.run([CC, request.param, "-o", exe, os.path.join(HERE, "fixtures", name + ".c")], check=True)
         subprocess.run(["strip", "-o", exe + ".strip", exe], check=True)
@@ -73,6 +73,19 @@ def test_what_an_option_does_is_what_it_changes(built):
     assert "with --verbose" in "\n".join(o.lines) and "%d lines" in "\n".join(r.text for r in option(o, "--verbose").decides)
     assert run(exe, "--verbose", stdin="a\n")[2] == "recase: 1 lines\n" == run(exe, stdin="a\n", env={"RECASE_VERBOSE": "1"})[2]
     assert any("RECASE_VERBOSE" in r.text for r in o.env)
+
+
+def test_an_option_that_changes_a_variable_by_a_step(built):
+    exe, o = built["steps"]
+    base = set(run(exe)[1].split())
+    words = ("quiet", "two", "four", "eight", "narrow", "three", "six", "more")
+    for x in "qdfwtv":
+        given, said = set(run(exe, f"-{x}")[1].split()), option(o, f"-{x}").decides
+        for w in words:
+            how = {r.how.split(" {")[0] for r in said if f'"{w}' in r.text}
+            assert how == ({"with"} if w in given - base else {"not with"} if w in base - given else set()), (x, w, how, o.lines)
+    both = {r.text: r.when for r in option(o, "-b").decides}  # it writes 2 or 0: neither is said to be what is left
+    assert "level" not in both and all(both.get(f'call puts("{w}")', "only when") for w in ("quiet", "two")), (both, o.lines)
 
 
 def test_a_program_that_reads_its_command_line_itself(built):

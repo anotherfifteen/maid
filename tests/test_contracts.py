@@ -2,10 +2,12 @@
 
 import ctypes
 import os
+import platform
 import random
 import re
 import shutil
 import subprocess
+import sys
 
 import pytest
 from conftest import CC, HERE
@@ -151,6 +153,28 @@ def test_writes_calls_and_endings_are_said(lib):
     assert re.search(r"fatal\(\"out of memory\", 3\), only when (malloc\(\d+\)|r1) == 0", push), push
     s = "\n".join(cs["swap"].lines)
     assert "writes dword[arg1] = dword[arg2]" in s and "writes dword[arg2] = old dword[arg1]" in s, s
+
+
+@pytest.mark.skipif(platform.machine() != "x86_64" or sys.platform != "linux", reason="x86-64 Linux code")
+def test_a_write_the_stepper_does_not_model_is_not_missed(tmp_path):
+    if shutil.which(CC) is None:
+        pytest.skip("no C compiler")
+    out = str(tmp_path / "hidden.so")
+    subprocess.run([CC, "-O2", "-fPIC", "-shared", "-o", out, os.path.join(HERE, "fixtures", "hidden.c")], check=True)
+    dll, cs = ctypes.CDLL(out), {c.name: c for c in contracts.compute(open_binary(out))[1]}
+    for name in ("vec", "masked", "x87", "saved", "strings", "swapped", "kernel"):
+        room = (ctypes.c_int * 256)()
+        got = getattr(dll, name)(ctypes.byref(room, -ctypes.addressof(room) % 16))
+        text = "\n".join(cs[name].lines)
+        said = re.search(r": returns (\S+)$", text, re.M)
+        assert got != 1 and (said is None or said[1] in (str(got), "dword[arg1]")), (got, text)
+    text = "\n".join(cs["kernel"].lines)
+    assert "asks the kernel directly (syscall)" in text and "nothing is left out" not in text and "at least" in text, text
+    for name in ("below", "above", "minus", "top"):
+        f = getattr(dll, name)
+        f.restype = ctypes.c_long
+        said = re.search(r": returns (\S+)$", "\n".join(cs[name].lines), re.M)[1]
+        assert (int(said, 0) - f()) % (1 << (32 if name == "top" else 64)) == 0, (name, said, f())
 
 
 def test_every_line_has_an_address_and_no_mark_is_left(lib):
