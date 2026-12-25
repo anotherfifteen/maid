@@ -455,7 +455,7 @@ def digest(run_dir: str, chars: int) -> str:
     if (rep.get("spec") or {}).get("functions"):  # none for Go
         return described(rep, summ, {-lo: (n, block) for n, lo, block in funcs}, claims, chars)
     flines = [x for _, _, block in funcs for x in block]
-    parts = [("## Summary", [summ], 0.10), ("## Functions (kept model claims, then rule facts)", flines, 0.55),
+    parts = [("## Summary", summ.splitlines(), 0.10), ("## Functions (kept model claims, then rule facts)", flines, 0.55),
              ("## Imports", claims("imports"), 0.10), ("## Strings", claims("strings"), 0.15),
              ("## Whole-program findings", claims("rollup"), 0.10)]
     return "\n\n".join(f"{h}\n\n{_cut(ls, int(chars * share))}" for h, ls, share in parts)

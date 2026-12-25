@@ -631,6 +631,13 @@ def _bare(x: X) -> tuple[X, list]:
     return x, wrap
 
 
+def _rewrap(y: X, wrap: list) -> X:
+    """Does to y what _bare took off."""
+    for op, w in reversed(wrap):
+        y = sx.shift(op, y, w) if isinstance(w, X) else sx.trunc(y, w) if op == "trunc" else sx.ext(op, y, w) if y.w <= w else sx.trunc(y, w)
+    return y
+
+
 def lowest(x: X, w: int, memo: dict[X, X] | None = None) -> X:
     """The low w bits of x, without what never reaches them: a byte moved into the bottom of a register
     leaves the register's old upper part in the expression. memo: parts done already for this w; a hash
@@ -1072,7 +1079,8 @@ class Flow:
             out += [c for c in self.needed(a) + ([self.edge[(a, b)]] if (a, b) in self.edge else [])
                     if not self._stale(_named_in(c[0]), b, here)]
         joins = {b for _, b in path}
-        return out + [c for c in self.needed(blk) if not (isinstance(c[0], Ways) and c[1] in joins)]
+        return out + [c for c in self.needed(blk) if c not in out and not (isinstance(c[0], Ways) and c[1] in joins) and not (
+            isinstance(c[0], In) and any(isinstance(q, In) and q.value is c[0].value and at == c[1] for q, at in out))]  # all the ways' cases
 
     # ---------------------------------------------------------------- where a value comes from
     def expand(self, v: X, here: tuple[int, int], limit: int = 24) -> list[tuple[X, list[tuple[int, int]] | None]] | None:
@@ -1164,11 +1172,7 @@ class Flow:
                 n = base.a[0]
                 if n in seen:
                     return True
-                rows = []
-                for p, y in self.meet[n]:
-                    for op, w in reversed(wrap):
-                        y = sx.shift(op, y, w) if isinstance(w, X) else sx.trunc(y, w) if op == "trunc" else sx.ext(op, y, w) if y.w <= w else sx.trunc(y, w)
-                    rows.append((p, y))
+                rows = [(p, _rewrap(y, wrap)) for p, y in self.meet[n]]
                 if here is None or not self._moved(n, rows, here):
                     seen.add(n)
                     t = int(n.rsplit("~", 1)[1], 16)
