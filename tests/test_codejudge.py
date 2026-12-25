@@ -99,7 +99,7 @@ def test_the_score_is_the_mean_of_both_questions(serve, board):
     v, why = judge_claims(st, s.model, [claim("sub_1000 is good.", ids["a"]), claim("sub_1000 is odd.", ids["a"])], task=task,
                           scores=scores)
     assert v == [True, False] and [a.score for a in scores] == [pytest.approx(0.8), pytest.approx(0.55)]
-    assert {a.by for a in scores} == {s.model.model} and not any(a.swayed for a in scores)
+    assert all(a.by.startswith(s.model.model + " (") for a in scores) and not any(a.swayed for a in scores)
     assert why[0] == ("", "") and "0.55" in why[1][0]
     assert all(b["max_tokens"] == 1 and b["logprobs"] and b["temperature"] == 0 for b in s.seen) and len(s.seen) == 4
     assert s.model.usage.snapshot()["judge"]["calls"] == 4
