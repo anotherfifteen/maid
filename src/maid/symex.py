@@ -952,6 +952,7 @@ class Executor:
         self._dec: dict[int, object] = {}
         self._fresh = 0
         self.caught = getattr(binary, "caught", lambda a: False)
+        self._smashed: dict[int, bool] = {}  # smashed(), by address
         self._errno: set[str] = set()  # the results of calls that give the address of errno
         self._thunk = getattr(binary, "_pc_thunk_reg", lambda a: None)
         names = binary.plt_names() if hasattr(binary, "plt_names") else {}
@@ -1005,6 +1006,20 @@ class Executor:
             return False
         from .morefacts import no_return
         return target in no_return(self.b)
+
+    def smashed(self, t: int) -> bool:
+        """Whether all the code at t does is report a changed stack canary. No path is followed there: whether one
+        overwrote the canary is not known after a store through an index, and no correct program does."""
+        if t not in self._smashed:
+            ins = self.fetch(t)
+            while ins is not None and _MN.get(ins.mnemonic) in ("nop", "endbr64", "endbr32"):
+                ins = self.fetch(ins.next_ip)
+            name = None
+            if ins is not None and ins.flow_control in _CALLS:
+                name = self.linked(ins) or (self.name(ins.near_branch_target)
+                                            if ins.flow_control == ix.FlowControl.CALL else self.indirect(ins.ip))
+            self._smashed[t] = (name or "").split("@")[0].lstrip("_") in ("stack_chk_fail", "stack_chk_fail_local")
+        return self._smashed[t]
 
     def fetch(self, pc: int):
         ins = self._dec.get(pc)
@@ -1361,6 +1376,8 @@ class Executor:
                     break
                 # branch: list of (target, condition or None)
                 live = [(t, c) for t, c in nxt if c is None or c.op != "c" or c.a[0]]
+                if len(live) == 2 and any(self.smashed(t) for t, _ in live):  # the stack protector's check: it holds
+                    live = [(t, None) for t, _ in live if not self.smashed(t)] or live
                 if len(live) == 2 and all(c is not None and c.op != "c" for _, c in live):
                     keep = [(t, c) for t, c in live if not self.never(c)]
                     if len(keep) == 1:
