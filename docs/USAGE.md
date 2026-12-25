@@ -537,7 +537,7 @@ partial edit of the file; someone who can write the file can also write a new hi
 file, and what disagrees with a stored fact; it says how many of each.
 
 **Measuring maid.** `maid bench`, `maid eval` and `maid compare-agents` read no KB unless you name one with
-`--kb FILE`, and refuse one that holds the program under test or another build of it. `maid accuracy sheet`
+`--kb FILE`, and do not grade a run whose KB held the program under test or another build of it. `maid accuracy sheet`
 leaves out claims about functions the KB had earlier findings on. `maid run --kb off` runs without it.
 `kb holdout` retires what is known of a program and refuses it, and other builds of it, from then on.
 

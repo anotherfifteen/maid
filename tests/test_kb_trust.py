@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 
-from maid import accuracy, feedback, kb, kbhistory
+from maid import accuracy, blind, feedback, kb, kbhistory
 from maid.binary import Binary
 from maid.cli import main as cli
 from maid.db import connect, get_meta
@@ -343,6 +343,21 @@ def test_an_older_knowledge_base_is_adopted_and_only_leads(builds, monkeypatch):
     assert kb.lookup(con, d)[0][0]["grounds"]
 
 
+def test_digests_of_another_form_are_replaced(builds, monkeypatch, capsys):  # noqa: F811
+    from maid import samecode
+    con = kb.connect(create=True)
+    with monkeypatch.context() as m:
+        m.setattr(samecode, "FORM", "same0:")  # what a maid with another digest stored
+        kb.add_binary(con, Binary(builds["one"]), "crypt")
+    b = Binary(builds["one"])
+    d = kb.describe(b, _at(b, "encrypt").lo, _at(b, "encrypt").hi)
+    assert kb.lookup(con, d)[0][0]["grade"] == "similar"
+    assert cli(["kb", "stats"]) == 0 and "can only be similar" in capsys.readouterr().out
+    kb.add_binary(con, b, "crypt")
+    assert kb.lookup(con, d)[0][0]["grounds"]
+    assert cli(["kb", "stats"]) == 0 and "can only be similar" not in capsys.readouterr().out
+
+
 def test_conflicts_are_listed(builds, capsys):  # noqa: F811
     con = kb.connect(create=True)
     b = Binary(builds["one"])
@@ -425,6 +440,17 @@ def test_claims_the_knowledge_base_helped_with_are_not_graded(builds, tmp_path, 
     assert any(c["task"] == task for c in accuracy.bank(run))
     rows = accuracy.sheet(run, 10_000)
     assert rows and not any(r["task"] == task for r in rows) and "claims left out" in capsys.readouterr().err
+    run.commit()
+
+    assert cli(["run", builds["strip"], "--out", str(tmp_path / "off"), "--quiet", "--kb", "off"]) == 0
+    other = connect(str(tmp_path / "off" / "maid.db"))
+    other.execute("UPDATE thread SET body = json_remove(body, '$.by') WHERE kind = 'claim'")
+    sheet, _, notes = blind.make([("kb", "p", run), ("off", "p", other)], 10_000, 1)  # out of both arms
+    assert sheet and not any(r["lo"] == lo for r in sheet) and any("2 tasks left out" in n for n in notes)
+    from maid.db import set_meta
+    set_meta(run, "kb", json.dumps([{"rev": 1, "twins": {"ab" * 32: "this very file"}}]))
+    with pytest.raises(ValueError, match="this very file"):
+        blind.make([("kb", "p", run)], 10, 1)
 
 
 def test_names():

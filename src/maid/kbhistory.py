@@ -59,7 +59,7 @@ def conflicts(con: sqlite3.Connection) -> list[str]:
         by.setdefault(r["digest"], {}).setdefault(base_name(r["label"]), set()).add(where)
     for d, names in by.items():
         if len(names) > 1:
-            out.append(f"{d[:17]} has {len(names)} names: "
+            out.append(f"{d[:18]} has {len(names)} names: "
                        + "; ".join(f"{n} ({', '.join(sorted(w)[:3])})" for n, w in sorted(names.items())[:6]))
     word: dict[tuple[str, str], str] = {}
     refused: dict[str, set[str]] = {}
@@ -69,14 +69,14 @@ def conflicts(con: sqlite3.Connection) -> list[str]:
             continue
         k = (r["digest"], r["text"])
         if word.setdefault(k, r["verdict"]) != r["verdict"]:
-            out.append(f"{r['digest'][:17]} marked {word[k]}, then {r['verdict']}: {r['text']}")
+            out.append(f"{r['digest'][:18]} marked {word[k]}, then {r['verdict']}: {r['text']}")
             word[k] = r["verdict"]
         named = {base_name(n) for n in json.loads(r["names"])}
         bad = refused.setdefault(r["digest"], set())
         bad.difference_update(named) if r["verdict"] == "right" else bad.update(named)
     for d, bad in refused.items():
         for n in sorted(bad & set(by.get(d, {}))):
-            out.append(f"{d[:17]} is {n} by an entry, which the analyst marked wrong on this code (the entry is not used)")
+            out.append(f"{d[:18]} is {n} by an entry, which the analyst marked wrong on this code (the entry is not used)")
     return out
 
 

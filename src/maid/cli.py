@@ -601,8 +601,8 @@ def cmd_bench(args) -> int:
         if bench.SHA_RE.match(stem) and sha != stem:
             row["warning"] = "sha256 differs from the archive name"
         if leak:
-            row["warning"] = leak
-        if control:
+            row.update(warning=leak, status="told the answers, not scored")
+        elif control:
             row["false_traits"] = bench.controls(rep, families)
         elif fam in families:
             row["score"] = bench.score(rep, families[fam])
@@ -638,7 +638,7 @@ def cmd_kb(args) -> int:
 
 
 def _kb_look(con, action: str) -> int:
-    from . import kb, kbhistory
+    from . import kb, kbhistory, samecode
 
     if action == "log":
         for line in kbhistory.log(con):
@@ -653,8 +653,8 @@ def _kb_look(con, action: str) -> int:
         found = kbhistory.conflicts(con)
         print("\n".join(found) if found else "no conflicts")
         return 0
-    for r in con.execute("SELECT source, library, version, COUNT(*) n, SUM(digest IS NULL) d FROM entries WHERE "
-                         "retired IS NULL GROUP BY 1, 2, 3"):
+    for r in con.execute("SELECT source, library, version, COUNT(*) n, SUM(digest IS NULL OR digest NOT LIKE ?) d FROM "
+                         "entries WHERE retired IS NULL GROUP BY 1, 2, 3", (samecode.FORM + "%",)):
         leads = (f"  ({r['d']} can only be similar: `maid kb add` the build again)"
                  if r["d"] and r["source"] == "symbols" else "")
         print(f"{r['n']:6}  {r['source']:<9} {r['library'] or '-'} {r['version'] or ''}{leads}")
@@ -1121,7 +1121,11 @@ def _blind_sheet(args) -> int:
                   "ARM/PROGRAM/maid.db)", file=sys.stderr)
             return 2
         runs.append((os.path.basename(folder), program, connect(db)))
-    sheet, key, notes = blind.make(runs, args.size, args.seed)
+    try:
+        sheet, key, notes = blind.make(runs, args.size, args.seed)
+    except ValueError as e:
+        print(f"maid accuracy sheet --blind: {e}", file=sys.stderr)
+        return 2
     path = blind.save(args.out, sheet, key)
     for n in notes:
         print(n, file=sys.stderr)

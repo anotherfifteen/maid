@@ -34,6 +34,7 @@ import struct
 
 from .inventory import function_at, function_starting, inventory
 
+FORM = "same1:"  # raise the number when the digest covers something else: digests of another form never match
 MAX_GRAPH = 20_000  # functions one digest may depend on
 _HEX = re.compile(r"0x[0-9a-f]+")
 _IMPORT = re.compile(r"<([\w.$?@]+?)@(?:plt|got|iat|stub)>")
@@ -357,4 +358,4 @@ def of(b) -> SameCode:
 
 def digest(b, lo: int) -> str | None:
     d = of(b).digest(lo)
-    return "code:" + d[:40] if d else None
+    return FORM + d[:40] if d else None

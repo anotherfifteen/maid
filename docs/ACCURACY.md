@@ -1039,6 +1039,44 @@ It is off by default and it has NOT been measured on claims yet. What was checke
 The test is planned in `accuracy-research4/more-facts/PLAN.md` (project files): ten tools nobody has read
 claims from, default against `--facts more`, graded blind.
 
+## Knowledge-base matches: the same code, or only similar (2026-12-25)
+
+A knowledge-base match used to back an identity claim whenever two views of the code were 0.75 alike. An outside
+review doubted that: a similar function need not do the same. Eight C libraries (zlib, bzip2, xz, zstd, expat,
+jansson, Lua, mbedTLS) were built from two versions with five compiler settings, 80 files. One build (the newer version, `gcc
+-O2`) filled the knowledge base and all functions of the other 72 were looked up in it, with their names removed.
+
+**Before: 244 of 3,491 matches (7.0%) gave the wrong name.** Nearly all were twins from the same library: `encrypt`
+for `decrypt`, `set2key` for `set3key`, `str_lower` for `str_upper`. No match crossed into another library.
+
+A match now needs a digest that covers every instruction, constant, string and table, and everything the function calls or
+points to (samecode.py). Rerun with `bench/kbmatch/match.py --strip`:
+
+| the match says | the right function is in the knowledge base | it is not |
+|---|---|---|
+| same code, one name (backs an identity) | **1,512 of 1,512 right** | 54 matches, all identical code under another name (`crc32_combine64` for `crc32_combine`) |
+| same code, several names (the claim gives them all) | 81 of 81 hold the right one | |
+| similar code, one name (a hypothesis) | 1,677 of 1,704 right | 182 |
+| similar code, several names (a hypothesis) | 173 of 177 hold the right one | 97 |
+| nothing | 14,694 | 17,835 |
+
+- 1,512 right of 1,512 puts the lower end of the 95% interval at 99.8%. These are functions of eight libraries, not random ones.
+- "The same code" is a true sentence for the 54 as well: the two names stand for the same instructions and data. The claim says the
+  code is the same as X, and does not say that the author called it X.
+- The price is recall for identities: about half of the right matches are now a hypothesis, because one callee
+  changed between versions. Another compiler or optimisation level rarely gives the same code.
+- The measurement found a mistake in the digest itself: expat's `findEncoding` and `findEncodingNS` differ in one byte
+  of a table that is reached over two pointers. All data a function leads to now counts, up to 64 KB; past that there is no digest.
+- Not covered: C++ and Rust libraries, Windows files, 32-bit code. A function that calls C-library code inside a static
+  binary often has no digest, since some of that code can't be followed, and then matches are only similar.
+- Without a knowledge base nothing changes: 2,477 recorded claims of 42 runs replayed through the old and the new rules give the
+  same result for each one (306 true and 42 false of the graded ones kept).
+
+Claims are not graded on what the knowledge base told maid. `bench`, `eval` and `compare-agents` run without it
+unless one is named, they grade no run whose knowledge base held the program or another build of it, and `accuracy sheet` leaves out functions with an
+earlier finding or a verdict. The runs in this file are older than that rule; none of the 42 replayed ones holds a
+`kb.match` record, so their grades did not come from one.
+
 ## The target (set 2026-12-24): nine in ten claims true on tools maid has never seen
 
 The project's owner set the goal: accuracy of at least 90%. This is what that means here, fixed before the

@@ -535,13 +535,15 @@ def add_binary(con, b, library: str, version: str | None = None, code_only: bool
     keep: a test on the name; a pack keeps only the library's functions, not its driver's."""
     from .inventory import inventory
     from .kbhistory import refuse_held_out
+    from .samecode import FORM
     refuse_held_out(con, b)
     added = skipped = 0
     with revision(con, by, file=os.path.basename(b.path or ""), sha256=b.sha256, library=library, version=version):
-        # what an older maid read in this same file has no digest: these replace it
+        # what an older maid read in this same file has no digest, or one of another form: these replace it
         retire(con, "entries", [r["id"] for r in con.execute(
             "SELECT e.id FROM entries e JOIN revisions r ON r.rev = e.rev WHERE e.retired IS NULL AND e.source = 'symbols' "
-            "AND r.action = 'adopt' AND json_extract(e.provenance, '$.sha256') = ?", (b.sha256,))])
+            "AND (r.action = 'adopt' OR e.digest NOT LIKE ?) AND json_extract(e.provenance, '$.sha256') = ?",
+            (FORM + "%", b.sha256))])
         for f in inventory(b):
             if f.kind != "func" or f.name.startswith("sub_") or "@" in f.name:
                 continue
