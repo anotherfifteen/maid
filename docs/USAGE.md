@@ -67,6 +67,7 @@ check, not verdicts. Refused while memory safety is on.
 ```bash
 maid run BINARY [--out DIR] [--db FILE] [model options] [--workers ROLE=N,...] [--timeout S]
                 [--procs N] [--resume [--retry-blocked]] [--decompiled FILE] [--emulate] [--quiet]
+                [--guesses show|hide]
 ```
 
 BINARY may be a password-protected sample ZIP (see `maid bench`): the sample is read into
@@ -94,6 +95,7 @@ The exit status is 0 when the run is `complete`, 1 when it is `stalled` or
 | `--claims picked` | experimental, off by default: `--claims plain`, and each function task and each part of a long function also gets a `facts.view` record, one line per call or returned constant with what code computed about it: the values the call receives, the branch outcome every path to it takes, the outcome that leads to the constant. For a condition, a call's arguments or a return value the writer names a line by its address and code writes the claim from that line; the report marks it "written by code from a computed fact the model picked", and it is not sent to the judge. 64-bit x86 only. Not measured yet (docs/ACCURACY.md, the target) |
 | `--facts more` | experimental, off by default: the code a task reads also carries computed notes: what a C-library constant means where it is used (errno, signals, descriptors, `open` flags, file types, character classes), which argument registers a function reads, that a function never returns or that a jump is a tail call, whether there is a loop, and what a fixed address holds. Not measured yet (docs/ACCURACY.md) |
 | `--decompiled FILE` | a decompiler export used as extra evidence: function tasks read the function's pseudo-C first, next to its disassembly. A part of a long function reads the C lines that belong to it, and the decompiler's names are rewritten to maid's addresses (`FUN_00105c40` becomes `sub_5c40`). Make one with `python3 integrations/ghidra/maid_decompile.py BINARY --out FILE` (needs Ghidra: set `GHIDRA_INSTALL_DIR`; exit 2 when Ghidra or Java is missing, 3 when Ghidra fails, and no file is written then), or from the Ghidra GUI with `maid_export_decompiled.py` |
+| `--guesses show\|hide` | what the report does with the model's claims it does not list as facts (see below). `show`, the default, prints them under each task after the facts. `hide` leaves them out of `report.md` and `report-model.md`; they are always in `report-guesses.md` and `report.json`. The run remembers the choice, and `maid report --guesses` changes it for one rewrite |
 | `--lease S` | seconds before a silent worker's task is taken back (default 120) |
 | `--quiet` | only the final status lines |
 | `--agents single\|multi` | `single` (default): one agent (role `solo`) does every task; the validator, the computed checks and the judge review it. `multi`: role workers in parallel, with the same review; takes `--workers` and `--procs`. One agent kept more true claims in less time than the team ([ABLATION.md](ABLATION.md)). Also on `maid eval` |
@@ -221,6 +223,7 @@ maid board --db out/maid.db [--limit N]     # tasks per state, then coverage as 
 maid thread --db out/maid.db 42             # task 42: evidence, claims, rejections, reviews, errors
 maid evidence --db out/maid.db ev:1a2b3c4d5e6f
 maid report --db out/maid.db --out out      # rewrite report.md, report.json and story.md
+maid report --db out/maid.db --out out --guesses hide   # the same, without the model's guesses
 ```
 
 A claim marked **unsure** in the reports is one to check against the code first: the judge disputed it or
@@ -230,6 +233,15 @@ function; on 8 unread real tools 87 of 96 such claims were true, and 68 of 70 on
 (iteration 11). It is a rate, not a proof. A claim with neither mark is in between: 44 of 64 true on the same tools.
 The rate is known for Qwen3.5-9B Q4_K_M, the default, so only a server that says it runs that file gets the mark; a report
 by another model counts its high scores in one line instead.
+
+**Facts and guesses.** Where that model judged the run, each task lists its facts first and, under a line that says
+so, the model's guesses. A fact is a claim a rule wrote, one that code proved or the analyst confirmed, or a claim by
+the model of at most 25 words that the judge scored 0.86 or more. Everything else the model wrote is a guess: it is
+still shown and cited, not set in bold, and says why (its score, its length, or that the judge disputes it). The rule
+was fixed before the test that measured it: on ten unread tools 45 of 47 such claims by the model were true, and 52
+of 73 guesses ([ACCURACY.md](ACCURACY.md), "The report keeps facts and guesses apart"). So a fact of that kind is a
+rate too, not a proof. `--guesses hide` gives a shorter report that is more often right and says less: on those tools
+the facts held 45 of the 97 true claims. `report-guesses.md` has the guesses alone, whatever the setting.
 
 ## maid recheck
 

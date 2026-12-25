@@ -27,6 +27,9 @@ MAX_WORDS = 25
 SURE = 0.85
 # The model file both cuts were measured on. Another model's 0.85 is another rate, so its claims are not marked.
 MEASURED = re.compile(r"(?i)(?:[a-z]+[_-])?qwen3\.5-9b[-_.]q4_k_m\.gguf")
+# A model claim the report lists as a fact (docs/ACCURACY.md, "A facts section"): at most MAX_WORDS words and
+# this score or more. Fixed on 2026-12-25 from claims already graded, before the sheet that tested it.
+FACT = 0.86
 
 
 def reason(c: dict) -> str | None:
@@ -55,3 +58,18 @@ def is_sure(c: dict) -> bool:
     return (c.get("by", "model") == "model" and c.get("judge") != "unjudged" and c.get("analyst") != "wrong"
             and c.get("sure") is not None and c["sure"] >= SURE and measured(c.get("sure_by"))
             and not c.get("swayed") and reason(c) is None)
+
+
+def is_fact(c: dict) -> bool:
+    """Does a kept claim go under its task's facts? A rule's own claim, one code proved or the analyst
+    confirmed, or a model claim of at most MAX_WORDS words that the whole-code judge scored FACT or more
+    (by the model the cut was measured on, and not swayed by the program's text). Every other kept claim
+    is a guess: still shown, still cited."""
+    if c.get("analyst") == "wrong":
+        return False
+    if c.get("by", "model") != "model" or c.get("analyst") == "right":
+        return True
+    if (c.get("check") or {}).get("result") == "proved":
+        return True
+    return (c.get("judge") != "unjudged" and c.get("sure") is not None and c["sure"] >= FACT
+            and measured(c.get("sure_by")) and not c.get("swayed") and len(c.get("claim", "").split()) <= MAX_WORDS)

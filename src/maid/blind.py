@@ -36,7 +36,7 @@ def claims_of(con: Any) -> tuple[list[dict], set[tuple]]:
             mark = "unsure" if struck or c.get("unsure") else "sure" if c.get("is_sure") else "unmarked"
             rows.append({"task": t["id"], "task_kind": t["kind"], "func": t["name"] or t["key"], "lo": t["lo"],
                          "claim": {k: c[k] for k in ("claim", "kind", "cites", "check") if k in c},
-                         "mark": mark, "sure": c.get("sure"), "_task": task})
+                         "mark": mark, "sure": c.get("sure"), "fact": bool(c.get("fact")) and not struck, "_task": task})
     return rows, done
 
 
@@ -132,6 +132,8 @@ def score(rows: list[dict], key: dict, seed: int = 1) -> dict:
                                                                                    for r in mine) / max(1, len(mine)),
             "marks": {m: [sum(_holds(r) for r in mine if r["mark"] == m), sum(r["mark"] == m for r in mine)]
                       for m in ("sure", "unmarked", "unsure")},
+            # the claims the report lists as facts (unsure.is_fact); a key from before that has none
+            "facts": [sum(_holds(r) for r in mine if r.get("fact")), sum(bool(r.get("fact")) for r in mine)],
             "stated_on_shared_tasks": sum(n_stated.values()), "true_stated_estimate": round(estimate),
             "reaches_target_rate": bool(not out["ungraded"] and len(mine) >= TARGET["claims"] and len(on) >= TARGET["programs"]
                                and iv and _rate([mine]) >= TARGET["rate"] and iv[0] >= TARGET["low"])}
@@ -155,12 +157,14 @@ def markdown(s: dict, digest: str) -> str:
     lines = [f"Verdicts sha256 {digest}", f"{s['programs']} programs" + (f"; {s['ungraded']} claims not graded" if s["ungraded"]
                                                                        else ""), "",
              "| arm | true as written | interval, programs resampled | against the first | sure | unmarked | unsure | "
-             "borderline | if borderline counts | true stated claims on the shared tasks, estimated |", "|---|---|---|---|---|---|---|---|---|---|"]
+             "facts | borderline | if borderline counts | true stated claims on the shared tasks, estimated |",
+             "|---|---|---|---|---|---|---|---|---|---|---|"]
     for a, r in s["arms"].items():
         d = r.get("against_first")
         lines.append(f"| {a} | {r['true']}/{r['claims']} ({pct(r['rate'])}) | {span(r['interval'])} | "
                      + (f"{100 * d[0]:+.0f} [{span(d[1], '+')}]" if d else "") + " | "
                      + " | ".join(f"{k}/{n}" for k, n in r["marks"].values())
+                     + f" | {'{}/{}'.format(*r['facts']) if r['facts'][1] else '-'}"
                      + f" | {r['borderline']} | {pct(r['rate_if_borderline_counts'])} | {r['true_stated_estimate']} |")
     met = [a for a, r in s["arms"].items() if r["target_met"]]
     less = [a for a, r in s["arms"].items() if r["reaches_target_rate"] and r["says_less"]]

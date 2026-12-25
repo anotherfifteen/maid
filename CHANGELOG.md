@@ -54,6 +54,13 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- The report keeps the model's facts and guesses apart. Where the default model judged the run, each task lists first
+  what a rule wrote, what code proved, and the model's claims of at most 25 words that the judge scored 0.86 or more;
+  the model's other claims follow under "Guesses", not in bold, each with the reason. Nothing is removed by default.
+  `maid run --guesses hide` and `maid report --guesses hide` leave the guesses out of `report.md` and
+  `report-model.md`; `report-guesses.md` (new) and `report.json` always have them. Measured on ten unread tools with
+  the rule fixed beforehand: 45 of 47 such claims by the model were true, 52 of 73 guesses, and the facts held 45 of
+  the 97 true claims (docs/ACCURACY.md). `maid accuracy score` counts the facts of each arm in a column of their own.
 - maid recognizes the constants of SM3 and ZUC (Chinese standards) and of Kuznyechik and Streebog (Russian
   standards). The last two share an S-box, which alone names neither.
 - The report says what every function takes, returns, changes and calls, and what each command-line option does, which
