@@ -92,6 +92,11 @@ class _Shown:
 
 def build(con: sqlite3.Connection, b, seconds: float = SECONDS) -> dict:
     """Computes and stores it all; returns the counts (load() gives them back)."""
+    return describe(con, b, seconds)[0]
+
+
+def describe(con: sqlite3.Connection, b, seconds: float = SECONDS) -> tuple[dict, tuple]:
+    """build(), and what it was built from: (program, contracts, behaviour), which explain.py goes on with."""
     t0 = time.monotonic()
     lib = set(getattr(b, "go_library", None) or getattr(b, "library", None) or ()) | _covered(con)
     p, cs = contracts.compute(b, t0 + 0.6 * seconds, lib)
@@ -136,7 +141,7 @@ def build(con: sqlite3.Connection, b, seconds: float = SECONDS) -> dict:
         con.executemany("INSERT INTO specs(kind, addr, name, ev, detail) VALUES(?,?,?,?,?)",
                         [(k, to_db(a), n, ev, json.dumps(d)) for k, a, n, ev, d in rows])
         set_meta(con, "spec", json.dumps(s))
-    return s
+    return s, (p, good, out)
 
 
 def line(s: dict) -> str:

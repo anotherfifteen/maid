@@ -7,7 +7,7 @@ import os
 import re
 import sqlite3
 
-from . import callgraph, feedback, spec, unsure
+from . import callgraph, explain, feedback, spec, unsure
 from . import status as grades
 from .board import TIME_LIMIT_NOTE
 from .bottomup import MECHANICAL
@@ -116,7 +116,7 @@ def collect(con: sqlite3.Connection) -> dict:
             "judged": any(r["last_review"] and r["last_review"].get("judge", "off") != "off" for r in out),
             "judge_self": get_meta(con, "judge_self") == "yes",
             "limits": _limits(con), "dynamic": _dynamic(con),
-            "memory_safe": _memory_safe(con), "spec": spec.load(con)}
+            "memory_safe": _memory_safe(con), "spec": spec.load(con), "explained": explain.load(con)}
 
 
 def _memory_safe(con) -> str:
@@ -388,6 +388,34 @@ def _met(data: dict) -> list[str]:
     return out
 
 
+def _explained(data: dict) -> list[str]:
+    """The model's explanation of each option and of the program (explain.py), where one was asked for."""
+    x = data.get("explained")
+    if not x:
+        return []
+    out = ["## Explained by the model (experimental)", "",
+           "The model wrote these sentences from the computed records they cite. Each passed the validator, and "
+           + (f"the judge scored it {x['counts']['keep']:.2f} or more" if any("sure" in c for p in x["parts"] for c in p["claims"])
+              else "the judge agreed with it") + "; the others are counted, not shown.", ""]
+    for part, title in (("program", "The program"), ("option", "Its options")):
+        rows = [p for p in x["parts"] if p["part"] == part]
+        if rows:
+            out += [f"### {title}", ""]
+        for p in rows:
+            good, held = [c for c in p["claims"] if c["shown"]], sum(not c["shown"] for c in p["claims"]) + len(p["rejected"])
+            out += [f"**{_md(p['title'])}**", ""]
+            for c in good:
+                evs = ", ".join(f"[`{e}`]({_ev_file(e)})" for e in dict.fromkeys(ci["ev"] for ci in c["cites"]))
+                out.append(f"- {_md(c['claim'])} ({evs}{f'; sure {c['sure']:.2f}' if 'sure' in c else ''})")
+            if held or not good:
+                out.append(f"- {'nothing' if not good else 'the rest'} held back: {held} sentence{'s' if held != 1 else ''}" if held else "- the model had nothing to say")
+            out.append("")
+    c = x["counts"]
+    if c["unread"]:
+        out += [f"Not reached: {c['unread']} of {sum(c[k]['jobs'] for k in ('option', 'program'))}" + (f" ({_md(c['stopped'])})" if c["stopped"] else "") + ".", ""]
+    return out
+
+
 def _contracts(data: dict) -> list[str]:
     fs = (data.get("spec") or {}).get("functions")
     if not fs:
@@ -526,6 +554,7 @@ def markdown(data: dict) -> str:
         *_model_lines(data),
         "",
         *_summary(data),
+        *_explained(data),
         *_met(data),
         "## Coverage",
         "",
@@ -840,6 +869,8 @@ def write(con: sqlite3.Connection, out_dir: str) -> tuple[str, str]:
     cited = {ci["ev"] for t in data["tasks"] for c in t["claims"] for ci in c["cites"]}
     if data["spec"]:
         cited |= {f["ev"] for f in data["spec"]["functions"]} | {b["ev"] for b in [data["spec"]["behaviour"]] if b}
+    if data["explained"]:
+        cited |= {ci["ev"] for p in data["explained"]["parts"] for c in p["claims"] if c["shown"] for ci in c["cites"]}
     for ev in sorted(cited):
         rec = store.get(ev)
         if rec is None:
