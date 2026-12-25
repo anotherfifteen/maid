@@ -84,7 +84,7 @@ def test_score_joins_the_key_and_counts_borderline_as_false(tmp_path, runs, caps
 def _graded(rate, programs, each):
     key = {"arms": ["x"], "reports": [{"arm": "x", "program": f"p{p}", "stated": 50} for p in range(programs)], "claims": {}}
     for i in range(programs * each):
-        key["claims"][f"g{i}"] = {"arm": "x", "program": f"p{i % programs}", "mark": "unmarked"}
+        key["claims"][f"g{i}"] = {"arm": "x", "program": f"p{i % programs}", "func": "f", "mark": "unmarked"}
     n = programs * each
     return [{**key["claims"][f"g{i}"], "true": i >= round(n * (1 - rate)), "borderline": False} for i in range(n)], key
 
@@ -95,9 +95,23 @@ def test_the_target_needs_the_rate_its_lower_end_and_enough_programs():
     assert met == {(0.92, 25, 12): True, (0.89, 25, 12): False, (0.92, 10, 30): False, (0.95, 25, 11): False}
 
 
+def test_each_arm_needs_its_own_programs_and_every_verdict():
+    rows, key = _graded(1.0, 10, 30)
+    other, _ = _graded(1.0, 30, 1)
+    both = {"arms": ["x", "y"], "reports": key["reports"], "claims": dict(enumerate(rows + other))}
+    s = blind.score(rows + [dict(r, arm="y") for r in other], both)
+    assert s["programs"] == 30 and s["arms"]["x"]["programs"] == 10 and not s["arms"]["x"]["target_met"]
+    rows, key = _graded(0.95, 26, 12)
+    assert blind.score(rows, key)["arms"]["x"]["target_met"] and not blind.score(rows[1:], key)["arms"]["x"]["target_met"]
+
+
 def test_a_key_of_another_sheet_is_refused(tmp_path, runs):
     _, rows, key = sheet(tmp_path, runs)
     with pytest.raises(ValueError, match="same claims"):
         blind.join(rows[1:], key)
+    _, other, _ = sheet(tmp_path, runs, "--seed", "2")
+    assert [r["id"] for r in other] == [r["id"] for r in rows]
+    with pytest.raises(ValueError, match="same claims"):
+        blind.join(other, key)
     with pytest.raises(ValueError, match="graded"):
         blind.join(rows, key)
