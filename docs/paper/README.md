@@ -13,6 +13,6 @@ they turn out to be true** (December 2026, second revision)
 
 The report is a preprint-style write-up of maid's accuracy measurements. It has not been
 peer reviewed. Its findings rest on one small test binary, four small held-out programs and
-fifteen real command-line tools, graded mostly by language models, as its limitations section explains.
+25 real command-line tools, graded mostly by language models, as its limitations section explains.
 Section 7, the real tools, was added on 25 December 2026 with the changes that led to it; the sections
 before it describe the system as it was on 9 and 10 December.

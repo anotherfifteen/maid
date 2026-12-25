@@ -182,7 +182,8 @@ def accuracy_history():
         ax.plot([x], [v["rate"]], "o", color=B9, ms=6, mec="white", mew=1, zorder=4)
         for i, t in enumerate(v["tests"] if len(v["tests"]) > 1 else []):
             ax.plot([x - 0.09 - 0.05 * i], [t["rate"]], "o", color="white", mec=B9, mew=1, ms=3.6, zorder=3)
-        ax.text(x, hi + 1.2, f"{v['rate']:.0f}%", ha="center", va="bottom", fontsize=8.5, fontweight="bold")
+        ax.text(x, hi + 1.6, f"{v['rate']:.0f}%", ha="center", va="bottom", fontsize=8.5, fontweight="bold",
+                bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.8})  # a gridline may run behind it
         ax.text(x + 0.04, lo, accuracy_chart.span((lo, hi)), ha="left", va="bottom", fontsize=7, color=INK2)
     ax.set_xticks(range(len(vs)), [f"{accuracy_chart.day(v['date'])}\n{v['commit']}\n{v['tools']} tools, {len(v['rows'])} claims"
                                    for v in vs])

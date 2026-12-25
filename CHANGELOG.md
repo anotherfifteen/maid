@@ -78,7 +78,8 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   Not measured yet: `bench/explain/PLAN.md` has the blind test it must pass first.
 - The README charts how many of maid's claims are true on real programs, by version of its defaults:
   `scripts/accuracy_chart.py` counts the graded claims named in `docs/paper/data/accuracy-history.csv`, and a test fails
-  when chart and claims disagree. The technical report has a new section on the fifteen real tools and the goal of 90%.
+  when chart and claims disagree. The technical report has a new section on the 25 real tools, the
+  decompiled C that made the writer worse, and the goal of 90%.
 - The README charts how much of a program can be rebuilt from maid's report, by version: `scripts/coverage_chart.py` counts the
   scores in `docs/paper/data/rebuild/` that `docs/paper/data/coverage-history.csv` names. First results of the rebuild test
   in docs/ACCURACY.md: 25% of runs match the original with the reports of 16 December, 19% with those of 21 December, no
