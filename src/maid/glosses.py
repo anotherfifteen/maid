@@ -285,9 +285,12 @@ def call_args(b, insns: list, k: int, takes=None) -> str | None:
 
     takes: the argument positions the callee can read (argregs.at_call), when that is known. A register
     set in the window that the callee never reads is scratch, or set early for a later call, whatever the
-    caller left in it: not an argument of this one."""
+    caller left in it: not an argument of this one. 32-bit code has a note of its own (stackargs.py)."""
     if insns[k].flow not in ("call", "icall"):
         return None
+    if b.bitness == 32:
+        from . import stackargs
+        return stackargs.call_args(b, insns, k)
     order = _ARGS_WIN64 if b.format in ("PE32+", "COFF") else _ARGS_SYSV
     lands = b.landings()
     full = {_REGS[regs[0]]: n for n, regs in enumerate(order)}

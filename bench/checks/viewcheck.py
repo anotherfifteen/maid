@@ -12,6 +12,7 @@ against iced-x86's operand, flag and register data, sharing no code with what wr
   hold at the jump, or the line must say as of when it does; the jump must go where the line says;
 - an argument note must say what the last instruction to write that register put there, and the same about when; it
   must have every register set just above the call that the function called reads before writing it;
+- the note of a 32-bit call must say what each word on the stack and each register it names holds (stackcheck.py);
 - a return line must name every way out of the function through a jump to another one, call `ret@` only what is a
   call or such a jump, and list the constant that a return is seen to load. Whether a value computed in more steps
   is right is not checked here but by tests/test_symex_diff.py, which runs the code on another emulator;
@@ -45,7 +46,10 @@ import sys
 
 import iced_x86 as ix
 
-from maid.binary import open_binary
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import stackcheck  # noqa: E402 - beside this file
+
+from maid.binary import open_binary  # noqa: E402
 from maid.db import connect
 from maid.evidence import EvidenceStore
 from maid.inventory import inventory
@@ -60,7 +64,7 @@ INFO = ix.InstructionInfoFactory()
 KIND = ix.OpKind
 CC = ix.ConditionCode
 MN = ix.Mnemonic
-ENDS = ("call", "icall", "jump", "ijump", "cjump", "ret")
+ENDS = ("call", "icall", "jump", "ijump", "cjump", "ret", "invalid")
 ORD = ("1st", "2nd", "3rd", "4th", "5th", "6th")
 SYSV = ("RDI", "RSI", "RDX", "RCX", "R8", "R9")
 WIN = ("RCX", "RDX", "R8", "R9")
@@ -806,7 +810,8 @@ def check(path: str, dwarf: bool = True, more: bool = False):
     starts = {f.lo for f in inventory(b) if f.kind == "func" and ".cold" not in f.name
               and f.source not in ("after-padding", "data-pointer", "pointer")} | set(b.plt_names())
     c.lands |= starts
-    params = parameters(path) if dwarf and b.format.startswith("ELF") else {}
+    read = parameters if b.bitness == 64 else stackcheck.words
+    params = read(path) if dwarf and b.format.startswith("ELF") else {}
 
     def text(ids) -> str:
         return "\n".join(store.get(i)["text"] for i in ([ids] if isinstance(ids, str) else ids))
@@ -831,6 +836,9 @@ def check(path: str, dwarf: bool = True, more: bool = False):
                 rows += [("return line", r) for r in returns(c, f, val, starts)]
                 rows += [("values call line", r) for r in received(c, insns, val)]
                 rows += [("values call line, extra", r) for r in extra(c, insns, val, params, VCALL)]
+        else:
+            rows += [("stack argument note", r) for r in stackcheck.notes(c, insns, dis)]
+            rows += [("stack argument note, extra", r) for r in stackcheck.extra(insns, dis, params)]
         yield f, [(kind, *r) for kind, r in rows]
 
 
