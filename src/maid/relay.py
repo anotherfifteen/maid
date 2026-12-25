@@ -18,8 +18,9 @@ from __future__ import annotations
 
 import hmac
 import json
+import re
 import threading
-from typing import Callable
+from typing import Callable, Iterable
 from urllib.parse import urlsplit
 
 MAX_BODY = 8 << 20
@@ -187,10 +188,13 @@ class Budget:
     @staticmethod
     def _price(model: object) -> tuple[float, float, float, float]:
         from .hosted import PRICES, price_of
-        return price_of(str(model)) or tuple(max(p[k] for p in PRICES.values()) for k in range(4))  # type: ignore[return-value]
+        return price_of(str(model)) or _dearest(PRICES.values())
 
     def _worst(self, body: dict, size: int) -> float:
+        from .hosted import PRICES
         p = self._price(body.get("model"))
+        if "fallbacks" in body:  # the provider picks the model that answers when this one declines
+            p = _dearest([p, *(v for k, v in PRICES.items() if k.startswith("claude-"))])
         out = body.get("max_tokens") or body.get("max_output_tokens") or MAX_OUTPUT_TOKENS
         return (size / 2 * max(p[0], p[3]) + out * p[1]) / 1e6  # two bytes a token: dense text, not typical text
 
@@ -218,7 +222,6 @@ class Budget:
     def cost(self, body: dict, reply: bytes) -> float | None:
         """What an answer cost, or None when it carries no usage. A fallback model's answer is priced as the
         dearer of the two."""
-        from .hosted import price_of
         r = _final(reply) or {}
         u = r.get("usage")
         if not isinstance(u, dict):
@@ -227,7 +230,10 @@ class Budget:
         def n(d: object, k: str) -> int:
             v = d.get(k) if isinstance(d, dict) else 0
             return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
-        p = max(self._price(body.get("model")), price_of(str(r.get("model"))) or (0.0, 0.0, 0.0, 0.0))
+        asked, served = str(body.get("model")), str(r.get("model") or "")
+        p = self._price(asked)
+        if served and not re.fullmatch(re.escape(asked) + r"(-\d{8}|-\d{4}-\d\d-\d\d)?", served):  # a dated name is the same model
+            p = _dearest([p, self._price(served)])
         write = n(u, "cache_creation_input_tokens")
         if "input_tokens_details" in u:  # OpenAI counts what it read from its cache as input too
             read = n(u["input_tokens_details"], "cached_tokens")
@@ -235,6 +241,11 @@ class Budget:
         else:
             read, fresh = n(u, "cache_read_input_tokens"), n(u, "input_tokens")
         return (fresh * p[0] + n(u, "output_tokens") * p[1] + read * p[2] + write * p[3]) / 1e6
+
+
+def _dearest(prices: Iterable[tuple[float, float, float, float]]) -> tuple[float, float, float, float]:
+    a, b, c, d = (max(k) for k in zip(*prices, strict=True))
+    return a, b, c, d
 
 
 def _final(reply: bytes) -> dict | None:

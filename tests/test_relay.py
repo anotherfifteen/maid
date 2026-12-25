@@ -117,6 +117,7 @@ def test_costs_are_counted_as_each_provider_reports_them():
                               input_tokens_details={"cached_tokens": 10**6})) == pytest.approx(0.4)
     # a fallback model that costs more than the one asked for, and a model with no known price
     assert b.cost(CLAUDE, _reply("claude-fable-5-2", input_tokens=10**6)) == pytest.approx(8)
+    assert b.cost(CLAUDE, _reply("claude-not-in-the-table", output_tokens=10**6)) == pytest.approx(40)
     assert b.cost({**CLAUDE, "model": "new"}, _reply("new", output_tokens=10**6)) == pytest.approx(40)
     ev = b'data: {"type":"response.completed","response":{"model":"gpt-6.2-astra","usage":{"output_tokens":1000000}}}\n\n'
     assert b.cost(GPT, b"event: x\ndata: {}\n\n" + ev) == pytest.approx(40)
@@ -143,6 +144,16 @@ def test_the_limit_holds_before_the_request_is_sent():
     assert e.value.status == 402 and b.refused == 1
     b.finish(b.start({**CLAUDE, "max_tokens": 100}, 10), CLAUDE, None)  # a smaller one fits; not taken: free
     assert b.pending == 0 and b.calls == 4
+
+
+def test_a_fallback_model_is_reserved_at_the_dearest_price():
+    """The provider picks who answers a request it declines: $0.80 of Opus output can come back as $1.60."""
+    b = Budget(1.0)
+    body = {**CLAUDE, "max_tokens": 40_000}
+    b.finish(b.start(body, 100), body, None)
+    with pytest.raises(Refused):
+        b.start({**body, "fallbacks": "default"}, 100)
+    assert b._worst({**body, "fallbacks": "default"}, 0) == pytest.approx(1.6)
 
 
 # ------------------------------------------------------------------ over HTTP
