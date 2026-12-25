@@ -31,7 +31,7 @@ static int by_getopt(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
-    char line[100];
+    static char line[100];
     int i;
     if (argc < 2) { fprintf(stderr, "what to do?\n"); maybe(atoi(argv[0])); return 4; }
     if (!strcmp(argv[1], "getopt")) return by_getopt(argc - 1, argv + 1);

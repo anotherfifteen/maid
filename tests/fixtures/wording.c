@@ -55,11 +55,25 @@ int search(int *a, int n, int k) {
     return -1;
 }
 
+/* instructions of newer processors */
+#ifdef __x86_64__
+#define NEW __attribute__((target("bmi,bmi2")))
+#else
+#define NEW
+#endif
+NEW unsigned rotated(unsigned x) { return x >> 7 | x << 25; }
+NEW long moved_down(long x, int n) { return x >> n; }
+NEW unsigned long moved_up(unsigned long x, int n) { return x << n; }
+NEW unsigned without(unsigned a, unsigned b) { return ~a & b; }
+NEW unsigned lowest_bit(unsigned a) { return a & -a; }
+NEW int one_bit(unsigned a) { return (a & (a - 1)) == 0 ? 7 : 9; }
+
 int main(int c, char **v) {
     struct box s = {c, 2, 3, 4, 5, 6};
     long t = any_equal(seen, 8, c) + last_negative(seen, 8) + from_box(c, s) + keeps(c) + tenth(c) + utenth(c) + high(c, c)
         + swap_old(c) + was_nine(&seen[c & 7]) + byte_high() + byte_low() + above(c, g) + widened(c, g) + pick(c) + far_below(c)
-        + ushift(c) + divided(c, c) + by_table(c & 1, c) + search(seen, 8, c);
+        + ushift(c) + divided(c, c) + by_table(c & 1, c) + search(seen, 8, c)
+        + rotated(c) + moved_down(c, 3) + moved_up(c, 3) + without(c, g) + lowest_bit(c) + one_bit(c);
     printf("%ld %f\n", t, squared(c));
     return 0;
 }

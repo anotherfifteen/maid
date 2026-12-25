@@ -359,8 +359,9 @@ class Outside:
         first = self._before(c, v, before, text=True) if word else ""
         if first is None:
             return None  # the end of a word whose beginning is not known
-        full, part = first + text, n is not None and n < len(text)
+        full, part = first + text, n is not None and n <= len(text)  # n characters are compared: any word that starts so
         full = full[:len(first) + n] if part else full
+        part &= not full.endswith("=") and not any(full in o.names for o in self.out.options)
         if interface.OPTION_RE.match(full) or part and full.startswith("-") and full.strip("-"):
             return [((full + "..." * part,), "a value" if full.endswith("=") else "")]
         if word and not first and re.fullmatch(r"[A-Za-z][\w-]*", full):
@@ -675,10 +676,24 @@ class Outside:
         if where == "fd":
             where = {1: "stdout", 2: "stderr"}.get(s.args[0].const, "a file")
         elif isinstance(where, int):
-            ends = [z for y, _ in c.words.flow.expand(s.args[where], 8) or [] for z in ([y.a[1], y.a[2]] if y.op == "ite" else [y])]
-            names = {c.words.val(z) for z in ends}
+            names = self._streams(c, s.args[where])
             where = BOTH if names == {"stdout", "stderr"} else names.pop() if names in ({"stdout"}, {"stderr"}) else "a file"
         return where, s.args[k], n, None, True
+
+    def _streams(self, c: Contract, v: X) -> set[str | None]:
+        """The names of the streams a value can be; also of one read through a choice of two addresses."""
+        flow, out = c.words.flow, set()
+
+        def ends(x: X) -> list[X]:
+            return [z for y, _ in flow.expand(x, 8) or [] for z in ([y.a[1], y.a[2]] if y.op == "ite" else [y])]
+
+        for y in ends(v):
+            t = c.words.val(y)
+            if t not in ("stdout", "stderr") and y.op == "s" and y.a[0] in flow.ex.loads:
+                out |= {(c.words.val(z) or "").removeprefix("&") for z in ends(flow.ex.loads[y.a[0]][0])}
+            else:
+                out.add(t)
+        return out
 
     def _texts(self, c: Contract, v: X) -> list[str]:
         """The constant texts a value can point to."""

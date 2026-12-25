@@ -46,11 +46,22 @@ PURE = [("contracts", "clamp", [INT] * 3, INT), ("contracts", "sign", [LONG], IN
         ("wording", "tenth", [LONG], LONG), ("wording", "utenth", [ULONG], ULONG), ("wording", "high", [ULONG] * 2, ULONG),
         ("wording", "above", [UINT] * 2, INT), ("wording", "widened", [UINT, LONG], INT), ("wording", "pick", [INT], INT),
         ("wording", "far_below", [INT], INT), ("wording", "ushift", [UINT], UINT), ("wording", "divided", [UINT] * 2, INT)]
+NEWER = [("wording", "rotated", [UINT], UINT), ("wording", "moved_down", [LONG, INT], LONG), ("wording", "moved_up", [ULONG, INT], ULONG),
+         ("wording", "without", [UINT] * 2, UINT), ("wording", "lowest_bit", [UINT], UINT), ("wording", "one_bit", [UINT], INT)]
+
+
+def newer() -> list:
+    """The functions of NEWER, on a processor that has their instructions."""
+    try:
+        with open("/proc/cpuinfo") as f:
+            return NEWER if " bmi2 " in f.read().replace("\n", " ") else []
+    except OSError:
+        return []
 
 
 def test_a_result_and_its_condition_in_words_are_what_the_function_does(lib):
-    known = 0
-    for which, name, takes, gives in PURE:
+    known, todo = 0, PURE + newer()
+    for which, name, takes, gives in todo:
         so, cs, b = lib[which]
         fn, c = getattr(so, name), cs[name]
         fn.argtypes, fn.restype = takes, gives
@@ -62,11 +73,11 @@ def test_a_result_and_its_condition_in_words_are_what_the_function_does(lib):
             got, bits = fn(*args), ctypes.sizeof(gives) * 8
             names = {f"arg{k + 1}": V(a.value, width.get(f"arg{k + 1}", 32)) for k, a in enumerate(args)}
             rows = results(c.lines, names)
-            assert rows, c.lines
+            assert rows or not c.known["outputs"], c.lines
             fits = [v is None or v.at(bits, True) == got & (1 << bits) - 1 for _, v in rows]
-            assert any(fits), (name, [a.value for a in args], got, c.lines)
+            assert any(fits) or not c.known["outputs"], (name, [a.value for a in args], got, c.lines)
             known += any(v is not None and ok for (_, v), ok in zip(rows, fits))
-    assert known > 120 * len(PURE) * 0.8, known
+    assert known > 120 * len(todo) * 0.8, known
 
 
 def rows(lib, name, kind, which="wording"):

@@ -116,6 +116,27 @@ class Steps:
             a, n = self.get(s, ins, 0, w), self.get(s, ins, 1, w if ins.op1_kind == ix.OpKind.REGISTER else 8)
             s.flags = ("bit", a, n, sx.trunc(sx.shift("lshr", a, sx.trunc(n, w)), 1))
             return None
+        if mn in ("rorx", "shlx", "shrx", "sarx"):  # the BMI2 forms: a register of their own, no flags
+            w = self.width(ins, 0)
+            a = self.get(s, ins, 1, w)
+            if mn == "rorx":
+                k = ins.immediate(2) % w
+                r = sx.bitop("or", sx.shift("lshr", a, C(k, w)), sx.shift("shl", a, C(w - k, w))) if k else a
+            else:
+                r = sx.shift({"shlx": "shl", "shrx": "lshr", "sarx": "ashr"}[mn], a, self.get(s, ins, 2, 8))
+            self.put(s, ins, 0, r)
+            return None
+        if mn in ("andn", "blsr", "blsi", "blsmsk"):
+            w = self.width(ins, 0)
+            a = self.get(s, ins, 1, w)
+            if mn == "andn":
+                r = sx.bitop("and", sx.bitop("xor", a, C(-1, w)), self.get(s, ins, 2, w))
+                s.flags = ("logic", r, r, r)
+            else:
+                r = sx.bitop("xor" if mn == "blsmsk" else "and", a, sx.sub(C(0, w), a) if mn == "blsi" else sx.sub(a, C(1, w)))
+                s.flags = ("other", a, None, r)
+            self.put(s, ins, 0, r)
+            return None
         if mn in ("rol", "ror") and ins.op_count == 2 and ins.op1_kind == ix.OpKind.IMMEDIATE8:
             w = self.width(ins, 0)
             k = ins.immediate(1) % w
