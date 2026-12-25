@@ -45,30 +45,31 @@ def source(path: str) -> dict[int, dict]:
                     d = dies.get(a.value + (cu.cu_offset if a.form != "DW_FORM_ref_addr" else 0))
                     if d is None:
                         return "?"
-                    if d.tag == "DW_TAG_pointer_type":
+                    if d.tag in ("DW_TAG_pointer_type", "DW_TAG_reference_type", "DW_TAG_rvalue_reference_type"):
                         return "pointer"
                     if d.tag == "DW_TAG_base_type":
                         return "float" if d.attributes["DW_AT_encoding"].value == 4 else "number"
                     if d.tag == "DW_TAG_enumeration_type":
                         return "number"
-                    if d.tag in ("DW_TAG_structure_type", "DW_TAG_union_type", "DW_TAG_array_type"):
+                    if d.tag in ("DW_TAG_structure_type", "DW_TAG_class_type", "DW_TAG_union_type", "DW_TAG_array_type"):
                         return "struct"
                 return "?"
 
             for d in dies.values():
                 if d.tag != "DW_TAG_subprogram" or "DW_AT_low_pc" not in d.attributes:
                     continue
-                o = d
+                o, typed = d, d if "DW_AT_type" in d.attributes else None
                 while "DW_AT_abstract_origin" in o.attributes or "DW_AT_specification" in o.attributes:
                     a = o.attributes.get("DW_AT_abstract_origin") or o.attributes["DW_AT_specification"]
                     o = dies.get(a.value + (cu.cu_offset if a.form != "DW_FORM_ref_addr" else 0))
                     if o is None:
                         break
+                    typed = typed or (o if "DW_AT_type" in o.attributes else None)
                 if o is None or "DW_AT_name" not in o.attributes:
                     continue
                 kids = list(o.iter_children())
                 out[d.attributes["DW_AT_low_pc"].value] = {
-                    "name": o.attributes["DW_AT_name"].value.decode(), "result": kind(o),
+                    "name": o.attributes["DW_AT_name"].value.decode(), "result": kind(typed) if typed else None,
                     "args": [kind(k) for k in kids if k.tag == "DW_TAG_formal_parameter"],
                     "more": any(k.tag == "DW_TAG_unspecified_parameters" for k in kids),
                     "noreturn": "DW_AT_noreturn" in o.attributes}
@@ -77,7 +78,7 @@ def source(path: str) -> dict[int, dict]:
 
 def check(path: str) -> tuple[Counter, list[str]]:
     b = open_binary(path)
-    _, cs = contracts.compute(b, time.time() + 60)
+    _, cs = contracts.compute(b, time.monotonic() + 60)
     src = source(path)
     n, bad = Counter(), []
 
@@ -112,10 +113,12 @@ def check(path: str) -> tuple[Counter, list[str]]:
         text = " ".join(c.outputs)
         if "never returns" in text:
             n["never returns", "said"] += 1
+        elif s["result"] == "struct":  # a small one comes back in registers, a larger one through a hidden argument
+            pass
         elif re.search(r": returns ", text):
-            score("returns a value", s["result"] not in (None, "float", "struct"), f"{c.name}: {[o for o in c.outputs if 'returns ' in o][:2]}")
+            score("returns a value", s["result"] not in (None, "float"), f"{c.name}: {[o for o in c.outputs if 'returns ' in o][:2]}")
         elif "sets no result" in text:
-            score("returns nothing", s["result"] in (None, "float", "struct"), f"{c.name}: source returns a {s['result']}")
+            score("returns nothing", s["result"] in (None, "float"), f"{c.name}: source returns a {s['result']}")
     return n, bad
 
 

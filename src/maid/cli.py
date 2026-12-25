@@ -509,7 +509,7 @@ def cmd_run(args) -> int:
         if not args.quiet:
             print(f"decompiled functions imported: {n}")
     res = coord.run()
-    if args.contracts == "on" and res.status != "interrupted":
+    if getattr(args, "contracts", "on") == "on" and res.status != "interrupted":
         _describe(coord.con, coord.binary, args.quiet)
     md, js = write(coord.con, args.out)
     story = _story(coord.con, args.out)
@@ -1301,6 +1301,11 @@ def cmd_spec(args) -> int:
     if args.db and binary.sha256 != get_meta(con, "sha256"):
         print(f"maid: {path} is not the file this run analysed", file=sys.stderr)
         return 2
+    if not args.db and not binary.go_library:  # a run knows its library tasks already
+        from .coordinator import native_library
+        from .inventory import inventory
+
+        binary.library = native_library(binary, [{"lo": f.lo, "hi": f.hi, "name": f.name, "kind": f.kind} for f in inventory(binary)])
     s = spec.build(con, binary, args.seconds)
     if args.db:
         print(spec.line(s) + f"\n`maid report --db {args.db}` shows them")

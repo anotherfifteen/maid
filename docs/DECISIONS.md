@@ -1935,3 +1935,22 @@ Heather asked for accuracy without more training of the 9B, and for maid to say 
   A second check on 8 real tools (87/96 true) did not move it either.
 - **No repair of doubtful claims.** The 9B's rewrites were 88% true and passed its own second look, so they would
   have lowered the rate of the stated claims (ACCURACY.md, iteration 11).
+
+## Describe the whole program by computation, beside the claims (2026-12-25)
+
+The rebuild bench showed reports that were mostly true and still useless for rebuilding a program: they
+named an option and did not say what it does, and most functions had no statement of what they return.
+
+- **Code writes it, not the model.** What a function takes, returns, writes and calls can be computed for nearly
+  every function, so there is no reason to spend the model's attention, or its error rate, on it.
+- **After the run, in a table of its own.** Rule claims accepted during a run go into later prompts. These facts are
+  computed once the analysis is over, so prompts, claims and the accuracy numbers stay what they were. Showing them to
+  the writer is a separate experiment, off until it is measured.
+- **Conditions are necessary ones.** A line says what every way to it has passed. Leaving a condition out when it has no
+  words keeps the line true; guessing one would not.
+- **Checked a second way.** The contracts come from what all ways into a block agree on; replay.py walks single paths
+  instead. While it was written it found one real mistake: a result reached two ways had been given the conditions
+  of one. A test plants mistakes and requires that it finds them.
+- **Coverage next to accuracy, never in place of it.** The table counts what is described; how much of the model's part
+  is true is measured by grading.
+- **Not modelled:** Go's registers, 32-bit code, results in two registers, what a call through an unknown pointer does.

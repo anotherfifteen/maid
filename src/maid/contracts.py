@@ -127,6 +127,7 @@ class Program:
         self.funcs = [f for f in inventory(b) if f.kind == "func" and not _stub(b, f)]
         main = bottomup.main_of(b)
         self.order = sorted(self.funcs, key=lambda f: (f.lo in last, f.lo != main, f.hi - f.lo))
+        self.last = last
         self.plt = dict(b.plt_names())
         self.pie = min((s.addr for s in b.sections if s.addr), default=0) < 0x10000
         self.facts: dict[int, Facts | None] = {}
@@ -152,7 +153,7 @@ class Program:
 
     # ---------------------------------------------------------------- functions that never come back
     def _noreturn(self) -> set[int]:
-        out: set[int] = set()
+        out = {a for a, n in self.plt.items() if n.split("@")[0].lstrip("_") in ("longjmp", "siglongjmp", "longjmp_chk")}
         b = self.b
         code = {}
         for insns in b.sweep().values():
@@ -237,6 +238,10 @@ class Program:
         try:
             if self.b.bitness != 64:
                 self.skipped[f.lo] = "32-bit code"
+            elif self.b.go_library:
+                self.skipped[f.lo] = "Go passes arguments in other registers"
+            elif f.lo in self.last and f.lo not in self.called:
+                self.skipped[f.lo] = "library code"
             elif self.deadline is not None and time.monotonic() > self.deadline:
                 self.skipped[f.lo] = "out of time"
             elif len(self.facts) - len(self.skipped) >= MAX_FUNCS:
@@ -257,8 +262,11 @@ class Program:
     def run(self) -> None:
         """Facts of every function, then how many arguments each takes: a register a function passes on
         untouched counts when the function it calls reads it."""
+        self.called: set[int] = set()  # what the functions looked at first call: their argument counts are needed
         for f in self.order:
-            self.look(f)
+            x = self.look(f)
+            if x is not None and self.last and f.lo not in self.last:
+                self.called.update(s.target for s, _ in x.calls if s.target is not None)
         n = {}
         for f in self.funcs:
             x = self.facts[f.lo]

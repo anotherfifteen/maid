@@ -361,6 +361,8 @@ def _described(data: dict) -> list[str]:
            f"| functions a model reading describes | {_share(sum(k.get(g, 0) for g in grades.ORDER[:3]), n)} |"]
     if c["options"]:
         out += [f"| command-line options whose effect the code shows | {_share(c['options_explained'], c['options'])} |"]
+    if c["why_not"]:
+        out.append("| functions without one, and why | " + ", ".join(f"{n}: {_md(why)}" for why, n in sorted(c["why_not"].items())) + " |")
     if c["withheld"]:
         out.append(f"| contracts held back: they did not fit a path (a mistake in maid's rules) | {len(c['withheld'])} |")
     if c["n_rejected"]:

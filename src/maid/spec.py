@@ -39,8 +39,10 @@ _LINE = re.compile(r"^(0x[0-9a-f]+): (.*)$")
 def shorter(text: str, room: int) -> str:
     """The line with fewer of its conditions: each is needed, so what is left still holds."""
     head, sep, when = text.partition(", only when ")
-    if len(text) <= room or not sep:
+    if len(text) <= room:
         return text
+    if not sep:
+        return re.sub(r"^(v\d+ is ).*", r"\1a value too long to write out", text)
     depth, cuts = 0, []
     for m in re.finditer(r"[()]| and ", when):
         depth += {"(": 1, ")": -1}.get(m[0], 0)
@@ -120,7 +122,7 @@ def build(con: sqlite3.Connection, b, seconds: float = SECONDS) -> dict:
         rows.append(("cli", 0, "", ev, {"groups": [g for g in groups if g[1]]}))
     s = {"functions": sum(1 for c in cs if c.lo not in lib and c.part_of is None), "library": sum(1 for c in cs if c.lo in lib),
          "contracts": count["contract"], "full": count["full"], "replayed": count["replayed"], "paths": sum(r.paths for r in checked.values()),
-         "not_read": count["not read"], "withheld": [f"{p.name(lo) or hex(lo)}: {w}"[:300] for lo, w in sorted(wrong.items()) if lo not in lib],
+         "not_read": count["not read"], "why_not": dict(Counter(w for lo, w in p.skipped.items() if lo not in lib)), "withheld": [f"{p.name(lo) or hex(lo)}: {w}"[:300] for lo, w in sorted(wrong.items()) if lo not in lib],
          "options": len(out.options), "options_explained": sum(1 for x in out.options if x.does),
          "options_with_help": sum(1 for x in out.options if x.help), "lines": shown.n, "rejected": shown.bad[:20], "n_rejected": len(shown.bad),
          "seconds": round(time.monotonic() - t0, 1)}
@@ -141,6 +143,8 @@ def line(s: dict) -> str:
         out += f" | options explained: {s['options_explained']}/{s['options']}"
     if s["withheld"] or s["n_rejected"]:
         out += f" | held back as rule mistakes: {len(s['withheld'])} contracts, {s['n_rejected']} lines"
+    if s["why_not"]:
+        out += " | not read: " + ", ".join(f"{n} ({why})" for why, n in sorted(s["why_not"].items()))
     return out + f" | {s['seconds']:.0f}s"
 
 

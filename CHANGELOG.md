@@ -9,6 +9,15 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Added
 
+- The report says what every function takes, returns, changes and calls, and what each command-line option does, which
+  messages the program prints and which exit status follows. All of it is computed from the code after the run
+  (`contracts.py`, `outside.py`); no model writes or sees it. Each contract is checked a second way against single paths
+  through the function, and one that does not fit is held back. On 15 real tools the contracts agree with the source
+  on 1,184 of 1,186 facts that debug information can settle; on ten programs kept aside for testing, on 73 of 73.
+  `--contracts off` leaves it out. x86-64 only, and not for Go.
+- `maid spec FILE` prints the same for any file without a run; `maid spec --db maid.db` adds it to a finished run.
+- The report's coverage table counts the functions with a contract, those a model reading describes and the options whose
+  effect is shown. `bench/coverscore.py` puts them beside the graded truth of the claims and the rebuild score.
 - `--claims plain` (experimental, off): the writer is asked for single checked facts about functions and their
   parts, not purposes. Graded real-tool claims were true less often the longer they were and when they named a
   purpose; this is the switch for measuring whether asking differently helps.
