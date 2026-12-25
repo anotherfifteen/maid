@@ -82,6 +82,10 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Fixed
 
+- A run could end as "stalled" (exit code 1) with every function done. The coverage figures were read in
+  several queries, each seeing the board as it was at that instant, so a task that finished in between was
+  counted as closed but not as done. They are now read at one moment. Seen about once in 40 runs of a resume
+  test under load.
 - Confined runs with a hosted model: the run was refused its own endpoint, a gateway given as `--endpoint` was
   ignored, and a ChatGPT sign-in used a request form that flow does not take. An endpoint on another machine
   named by `$MAID_ENDPOINT` or as `--endpoint=URL` was not reachable from inside.
