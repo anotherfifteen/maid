@@ -466,7 +466,9 @@ def _only_writes(b, a: int, name: str, refs: list, looked: dict, wrappers: dict)
 
 def _slot(b, i) -> Callee | None:
     """An import called through its own slot: the instruction names it."""
-    n = next((b.got_names[r] for r in i.refs if r in b.got_names), None) if i.flow in ("icall", "ijump") else None
+    if i.flow not in ("icall", "ijump") or not re.search(r"\[0x[0-9a-f]+\]$", i.text):
+        return None  # [table+eax*4] names the table's first slot and may call any of them
+    n = next((b.got_names[r] for r in i.refs if r in b.got_names), None)
     return Callee(n, "slot") if n else None
 
 

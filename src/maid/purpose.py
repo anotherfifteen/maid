@@ -225,12 +225,39 @@ CALL_ROLES = {"printer", "network", "exfiltration", "launcher", "command-injecti
               "injection", "loader", "keylogger", "screen-capture", "allocator", "copy"}
 _LITERAL_RE = re.compile(r'"(?:[^"\\\n]|\\.)*"')
 _PEB_LOAD = re.compile(r"\b(?:gs:\[0x60\]|fs:\[0x30\])")
-_PEB_NOTE = re.compile(r"\{PEB: reads [^}]*\}")
+_PEB_INTO = re.compile(r"0x[0-9a-f]+: mov ([re][a-ds][xi]|r\d+), (?:[qd]word ptr )?(?:gs:\[0x60\]|fs:\[0x30\])")
+_VOLATILE = {"rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "eax", "ecx", "edx"}
 
 
 def _no_prose(text: str) -> str:
     """text with every quoted string of more than one word blanked, but for a request or address it may send to."""
     return _LITERAL_RE.sub(lambda m: m[0] if not re.search(r"\s", m[0]) or re.search(r"https?://|HTTP/", m[0]) else '""', text)
+
+
+def _peb_settled(lines: list[str], k: int) -> bool:
+    """The PEB pointer loaded at lines[k] is only used to read fields the disassembly notes, until its register
+    holds something else. A copy, a branch, or a field with no note leaves open what else is read."""
+    m = _PEB_INTO.match(lines[k])
+    if not m:
+        return False
+    word = re.compile(r"\b" + (m[1] + r"[dwb]?" if m[1][1:].isdigit() else r"(?:[re]?" + m[1][1:] + "|" + m[1][1] + r"[lh]|"
+                                + m[1][1:] + r"l)") + r"\b")
+    for ln in lines[k + 1:]:
+        text = ln.split(": ", 1)[-1].split("  ; ")[0]
+        op, _, rest = text.partition(" ")
+        if op.startswith("ret") or op == "call" and m[1] in _VOLATILE and not word.search(rest):
+            return True
+        if op == "call" or op.startswith("j"):
+            return False
+        if not word.search(rest):
+            continue
+        dest, _, src = rest.partition(", ")
+        if not re.fullmatch(r"(?:[qd]?word ptr |byte ptr )?\[" + m[1] + r"(?:\+0x[0-9a-f]+)?\]", src) or \
+                "{PEB: reads " not in ln or not re.fullmatch(r"\w+", dest):
+            return False
+        if word.fullmatch(dest):
+            return True
+    return False
 
 
 def _norm(s: str) -> str:
@@ -383,9 +410,9 @@ def check(claim: dict, recs: list[dict]) -> list[str]:
         if role.id in CALL_ROLES:
             ground = _no_prose(ground)
         if role.id in ("anti-debug", "anti-analysis") and (
-                len(set(_PEB_NOTE.findall(ground))) >=
-                len({ln for ln in ground.splitlines() if _PEB_LOAD.search(ln)}) > 0):
-            # each PEB read shows its field: the module list or the command line is no debugger check
+                loads := {ln for ln in ground.splitlines() if _PEB_LOAD.search(ln)}) and loads <= {
+                ls[k] for r in code_recs for ls in [r["text"].splitlines()] for k in range(len(ls)) if _peb_settled(ls, k)}:
+            # every field read is noted: the module list or the command line is no debugger check
             ground = _PEB_LOAD.sub("", ground)
         ok = bool(role.ground and role.ground.search(ground))
         if role.id == "dispatcher" and not ok:  # a branch that picks which function runs

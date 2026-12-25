@@ -228,3 +228,25 @@ def test_an_argument_copied_from_a_register_overwritten_since_says_so():
         return I(text=text, flow=flow, refs=[], addr=addr)
     code = [ins(0x10, "mov rcx, rax"), ins(0x13, "mov rax, rbx"), ins(0x16, "call rax", "icall")]
     assert call_args(code, 2, win64=True) == "{args: 1st rcx = rax as it was at 0x10}"
+
+
+def test_a_peb_read_counts_as_settled_only_when_every_use_is_noted():
+    from maid.purpose import _peb_settled
+    load, ldr = "0x10: mov rax, gs:[0x60]", "0x19: mov rcx, [rax+0x18]  ; {PEB: reads its Ldr field}"
+    params = "0x19: mov rax, [rax+0x20]  ; {PEB: reads its ProcessParameters}"
+    assert _peb_settled([load, params, "0x1d: jmp 0x40"], 0)
+    assert _peb_settled([load, ldr, "0x1d: ret"], 0) and _peb_settled([load, ldr, "0x1d: call 0x40"], 0)
+    for more in ("0x1d: cmp byte ptr [rax+0x2], 0", "0x1d: mov rbx, rax", "0x1d: je short 0x30", "0x1d: call rax",
+                 "0x1d: movzx eax, byte ptr [rax+0x2]"):
+        assert not _peb_settled([load, ldr, more, "0x20: ret"], 0), more
+    assert not _peb_settled(["0x10: mov r8, gs:[0x60]", "0x19: mov rcx, r8", "0x1c: ret"], 0)
+    assert not _peb_settled(["0x10: mov rsi, gs:[0x60]", "0x19: mov [rcx], rsi", "0x1c: ret"], 0)
+
+
+def test_a_call_through_a_table_of_imports_is_not_named_after_its_first_slot(win):
+    from types import SimpleNamespace as I
+    slot = next(iter(win.b.got_names))
+    call = I(flow="icall", refs=[slot], addr=1, text=f"call dword ptr [eax*4+{slot:#x}]")
+    assert callees._slot(win.b, call) is None
+    call.text = f"call dword ptr [{slot:#x}]"
+    assert callees._slot(win.b, call).how == "slot"
