@@ -169,11 +169,8 @@ calls leave the schema and the model must submit claims (the stall breaker). Bef
 only narrate a single instruction, and moves a cite whose quote sits in a different record of
 the task's working set to that record.
 
-With `--author-votes N` (default 1), a step that answers with claims is asked N - 1 more times
-at temperature 0.7 with other seeds, and a behaviour, identity or hypothesis claim goes on to the
-validator only if at least half the answers make it (same roles about the same functions, or the
-same words and numbers); see vote.py. When a decompiler export was imported (`--decompiled`, made
-by `integrations/ghidra/maid_decompile.py`), a function task shows the function's pseudo-C first,
+When a decompiler export was imported (`--decompiled`, made by
+`integrations/ghidra/maid_decompile.py`), a function task shows the function's pseudo-C first,
 pinned with its disassembly pages (at most 5,000 characters of C), with a note that the C is for
 reading and the disassembly is for citing.
 
@@ -370,7 +367,7 @@ package maid never imports), only inside a memory budget, under a hard cap. See
 | Failure | What happens |
 |---|---|
 | Model server down or restarting | Retried for about 15 s, then the task is given back without using an attempt, and workers wait. A fallback server answers if configured. After `--model-wait` seconds the run goes on with the rules alone, marks those tasks as degraded, and probes the model every 30 s. |
-| Judge unreachable | The review goes back to the queue. It is never approved unjudged while the outage is young. Once degraded, it is reviewed without the judge and marked. |
+| Judge unreachable | The review goes back to the queue; the scores it already had are kept and not asked again. It is never approved unjudged while the outage is young. Once degraded, it is reviewed without the judge, and each claim the judge would have read is marked unjudged. |
 | Bad model reply (invalid JSON, cut off) | A cut-off reply is asked again with twice the token budget. Otherwise the step counts as a tool error and the task goes on. |
 | The machine sleeps (laptop lid) | The coordinator sees more time pass between two turns than its polling explains and extends every lease by the gap, so nothing is reaped on wake. A lease that expires while its worker is still alive gives the task its attempt back. |
 | A bug in an optional post-sweep step (junk clusters, modules, flow sites, interpreters, data objects) | That step is skipped with a comment on the sweep task; the run goes on without it, and `--resume` no longer hits it again. |
@@ -557,7 +554,6 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | frontier.py | maid frontier: hosted baseline and big-model pass on maid's own test programs, cost estimate and gate |
 | validator.py | citation rules |
 | purpose.py | rule 8: the fixed list of roles a claim may give code, the evidence each needs, and the same list for the prompt |
-| vote.py | self-consistency voting for the writer (`--author-votes N`): an interpretive claim stays only if most samples make it |
 | board.py | the kanban board |
 | flow.py | input sources followed to sinks across calls |
 | vm.py | bytecode interpreters and their handler tables |
@@ -600,6 +596,7 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | calibrate.py | the combined claim score and its keep threshold (claims or functions mode): a measurement tool for `maid accuracy`, not used in runs |
 | accuracy.py | truth rate of kept claims: graded claim banks, replay of the gate ([ACCURACY.md](ACCURACY.md)) |
 | accstats.py | how sure the accuracy numbers are: intervals that resample functions, paired and unpaired comparisons, AUROC of a per-claim score, splits without leaks, sample sizes, grader agreement |
+| blind.py | blind grading sheets: claims without their marks or arm, drawn from tasks every arm finished, the key in a second file, and the check of the accuracy target |
 | selfplay.py, selfplay_gen.py | self-play: generated programs with answer keys, and the grader that marks claims against them ([SELFPLAY.md](SELFPLAY.md)) |
 | coordinator.py | the task graph and main loop |
 | coverage.py | the stopping rule |

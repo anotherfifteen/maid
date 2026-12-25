@@ -218,8 +218,9 @@ to versions whose hashes were checked when it was made (`uv pip compile pyprojec
 PyPI cannot reach the analysis process without a change to this file. A plain `pip install .`
 also works and takes the newest compatible versions. For the tests: `pip install pytest && pytest`.
 
-The one optional extra is `maid[mlx]`: MLX for `maid serve --engine mlx` on Apple Silicon (it installs
-nothing elsewhere). The Ghidra scripts run inside Ghidra and need nothing from pip,
+Everything else is an optional extra: `maid[mlx]` for `maid serve --engine mlx` on Apple Silicon, `maid[claude]` and
+`maid[openai]` (or `maid[hosted]` for both) for hosted models, and `maid[unsafe]`, or its parts by name, for the C and C++
+backends that need `--memory-safe off`. The Ghidra scripts run inside Ghidra and need nothing from pip,
 and the Claude Code plugin is the repository itself. A local model needs llama.cpp's
 `llama-server` (see [docs/MODELS.md](docs/MODELS.md)); without one, maid runs on its rules alone.
 
@@ -341,7 +342,7 @@ maid is built to lower the risk of opening a hostile file, not to remove it. Wha
   process that the operating system fences in: on Linux (bubblewrap) no network but the model
   server, a filesystem view of only the system and Python folders, the input files (read-only) and
   the output folder, no terminal, no saved keys, all capabilities dropped, a seccomp filter against
-  kernel attack surface and a cgroup memory cap; on macOS a deny-by-default sandbox-exec profile
+  kernel attack surface and, with a systemd user session, a cgroup memory cap; on macOS a deny-by-default sandbox-exec profile
   (not yet tested on a Mac). A
   small supervisor outside holds the terminal, the keys, grants and the audit log, and relays model
   requests. If the fence cannot be built, nothing runs; `--no-confine` runs unconfined, with a
@@ -372,7 +373,7 @@ What remains:
   anyway.
 - **Confinement is a layer, not a VM.** A kernel bug reachable from the syscalls the analysis may
   still make would get past it, a compromised analysis can write false results into its own
-  output folder and knowledge base, and on macOS there is no memory cgroup and no namespaces. For
+  output folder, and on macOS there is no memory cgroup and no namespaces. For
   real malware, also use a disposable VM with no shared folders, or a separate machine with nothing
   you care about ([docs/CONFINE.md](docs/CONFINE.md#real-malware-use-a-disposable-vm-as-well)).
 

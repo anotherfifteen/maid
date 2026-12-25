@@ -8,7 +8,7 @@ import subprocess
 import pytest
 from conftest import CC, HERE
 
-from maid import gatebench, llm
+from maid import gatebench
 from maid import symex as sx
 from maid.agent import TaskContext, run_agent
 from maid.binary import Binary
@@ -181,50 +181,6 @@ def test_a_claim_repeated_in_an_attempt_is_kept_once(tmp_path):
     assert [c["claim"] for c in res.accepted] == [claim["claim"]]
 
 
-# ------------------------------------------------------------------ toggles
-def _judge_schema(model):
-    seen = {}
-
-    def chat(messages, schema, **kw):
-        seen["schema"], seen["system"] = schema, messages[0]["content"]
-        item = schema["properties"]["verdicts"]["items"]["properties"]
-        v = {"verdict": "not shown"} if "verdict" in item else {"supported": False}
-        return {"verdicts": [{"reason": "r", "line": "", **v}]}
-    model._chat = chat
-    out = model.judge_explained([{"claim": "c", "cites": []}], ["e"])
-    return seen["schema"]["properties"]["verdicts"]["items"]["properties"], out
-
-
-def test_the_abstaining_judge_is_a_setting_of_the_run(monkeypatch):
-    monkeypatch.delenv("MAID_JUDGE_ABSTAIN", raising=False)
-    m = llm.OpenAICompatModel("http://127.0.0.1:9/v1")
-    props, out = _judge_schema(m)
-    assert "supported" in props and out[0][0] is False  # off: "not supported" strikes
-    m.judge_abstain = True
-    props, out = _judge_schema(m)
-    assert "verdict" in props and out[0][0] is None and out[0][1].startswith("abstained")  # on: kept, unjudged
-    monkeypatch.setenv("MAID_JUDGE_ABSTAIN", "1")
-    m.judge_abstain = False  # the flag wins over the environment, so an A/B arm is what its command says
-    assert "supported" in _judge_schema(m)[0]
-    del m.judge_abstain
-    assert "verdict" in _judge_schema(m)[0]  # no flag: the environment, as before
-
-
-def test_the_cli_flag_sets_it_on_the_judging_model_and_the_pin(monkeypatch):
-    from maid import pin
-    from maid.cli import _votes
-
-    class Args:
-        judge_votes, author_votes, judge_abstain = 1, 1, "on"
-    inner = llm.OpenAICompatModel("http://127.0.0.1:9/v1")
-    wrapped = _votes(llm.FallbackModel([inner]), Args)
-    assert wrapped.judge_abstain is True and inner.judge_abstain is True
-    monkeypatch.setattr(inner, "props", lambda: None)
-    assert pin.describe(inner)["request"].get("judge_abstain") is True
-    Args.judge_abstain = "off"
-    assert _votes(inner, Args).judge_abstain is False and "judge_abstain" not in pin.describe(inner)["request"]
-
-
 # ------------------------------------------------------------------ computed values for the writer
 def test_values_view_states_what_the_code_computes(shapes, tmp_path):
     b, _, syms, opt = shapes[:4]
@@ -321,4 +277,3 @@ def test_a_sleep_whose_argument_is_shifted_is_not_cited_as_the_immediate():
     assert not [c for c in shifted if c[0] == "sleep"]  # sleep(30 << tries) was claimed as "with 0x1e"
     plain = anti.checks(_listing(["0x15d2: mov edi, 0x258", "0x15db: call 0x11d0  ; <sleep@plt>"]), windows=False)
     assert [c[1] for c in plain if c[0] == "sleep"] == ["calls sleep@plt at 0x15db with 0x258 set at 0x15d2"]
-

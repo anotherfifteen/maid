@@ -51,15 +51,19 @@ UNCONFINED = frozenset({"serve", "trust", "grant", "audit", "doctor", "sandbox",
 # the `maid trust` actions that parse the file; add, list and remove hash it or read the list
 TRUST_READS = frozenset({"check", "signals"})
 # argparse destinations the confined process may write (a folder, or the folder of a file)
-WRITE_DESTS = frozenset({"out", "db", "record_dir", "json", "kb"})
+WRITE_DESTS = frozenset({"out", "db", "runs", "record_dir", "json", "kb"})
+# the commands that teach the knowledge base, and those that only look things up in it
+KB_WRITERS = frozenset({"kb", "feedback"})
+KB_READERS = frozenset({"run", "worker", "bench", "eval", "compare-agents", "diff"})
 # destinations whose value is a word, never a path: a folder of that name here is not an input
 WORD_DESTS = frozenset({"cmd", "action", "provider", "judge_provider", "synth_provider", "model", "model_name",
                         "judge_model_name", "synth_model_name", "fallback_model_name", "judge", "effort", "agents",
-                        "memory_safe", "symbolic", "judge_style", "judge_abstain", "trace_evidence", "values", "facts",
+                        "memory_safe", "symbolic", "judge_style", "trace_evidence", "values", "facts",
                         "name", "role", "note", "claims", "verdict", "label", "contracts", "function"})
 # commands that run a trusted program under gdb + unshare: nested namespaces and ptrace stay allowed
 TRACING = frozenset({"trace"})
 LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
+TMP_BYTES = 1 << 30  # /tmp in the fence
 MAX_REQUESTS = 64  # open at once on one relay
 last_budget: relay.Budget | None = None  # what the last launch() in this process spent (maid frontier reads it)
 OFF_WARNING = ("maid: WARNING: --no-confine: the analysis runs as you, with your files, network and "
@@ -242,16 +246,19 @@ def _paths(args) -> tuple[list[str], list[str]]:
                 ro.append(r)
         from .mcp_server import _home
         rw.append(resolve(_home()))
-    if args.cmd in ("run", "worker", "kb", "feedback", "bench", "eval", "compare-agents", "diff"):
+    if args.cmd in KB_WRITERS or args.cmd in KB_READERS:
         from .kb import path as kb_path
-        kb = getattr(args, "kb", None) or kb_path()
-        rw.append(os.path.dirname(resolve(kb)))
+        kb = resolve(getattr(args, "kb", None) or kb_path())
+        if args.cmd in KB_WRITERS:
+            rw.append(os.path.dirname(kb))
+        elif os.path.isfile(kb):  # an analysis looks functions up in it; what it writes would be believed later
+            ro.append(kb)
     return _dedupe(ro), _dedupe(rw)
 
 
 def _dedupe(paths: list[str]) -> list[str]:
     out: list[str] = []
-    for p in sorted(set(paths), key=len):
+    for p in sorted(set(paths), key=lambda p: (len(p), p)):  # the same order in every process
         if not any(_within(p, q) for q in out):
             out.append(p)
     return out
@@ -337,9 +344,33 @@ _DENY_X86_64 = {
     "open_tree": 428, "move_mount": 429, "fsopen": 430, "fsconfig": 431, "fsmount": 432, "fspick": 433,
     "mount_setattr": 442,
 }
+_SOCKET, _SOCKETPAIR = 41, 53
+_AF_UNIX, _AF_INET, _AF_INET6, _AF_NETLINK = 1, 2, 10, 16
 _TRACE_NEEDS = {"ptrace", "unshare", "mount", "process_vm_readv", "personality", "setns"}
 _CLONE, _CLONE3 = 56, 435
 _NS_FLAGS = 0x7E020080  # CLONE_NEWNS|NEWCGROUP|NEWUTS|NEWIPC|NEWUSER|NEWPID|NEWNET|NEWTIME
+
+
+def _socket_rules() -> list[tuple[int, int, int, int]]:
+    """Sockets an analysis may open: Unix, TCP and UDP (the relays), and the netlink kind that lists
+    interfaces. Every other family and protocol is kernel code it has no use for (many are modules that
+    load on the first socket). Entered with the syscall number loaded; falls out below only for a call
+    that is neither socket nor socketpair."""
+    LD, JEQ, RET, ALLOW, EAFNOSUPPORT = 0x20, 0x15, 0x06, 0x7FFF0000, 0x00050061
+    FAMILY, PROTOCOL = 16, 32  # where arguments 0 and 2 sit in struct seccomp_data
+    rules = [  # (label, code, value, where to go if equal, where to go if not); None: the next line
+        ("", JEQ, _SOCKETPAIR, None, "socket?"),
+        ("", LD, FAMILY, None, None), ("", JEQ, _AF_UNIX, "allow", "refuse"),
+        ("socket?", JEQ, _SOCKET, None, "end"),
+        ("", LD, FAMILY, None, None), ("", JEQ, _AF_UNIX, "allow", None), ("", JEQ, _AF_INET, "ip", None),
+        ("", JEQ, _AF_INET6, "ip", None), ("", JEQ, _AF_NETLINK, None, "refuse"),
+        ("", LD, PROTOCOL, None, None), ("", JEQ, 0, "allow", "refuse"),  # 0: NETLINK_ROUTE
+        ("ip", LD, PROTOCOL, None, None), ("", JEQ, 0, "allow", None), ("", JEQ, 6, "allow", None),
+        ("", JEQ, 17, "allow", "refuse"),
+        ("allow", RET, ALLOW, None, None), ("refuse", RET, EAFNOSUPPORT, None, None)]
+    at = {label: i for i, (label, *_) in enumerate(rules) if label} | {"end": len(rules)}
+    return [(code, at[t] - i - 1 if t else 0, at[f] - i - 1 if f else 0, value)
+            for i, (_, code, value, t, f) in enumerate(rules)]
 
 
 def seccomp_program(trace: bool = False) -> bytes | None:
@@ -357,6 +388,7 @@ def seccomp_program(trace: bool = False) -> bytes | None:
     for nr in deny:
         ins += [(JEQ, 0, 1, nr), (RET, 0, 0, EPERM)]
     if not trace:
+        ins += _socket_rules()
         # clone3 hides its flags in memory a filter cannot read: ENOSYS makes libc fall back to clone
         ins += [(JEQ, 0, 1, _CLONE3), (RET, 0, 0, ENOSYS),
                 (JEQ, 0, 3, _CLONE), (LD_W_ABS, 0, 0, 16), (JSET, 0, 1, _NS_FLAGS), (RET, 0, 0, EPERM)]
@@ -383,7 +415,12 @@ def bwrap_argv(bwrap: str, ro: list[str], rw: list[str], state: list[tuple[str, 
               "/etc/group", "/etc/alternatives"):
         if os.path.exists(f):
             a += ["--ro-bind", f, f]
-    a += ["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", home, "--dir", "/run/maid/state"]
+    # the scratch folders live in memory: each gets a size, and the rest of the root is closed at the end
+    def tmpfs(path: str, size: int) -> list[str]:
+        return [*(["--size", str(size)] if sized else []), "--tmpfs", path]
+    sized = _bwrap_has(bwrap, "--size")
+    a += ["--dev", "/dev", *tmpfs("/dev/shm", 64 << 20), *([] if trace else ["--remount-ro", "/dev"]), "--proc", "/proc",
+          *tmpfs("/tmp", TMP_BYTES), *tmpfs(home, 64 << 20), "--dir", "/run/maid/state"]
     for p in ro:
         a += ["--ro-bind", p, p]
     for p in rw:
@@ -393,7 +430,8 @@ def bwrap_argv(bwrap: str, ro: list[str], rw: list[str], state: list[tuple[str, 
     for src, name in state:
         a += ["--ro-bind", src, f"/run/maid/state/{name}"]
     a += ["--bind", run_dir, "/run/maid/io", "--dir", cwd, "--chdir", cwd]
-    if not trace:
+    if not trace:  # a traced program's own namespaces are built inside this view
+        a += ["--remount-ro", "/"]
         a += ["--disable-userns"] if _bwrap_has(bwrap, "--disable-userns") else []
     if seccomp_fd is not None:
         a += ["--seccomp", str(seccomp_fd)]
@@ -805,7 +843,7 @@ def _child_env(cfg: dict, rewrites: dict[str, str] | None = None) -> dict[str, s
     env = {k: v for k, v in os.environ.items() if k in keep}
     env.update({k: v for k, v in os.environ.items()
                 if k.startswith("MAID_") and "KEY" not in k and "TOKEN" not in k
-                and k not in (ENV_OFF, ENV_INSIDE, "MAID_MEMORY_SAFE_STATE")})
+                and k not in (ENV_OFF, ENV_INSIDE, "MAID_MEMORY_SAFE_STATE", "MAID_MEMORY_SAFE_PROOF")})
     for k in [k for k in env if k.endswith("_ENDPOINT")]:  # an endpoint named by $MAID_ENDPOINT and its like
         env[k] = _rewrite([env[k]], rewrites or {})[0]
     if cfg.get("token"):  # what the model clients send as their key: the relay checks it, then sends the real one
@@ -915,8 +953,12 @@ def launch(args, argv: list[str]) -> int:
         elif not os.environ.get("MAID_CONFINE_QUIET"):
             print("maid: note: no seccomp filter on this CPU architecture (x86-64 only); namespaces and the "
                   "file view still apply", file=sys.stderr)
+        cgroup = procs.cgroup_wrapper(procs_n * mem)
+        if not cgroup and mem and os.environ.get("MAID_CONFINE_CGROUP") != "0" and not os.environ.get("MAID_CONFINE_QUIET"):
+            print("maid: note: no systemd user session here, so no memory cap covers the whole analysis; --max-memory "
+                  f"({mem:g} GiB) holds for each of its processes (docs/CONFINE.md)", file=sys.stderr)
         b = bwrap_argv(tool, python + ro, rw, _state_files(), run_dir, cwd, sfd, trace, keep)
-        code = procs.run_confined([*b, *child], env, cwd, sfd, stdin_ok, procs.cgroup_wrapper(procs_n * mem))
+        code = procs.run_confined([*b, *child], env, cwd, sfd, stdin_ok, cgroup)
         if code == procs.CGROUP_SETUP_FAILED:
             print("maid: the confined analysis did not start: systemd-run (the memory-capped scope around it) or "
                   "bubblewrap failed; the messages above say which. Nothing was analysed. MAID_CONFINE_CGROUP=0 "

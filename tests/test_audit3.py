@@ -1,7 +1,6 @@
 """Third review (docs/REVIEW-3.md): one test per finding, each failing on main before its fix."""
 
 import itertools
-import json
 import os
 import random
 import shutil
@@ -22,7 +21,7 @@ from maid.inventory import function_starting
 from maid.symex import C, S
 from maid.tools import Tools
 from maid.validator import Validator
-from maid.verify import _vote, judge_claims, review
+from maid.verify import judge_claims, review
 from maid.worker import Worker
 
 COMBO = os.path.join(HERE, "..", "bench", "accuracy", "combo.strip")
@@ -329,21 +328,6 @@ def test_evidence_that_does_not_fit_is_cut_per_record_not_at_the_end():
 
 
 # ------------------------------------------------------------------ F9: small ones
-def test_an_extra_judge_vote_does_not_move_the_shared_judges_seed():
-    seen = []
-
-    class Judge:
-        seed = 5
-
-        def judge_explained(self, claims, texts):
-            seen.append((shared.seed, self.seed))
-            return [(True, "", "")] * len(claims)
-
-    shared = Judge()
-    _vote(shared, [{"claim": "a"}, {"claim": "b"}], [], 1)
-    assert seen == [(5, 6)]  # the vote used seed + 1; the object every verifier thread shares kept its own
-
-
 def test_a_busy_server_is_asked_again_not_counted_as_a_bad_reply():
     class Reply:
         is_redirect = False

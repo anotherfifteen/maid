@@ -1982,3 +1982,74 @@ named an option and did not say what it does, and most functions had no statemen
 - **Coverage next to accuracy, never in place of it.** The table counts what is described; how much of the model's part
   is true is measured by grading.
 - **Not modelled:** Go's registers, 32-bit code, results in two registers, what a call through an unknown pointer does.
+
+## Smaller openings in the fence closed (2026-12-25)
+
+The rest of the fourth review's safety findings (S3, S6, S8, S9, S11, S12), each checked on main first.
+
+- **Names cannot hold braces** (S3). A function called `{debugger check: IsDebuggerPresent}` was printed like
+  maid's own note, which the prompts call a fact, and grounded a claim that the code detects a debugger. A name
+  of several words, `debugger check`, did the same without braces: for the purpose check it is now one word. The
+  test also showed that "checks for a debugger" was not held to the rule for "detects a debugger"; it is now.
+  The five graded banks replay byte for byte as before.
+- **A run only reads the knowledge base** (S8). Nothing in a run writes it, so the mount was wider than its use.
+- **Sockets are an allow list** (S11), unlike the rest of the filter: families are few, and new ones keep coming.
+- **Memory folders have sizes, output has none** (S6). The review asked for a disk quota and a default time
+  limit. A run is meant to go on until the program is completely dissected, and on a large one that takes long
+  and writes much; any default would be wrong for one of the two uses. maid documents it and says when the memory
+  cap over the whole analysis is missing.
+- **The memory-safe state needs a record** (S9), signed with the grant key and tied to the process that asked. The
+  variable alone was enough before, so an old `export` turned the switch without a word.
+- **The checked address is the one used** (S12). An `https` name needs your grant instead: its certificate would
+  not match the address.
+## How the accuracy target is measured (2026-12-25)
+
+The fourth review's findings on the measurements (M1 to M4). The corrected numbers are in docs/ACCURACY.md.
+
+- **The target rule is pooled** (M3): all runs since the defaults last changed, 300 claims on 25 tools, 90% true and the
+  interval from 85% up. Two separate runs at 90% turned away a model that is right 90% of the time two times in three, and
+  let a weaker one try until it passed. Changed before any run that aims at the target. Plans already written keep their own rule.
+- **Borderline is false** (M1), fixed before the run. The other reading is reported beside it.
+- **A second grader from another model family** (M1) is asked for in target runs only: most tests compare two arms
+  graded the same way, and a grader's lean falls on both.
+- **Arms are drawn from tasks each of them finished** (M2), by `maid accuracy sheet --blind`. No time limit would be simpler, and
+  some tools then take a night an arm.
+- **The blind sheet hides the mark and the arm, not the function name** (M4): the grader needs it to find the code. The
+  key is a plain file: this guards against looking by accident, not against cheating.
+
+## What the whole-code judge's score may be used for (2026-12-25)
+
+The fourth review's findings on the judge (S5, A2, A3, A4, O2, O3). None of them changes a question, a cut or the
+evidence the default model was measured with.
+
+- **Text in the program that speaks to the judge** (S5). The judge's prompt is not fenced because the measured one
+  was not, and since iteration 11 its score also gives the **sure** mark. When a string or a name in the evidence talks
+  of claims, answers, evidence or to an AI, the claim is scored again with the program's strings and such names
+  hidden. The lower score counts, and a gap over 0.15 rules out **sure**. On 11 system tools (1,635 functions) no string
+  sets this off, so ordinary programs are judged as before. Hiding all strings always would be simpler; it needs
+  a graded replay first, since a true claim about a string would lose its evidence.
+- **Yes and No must be the answer** (A2). Below 0.9 of the first token between them there is no verdict. The 9B gave
+  them 0.998 or more on 1,678 recorded answers.
+- **The cut for sure belongs to one model file** (A3). 0.85 was measured on Qwen3.5-9B Q4_K_M. The score is stored with the
+  file the server names, and another model's claims are not marked. Older runs are read by the model they recorded.
+  0.70 is still used for every model: something has to divide stated from unsure.
+- **An absent judge leaves a mark on each claim** (A4), not only on the task.
+- **The judge is asked last** (O2), after the checks that can send a task back, and **a score is kept** (O3) under
+  the exact questions and the model file, in the run's own database. `maid accuracy replay` does not read it.
+
+## Four experiments removed (2026-12-25)
+
+The fourth review (O4) counted the ways to run maid that no measurement supports. Each one is another thing to keep working and to
+combine with every new default, so the ones below are gone. Their results stay in ACCURACY.md, and the last version with them is in git.
+
+| option | why |
+|---|---|
+| `--author-votes N`, vote.py | measured (ACCURACY.md, iteration 5): about 40% fewer claims for three times the time, and no larger share true |
+| `--judge-votes N` | a way to ask the first judge, which the whole-code judge replaced. On the 4B, two votes kept more true claims and more false ones |
+| `--judge-abstain on` | also a way to ask the first judge, never measured on the default model. "Unsure" now does its job: a doubted claim is marked, not struck |
+| `MAID_MAX_CLAIM_WORDS` | no change when replayed as a strike, never run live. `--claims plain` asks for short claims in the prompt and is being measured |
+
+- **Kept: `--agents multi`.** The ablation found it 38% faster with as many claims true (224 of 244 kept, against 219 of 242).
+- **Kept: `--decompiled`.** It lost on unstripped builds; the accuracy work is testing it on parts of long functions.
+- **Kept: `--judge-style cited`.** It is what a hosted model or a server without token probabilities falls back to.
+- The judge-family bench reads the whole-code judge's score where it read a share of three votes.
