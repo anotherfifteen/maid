@@ -207,6 +207,7 @@ _ARG_NAMES = ("rdi", "rsi", "rdx", "rcx", "r8", "r9")
 _SAVED = {"rbx", "rbp", "r12", "r13", "r14", "r15"}
 _READS = {ix.OpAccess.READ, ix.OpAccess.READ_WRITE, ix.OpAccess.COND_READ, ix.OpAccess.READ_COND_WRITE}
 _WRITES = {ix.OpAccess.WRITE, ix.OpAccess.READ_WRITE}
+_ANY_WRITE = {ix.OpAccess.WRITE, ix.OpAccess.READ_WRITE, ix.OpAccess.COND_WRITE, ix.OpAccess.READ_COND_WRITE}
 _REG = r"(?:r\d+[dwb]?|[re]?[abcd]x|[abcd][lh]|[re]?[sd]il?|[re]?[sb]pl?)"
 _BYTE_REG = re.compile(r"^(?:[abcd][lh]|[sd]il|[sb]pl|r\d+b)$")
 
@@ -239,8 +240,9 @@ def _dest(text: str) -> str | None:
 _SETS = re.compile(rf"^(?:or {_REG}, 0xf{{8}}(?:f{{8}})?|and {_REG}, 0|sbb ({_REG}), \1)$")
 
 
-def _usage(b, ins) -> tuple[set[int], set[int]]:
-    """(argument registers read, argument registers written) by one instruction, as indexes into _ARG."""
+def _usage(b, ins, partial: bool = False) -> tuple[set[int], set[int]]:
+    """(argument registers read, argument registers written) by one instruction, as indexes into _ARG.
+    partial: also count a write that may not happen (cmov), for "what may this code change"."""
     raw = b.read(ins.addr, ins.length)
     dec = ix.Decoder(64, raw, ip=ins.addr)
     reads, writes = set(), set()
@@ -254,7 +256,7 @@ def _usage(b, ins) -> tuple[set[int], set[int]]:
             reads.add(k)
         # A write to any part counts: after `sete dl`, `or eax, edx` reads no argument, only upper bits the
         # code then ignores. Counting those reads gave 8 of 252 real-tool functions an argument too many.
-        if u.access in _WRITES:
+        if u.access in (_ANY_WRITE if partial else _WRITES):
             writes.add(k)
     return reads, writes
 
@@ -281,6 +283,7 @@ def _padding_pushes(code: dict[int, object]) -> set[int]:
 class Program:
     noreturn: set[int] = field(default_factory=set)  # starts of functions that never return
     arity: dict[int, int | None] = field(default_factory=dict)
+    clobber: dict[int, int] = field(default_factory=dict)  # function start -> argument registers it may write (bits)
     globals: dict[int, str] = field(default_factory=dict)  # address -> note text
     code: dict[int, dict[int, object]] = field(default_factory=dict)  # function start -> {addr: Insn}
 
@@ -351,6 +354,35 @@ def _returns(b, p: Program, f, name) -> bool:
     return False
 
 
+def _clobbers(b, p: Program, f, depth: int = 0) -> int:
+    """Which argument registers a call to this function may change, as bits of _ARG: those its own code
+    writes and those its callees may. A compiler that sees a local callee knows this too, and keeps a
+    caller's argument in rdi across a call that leaves rdi alone (GCC's -fipa-ra), so "a call changes every
+    argument register" is wrong for calls inside the program. Anything not followed counts as all six."""
+    if f.lo in p.clobber:
+        return p.clobber[f.lo]
+    if depth > 6:
+        return 0x3F
+    p.clobber[f.lo] = 0x3F  # a cycle: all
+    mask = 0
+    for ins in _insns(b, p, f).values() or [None]:
+        if ins is None or ins.flow in ("icall", "ijump", "invalid"):
+            mask = 0x3F
+        elif ins.flow == "call" or ins.flow in ("jump", "cjump") and ins.target is not None and not f.lo <= ins.target < f.hi:
+            g = function_starting(b, ins.target) if ins.target is not None else None
+            mask |= _clobbers(b, p, g, depth + 1) if g is not None and not _stub(b, g) else 0x3F
+        else:
+            try:
+                for k in _usage(b, ins, partial=True)[1]:
+                    mask |= 1 << k
+            except Exception:  # noqa: BLE001
+                mask = 0x3F
+        if mask == 0x3F:
+            break
+    p.clobber[f.lo] = mask
+    return mask
+
+
 def _arity(b, p: Program, f, name, depth: int = 0) -> int | None:
     """How many of rdi, rsi, rdx, rcx, r8, r9 the function reads before writing them, on any path, counting
     what it passes on untouched to a call whose own count is known. None when a path cannot be followed."""
@@ -400,7 +432,9 @@ def _arity(b, p: Program, f, name, depth: int = 0) -> int | None:
             if not passed(ins.target, nm):
                 ok = False
                 break
-            work.append((ins.end, 0x3F))  # a call may change every argument register
+            g = function_starting(b, ins.target) if ins.flow == "call" and ins.target is not None else None
+            kept = g is not None and not _stub(b, g)  # a function of the program: only what it may write is lost
+            work.append((ins.end, written | (_clobbers(b, p, g) if kept else 0x3F)))
             continue
         if ins.flow == "jump" and ins.target is not None and not f.lo <= ins.target < f.hi:
             if not passed(ins.target, name(ins.target)):
@@ -658,7 +692,12 @@ def loop_line(b, f, lo: int | None = None, hi: int | None = None) -> str | None:
         return f"; loops in {f.name}: none (no backward jump: nothing in it runs twice per call)"
     spans = sorted({(s, e) for s, e in lp.spans() if lo is None or (s < hi and e >= lo)})
     if not spans:
-        return f"; loops in this range: none (the loops of {f.name} are elsewhere)" if not lp.unsure else None
+        if lp.unsure:
+            return None
+        if not (lp.back or lp.rep):  # it repeats only by calling itself
+            return f"; loops in {f.name}: no backward jump, but it calls itself"
+        return f"; loops in this range: none (the loops of {f.name} are elsewhere)" + \
+            ("; it also calls itself" if lp.recursive else "")
     bits = [f"{s:#x}-{e:#x}" if s != e else f"{s:#x} (a repeat instruction)" for s, e in spans[:5]]
     more = len(spans) - len(bits)
     return "; loops (each ends in a backward jump): " + ", ".join(bits) + (f", and {more} more" if more > 0 else "") + \
@@ -671,7 +710,6 @@ _CMP = re.compile(r"^(cmp|test|and|bt) (.+?), (0x[0-9a-f]+|\d+)$")
 _MEM = re.compile(r"\[([^\]]+)\]")
 _GPR = {getattr(ix.Register, n): n.lower() for n in
         ("RAX", "RBX", "RCX", "RDX", "RSI", "RDI", "RBP", "RSP", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15")}
-_ANY_WRITE = {ix.OpAccess.WRITE, ix.OpAccess.READ_WRITE, ix.OpAccess.COND_WRITE, ix.OpAccess.READ_COND_WRITE}
 
 
 def _char(v: int) -> str:

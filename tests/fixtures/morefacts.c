@@ -36,6 +36,9 @@ NOINLINE int open_log(const char *path) { return open(path, O_WRONLY | O_CREAT |
 NOINLINE int straight(int a) { if (a > 3) return a + verbose; return a - 1; }
 NOINLINE int first_of_name(void) { return name ? name[0] : 0; }
 NOINLINE long get_limit(void) { return limit; }
+static NOINLINE void bump(void) { counter++; }
+NOINLINE int after_call(int x) { bump(); return x + 1; }
+NOINLINE int depth(int n) { return n <= 0 ? 0 : 1 + depth(n - 1) + counter; }
 NOINLINE int ignores(int a, int b) { return counter + 1; }
 NOINLINE int first_only(int a, int b) { return a + counter; }
 
@@ -46,7 +49,7 @@ int main(int argc, char **argv) {
     char *buf = xmalloc(64);
     int n = no_args() + tail(argc) + three(buf, "x", 3) + interrupted() + would_block() + is_dir(".")
         + count_spaces(argv[0]) + is_quote(argv[0]) + straight(argc) + first_of_name() + (int)get_limit()
-        + ignores(5, 7) + first_only(argc, 9);
+        + after_call(argc) + depth(argc) + ignores(5, 7) + first_only(argc, 9);
     stop_child(getpid());
     n += open_log("/dev/null");
     if (got_signal) die("signal\n");
