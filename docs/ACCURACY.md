@@ -1389,17 +1389,18 @@ print short texts; a real tool can still do something they do not. A line may le
 
 An outside review (round 4) brought `bench/emucheck.py`. It runs each function in Unicorn on made-up arguments and memory, answers each call with
 a made-up result, and holds every line it reaches against what happened: results, also those a loop made, written addresses and values, call
-arguments, conditions, option lines and what each named value is. `runcheck.py` does this with maid's own interpreter and gives up on most results of
+arguments, conditions, option lines and what each named value is. Results are compared over their whole width, all eight bytes of a pointer.
+`runcheck.py` does this with maid's own interpreter and gives up on most results of
 loops. `tests/test_emucheck.py` runs it on 21 small programs at -O1, -O2 and -Os with gcc and clang, and then puts nine known mistakes back, one
 at a time: each makes it fail.
 
 | emulator check, gcc and clang at -O1, -O2 and -Os | functions run | results decided | wrong lines |
 |---|---|---|---|
-| main before this change (9da8657), 90 builds of the 15 tools | 4,782 | 24,996 | 0 |
-| after, the same 90 builds | 4,782 | 25,012 | 0 |
-| after, 45 builds of ten tools the review tuned on | 2,461 | 11,049 | 0 |
-| after, 72 held-out builds | 983 | 8,914 | 0 |
-| after, 8 builds of xxhsum (tuned on) | 890 | 2,801 | 0 |
+| main before this change (9da8657), 90 builds of the 15 tools | 4,782 | 25,010 | 0 |
+| after, the same 90 builds | 4,782 | 25,011 | 0 |
+| after, 45 builds of ten tools the review tuned on | 2,461 | 10,979 | 0 |
+| after, 72 held-out builds | 983 | 8,984 | 0 |
+| after, 8 builds of xxhsum (tuned on) | 890 | 2,877 | 0 |
 
 Nine lines were first called wrong, on main and in drafts of this change, where the check itself was: it took what `free()` leaves in a register
 for a result, and a test that two branches make for one. Six mistakes on main were real. None showed on the 90 builds; small test programs found them, the fifth only with gcc 15:
