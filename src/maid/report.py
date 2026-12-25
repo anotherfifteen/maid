@@ -109,9 +109,11 @@ def collect(con: sqlite3.Connection) -> dict:
         t["grade"] = grades.of_task(t)
         t["callsites"] = sites.get(t["lo"], []) if t["kind"] == "func" else (
             [x for x in sites.get(None, []) if t["lo"] <= x["addr"] < t["hi"]] if t["kind"] == "region" else [])
-    # facts and guesses apart (unsure.is_fact) only where the judge's score means what was measured
-    split = any(c.get("by", "model") == "model" and c.get("sure") is not None and unsure.measured(c.get("sure_by"))
-                for t in out for c in t["claims"])
+    # facts and guesses apart (unsure.is_fact) only where the judge's score means what was measured. A claim
+    # that judge doubts carries its score too: a run where it doubted every claim it scored is still split
+    split = any(c.get("by", "model") == "model" and c.get("sure") is not None
+                and unsure.measured(c.get("sure_by") or scorer)
+                for t in out for c in t["claims"] + [d for d in t["disputed"] if doubted(d)])
     return {"binary": {"path": get_meta(con, "path"), "sha256": get_meta(con, "sha256"),
                        "image_base": get_meta(con, "image_base")}, "split": split,
             "model": get_meta(con, "model"), "model_pin": json.loads(get_meta(con, "model_pin") or "null"),
@@ -346,6 +348,7 @@ def model_only(data: dict, only_guesses: bool = False) -> str:
                 n += only_guesses
                 lines.append(f"- {_md(c['claim'])} _(**unsure**, judge disputes: {_md(c.get('judge_reason') or 'no reason given')}; "
                              f"unconfirmed)_")
+                lines += [f"  - {_cite(ci)}" for ci in c.get("cites", [])]  # write() makes their evidence files too
     if not n:
         lines += ["", "No guess in this run." if only_guesses else "The model wrote no claim that passed review in this run."]
     return "\n".join(lines) + "\n"

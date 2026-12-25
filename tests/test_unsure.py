@@ -219,6 +219,7 @@ def test_the_written_report_keeps_facts_and_guesses_apart(tmp_path):
     assert "the model's 3 claims: 1 listed as facts, 2 as guesses" in md
     only = open(os.path.join(out, "report-guesses.md")).read()
     assert "It is a guess." in only and "It is doubted." in only and "It is a fact." not in only
+    assert f"unconfirmed)_\n  - [`{alone}`]" in only  # the doubted claim's citation: with guesses hidden, its only view
     links_open(out)
 
     out = str(tmp_path / "hidden")
@@ -240,3 +241,17 @@ def test_the_written_report_keeps_facts_and_guesses_apart(tmp_path):
     assert "It is a guess." not in open(os.path.join(out, "report.md")).read()
     assert cli.main(["--max-memory", "0", "report", "--db", db, "--out", out, "--guesses", "show"]) == 0
     assert "- It is a guess." in open(os.path.join(out, "report.md")).read()
+
+
+    # the judge doubted every claim it scored: still a run it judged, so the report is split and can hide them
+    con.execute("DELETE FROM thread WHERE task_id=? AND author='model' AND kind='claim' AND ts < 2", (row["id"],))
+    con.execute("UPDATE thread SET body=? WHERE task_id=? AND author='verify-9' AND kind='review'",
+                (json.dumps({"attempt": row["attempts"], "approved": True, "notes": [], "judge": "on", "marks": {}}), row["id"]))
+    con.commit()
+    data = report.collect(con)
+    assert data["split"] and not any(c.get("sure") is not None for t in data["tasks"] for c in t["claims"])
+    out = str(tmp_path / "all-doubted")
+    assert cli.main(["--max-memory", "0", "report", "--db", db, "--out", out, "--guesses", "hide"]) == 0
+    assert "It is doubted." not in open(os.path.join(out, "report.md")).read()
+    assert "It is doubted." in open(os.path.join(out, "report-guesses.md")).read()
+    links_open(out)
