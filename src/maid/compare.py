@@ -32,6 +32,7 @@ PAGE = 4096
 MORE_STACK = 1 << 16  # bytes of stack the reconstruction may use beyond what the original does
 STAYS = "keeps inside the block"
 FILLS = (0, 1, sx.mask(64), 0xA5A5_A5A5_A5A5_A5A5, 0x41)  # what is read where nothing is, going on past a crash
+SAME, OTHER, TRAPS, CUT = "the same", "something else", "nothing C gives a meaning", "not seen in time"  # what it does then
 FIRST = 8  # inputs tried before the search starts
 LIMITS = emulate.Limits(insns=2_000, write_bytes=1 << 20, depth=24, seconds=5.0)
 LONG = emulate.Limits(insns=30_000, write_bytes=1 << 20, depth=24, seconds=8.0)  # for inputs that need it, tried last
@@ -345,8 +346,8 @@ class Comparison:
         if b.how == "faulted":
             differ("crashes", "comes back" if a.how == "returned" else "ends the program", f"crashes ({b.why})")
             if found and not past:
-                idle = self._idle(w, a, b)
-                found[0].idle, found[0].late = idle is True, idle is None
+                how = self._idle(w, a, b)
+                found[0].idle, found[0].late, found[0].undefined = how == SAME, how == CUT, how == TRAPS
             return first(), same
         self.lost = self._lost(w, a) & self._lost(w, b)
         if not self._calls(w, a, b, check, differ) or any(d.sure or d.replaced for d in found):
@@ -358,10 +359,10 @@ class Comparison:
             self._memory(w, a.writes, b.writes, check, "writes")
         return first(), same
 
-    def _idle(self, w: World, a, b) -> bool | None:
+    def _idle(self, w: World, a, b) -> str:
         """Whether the reconstruction does the same as the original but for the crash: nothing uses what it reads there, or it writes to
-        a block that is given back, and compilers leave such an access out or in as they like. None when time ran out first."""
-        until, todo, tried = max(self.deadline, time.monotonic() + LATE), list(FILLS), set()
+        a block that is given back, and compilers leave such an access out or in as they like."""
+        until, todo, tried, seen = max(self.deadline, time.monotonic() + LATE), list(FILLS), set(), set()
         was, self.asker.deadline = self.asker.deadline, until
         try:
             while todo and len(tried) < 12:
@@ -369,14 +370,15 @@ class Comparison:
                 if fill in tried:
                     continue
                 tried.add(fill)
-                same = self._past(w, a, b, until, fill)
-                if not same or len(tried) == 1 and len(w.why_not) == known:
-                    return same
+                how = self._past(w, a, b, until, fill)
+                if how in (OTHER, CUT) or len(tried) == 1 and len(w.why_not) == known:
+                    return how
+                seen.add(how)
                 # a branch hangs on what is read there: the same with what takes the other one?
                 todo = [v for c in w.path[ways:] if c.kind == "if" for v in self._turns(w, c)] + todo
-            return True
+            return TRAPS if TRAPS in seen else SAME
         except (emulate.Stop, lockstep.Discover):
-            return False
+            return OTHER
         finally:
             self.asker.deadline = was
 
@@ -392,31 +394,33 @@ class Comparison:
             return []
         return sorted({got.get(x.a[0], 0) for x in blind}) if got else []
 
-    def _past(self, w: World, a, b, until: float, fill: int) -> bool | None:
-        """Whether the reconstruction does what the original does when it goes on past the crash and reads this number there. None when time ran out."""
+    def _past(self, w: World, a, b, until: float, fill: int) -> str:
+        """What the reconstruction does beside the original when it goes on past the crash and reads this number there."""
         skip, up, limits = set(), self.view.up, self.limits
         for _ in range(8):
             if b.within:
                 skip.add(b.within)
             left = until - time.monotonic()
             if left <= 0:
-                return None
+                return CUT
             run = Run(self.view, w, self.params, replace(limits, seconds=min(limits.seconds, left)), (self.lo + up, self.hi + up), self.re.entry + up)
             run.past, run.skip, run.fill = True, skip, fill
             b = run.go(self.re.entry + up)
             if b.long and b.steps < limits.insns:
-                return None  # the clock stopped it, and not how far it ran
+                return CUT  # the clock stopped it, and not how far it ran
             if b.long and limits.insns < LONG.insns:
                 limits = LONG
                 continue
+            if b.trapped and self.first is not None:
+                return TRAPS
             if not b.within:
                 gone = self._lost(w, b).union(*(w.syms(e.args[0]) for e in b.events if e.name == "free"))
                 if not all(names & gone for names in b.astray):
-                    return False  # no compiler leaves out a write that others can see
+                    return OTHER  # no compiler leaves out a write that others can see
                 known = len(w.why_not)
                 d = self.judge(w, a, b, True)[0]
-                return not d.sure if d else b.how == a.how and len(w.why_not) == known
-        return False
+                return SAME if (not d.sure if d else b.how == a.how and len(w.why_not) == known) else OTHER
+        return OTHER
 
     def _lost(self, w: World, s) -> set[str]:
         """The blocks one side got from malloc and its like that nothing points to when it is done, but others such, and that

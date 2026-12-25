@@ -11,6 +11,7 @@ import sys
 import pytest
 
 import compare_fuzz
+import compare_fuzz_calls
 from maid import authority, compare, compared, rebuilt, report
 from maid.binary import open_binary
 from maid.cli import main
@@ -195,7 +196,7 @@ def test_a_difference_there_was_no_time_to_look_into(program, monkeypatch):
     r = against(program, "bump", wrong)
     assert r.kind == compare.MAY and "time ran out before it was seen whether a compiler may be behind this" in "\n".join(r.lines())
     monkeypatch.setattr(compare.Comparison, "once", once)
-    monkeypatch.setattr(compare.Comparison, "_idle", lambda self, w, a, b: None)
+    monkeypatch.setattr(compare.Comparison, "_idle", lambda self, w, a, b: compare.CUT)
     unasked = RIGHT["unlink1"][1][-1]
     r = against(program, "unlink1", unasked)
     assert r.kind == compare.MAY and r.difference.late, r.lines()
@@ -319,6 +320,13 @@ def test_past_a_crash_every_way_on_is_taken(tmp_path, level):
 def test_a_branch_on_an_unused_read_is_no_difference():
     """Found by compare_fuzz.py: a helper branches on what was read past the crash, and nothing uses its result."""
     kind, wrong, text = compare_fuzz.one(64750)
+    assert not wrong, text
+
+
+def test_past_a_crash_the_c_may_have_no_meaning():
+    """Found by compare_fuzz_calls.py: on the input that shows a difference an int overflows, but before that the C reads what
+    nobody uses through a bad pointer. The build that stops at an overflow has to get to it."""
+    kind, wrong, text = compare_fuzz_calls.one(72567)
     assert not wrong, text
 
 
