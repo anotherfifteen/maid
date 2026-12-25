@@ -1965,6 +1965,31 @@ two things out. Both were reproduced on main 9f22276 before anything was changed
   provider's own address, and the broker refused the confined side its own hosted endpoint. A run through a
   ChatGPT sign-in did not use the streamed form that flow needs.
 
+## Describe the whole program by computation, beside the claims (2026-12-25)
+
+The rebuild bench showed reports that were mostly true and still useless for rebuilding a program: they
+named an option and did not say what it does, and most functions had no statement of what they return.
+
+- **Code writes it, not the model.** What a function takes, returns, writes and calls can be computed for nearly
+  every function, so there is no reason to spend the model's attention, or its error rate, on it.
+- **After the run, in a table of its own.** Rule claims accepted during a run go into later prompts. These facts are
+  computed once the analysis is over, so prompts, claims and the accuracy numbers stay what they were. Showing them to
+  the writer is a separate experiment, off until it is measured.
+- **Conditions are necessary ones.** A line says what every way to it has passed. Leaving a condition out when it has no
+  words keeps the line true; guessing one would not.
+- **Checked a second way.** The contracts come from what all ways into a block agree on; replay.py walks single paths
+  instead. While it was written it found one real mistake: a result reached two ways had been given the conditions
+  of one. A test plants mistakes and requires that it finds them.
+- **Coverage next to accuracy, never in place of it.** The table counts what is described; how much of the model's part
+  is true is measured by grading.
+- **The words are tested, not only the values.** An independent review found lines whose computed value was right and
+  whose words were not: an unsigned comparison written as a signed one, a variable named without saying it had changed
+  since, a loop's result put down to its last time round. `tests/wordeval.py` reads the words back as numbers and
+  compares them with the running function.
+- **An option is named only when every character of it was compared.** `argv[i][2] == 'v'` is `--v...` after two
+  dashes; with nothing known of what stands before it, it names no option.
+- **Not modelled:** Go's registers, 32-bit code, results in two registers, what a call through an unknown pointer does.
+
 ## Smaller openings in the fence closed (2026-12-25)
 
 The rest of the fourth review's safety findings (S3, S6, S8, S9, S11, S12), each checked on main first.

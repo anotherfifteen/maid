@@ -69,7 +69,7 @@ class X:
     and, or, xor, mul, shl, lshr, ashr, udiv, sdiv, urem, srem, not, zext, sext, trunc,
     eq, ne, ult, ule, slt, sle (width 1), lnot, land, lor (width 1), ite (cond, a, b)."""
 
-    __slots__ = ("op", "a", "w", "_h", "_s", "_d", "depth", "__weakref__")
+    __slots__ = ("op", "a", "w", "_h", "_s", "_d", "_n", "depth", "__weakref__")
     # Hash-consed: one object per distinct expression, so equality is identity. Comparing two
     # separately built copies of a shared graph field by field takes time exponential in its depth
     # (mixed boolean-arithmetic obfuscation builds exactly such graphs).
@@ -98,6 +98,7 @@ class X:
         self._h = hash(key)
         self._s = None
         self._d = None
+        self._n = None
         dep = 0
         for k in a:
             if isinstance(k, X):
@@ -129,10 +130,10 @@ class X:
     def const(self) -> int | None:
         return self.a[0] if self.op == "c" else None
 
-    def syms(self) -> set[str]:
-        out: set[str] = set()
-        _syms(self, out)
-        return out
+    def syms(self) -> frozenset[str]:
+        if self._n is None:
+            self._n = frozenset(k.a[0] for k in _walk(self) if k.op == "s")
+        return self._n
 
     @property
     def opaque(self) -> bool:
@@ -219,6 +220,17 @@ def sub(a: X, b: X) -> X:
     return add(a, neg(b))
 
 
+def apart(a: X, b: X) -> int | None:
+    """a - b, signed, when it is a constant: sub() without making the difference."""
+    if a.w != b.w:
+        d = sub(a, b)
+        return signed(d.a[0], d.w) if d.op == "c" else None
+    (ca, ta), (cb, tb) = ((x.a[0], ()) if x.op == "c" else x.a if x.op == "lin" else (0, ((x, 1),)) for x in (a, b))
+    if ta != tb and (len(ta) != len(tb) or dict(ta) != dict(tb)):
+        return None
+    return signed((ca - cb) & mask(a.w), a.w)
+
+
 def mul(a: X, b: X) -> X:
     w = a.w
     if b.op != "c" and a.op == "c":
@@ -228,6 +240,17 @@ def mul(a: X, b: X) -> X:
         c, t = _lin_parts(a)
         return _mk_lin(c * k, {x: v * k for x, v in t.items()}, w)
     return X("mul", tuple(sorted((a, b), key=show)), w)
+
+
+def mulh(op: str, a: X, b: X) -> X:
+    """The upper half of a product twice as wide (umulh of unsigned numbers, smulh of signed ones). Only
+    dataflow.Steps makes these: shift() masks an amount as the processor does, so no 128-bit value can be
+    shifted by 64 with it."""
+    a, b = sorted((a, b), key=lambda k: (k.op == "c", show(k)))
+    if a.op == "c" and b.op == "c":
+        p, q = (a.a[0], b.a[0]) if op == "umulh" else (signed(a.a[0], a.w), signed(b.a[0], b.w))
+        return C(p * q >> a.w, a.w)
+    return X(op, (a, b), a.w)
 
 
 def bitop(op: str, a: X, b: X) -> X:
@@ -431,6 +454,8 @@ def _subst(x: X, m: dict, memo: dict) -> X:
         return lor(k[0], k[1])
     if op == "ite":
         return ite(k[0], k[1], k[2])
+    if op in ("umulh", "smulh"):
+        return mulh(op, k[0], k[1])
     return X(op, tuple(k), w)
 
 
@@ -514,6 +539,10 @@ def ev(x: X, env: Env) -> int:
         v = ev(a[0], env) | ev(a[1], env)
     elif op == "ite":
         v = ev(a[1], env) if ev(a[0], env) else ev(a[2], env)
+    elif op == "umulh":
+        v = ev(a[0], env) * ev(a[1], env) >> w
+    elif op == "smulh":
+        v = signed(ev(a[0], env), w) * signed(ev(a[1], env), w) >> w
     else:
         raise ValueError(op)
     v &= m
@@ -966,11 +995,9 @@ class Executor:
                 if sn > nbytes:
                     return trunc(sv, nbytes * 8)
                 return self.fresh("partial", nbytes * 8)
-            d = sub(a, sa)
-            if d.op == "c":  # same base, other offset: overlap?
-                off = signed(d.a[0], d.w)
-                if -nbytes < off < sn:
-                    return self.fresh("overlap", nbytes * 8)
+            off = apart(a, sa)  # same base, other offset: overlap?
+            if off is not None and -nbytes < off < sn:
+                return self.fresh("overlap", nbytes * 8)
         if a.op == "c" and a.a[0] not in getattr(self.b, "got_names", {}):  # the loader fills an import's slot
             sec = self.b.section_for(a.a[0])
             if sec is not None and not sec.nobits and "w" not in (sec.flags or "").lower():

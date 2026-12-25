@@ -14,6 +14,7 @@ maid compare-agents  one agent against the multi-agent default: accuracy and inf
 maid evidence  print one evidence record (reopen a citation)
 maid payload   write the payloads a run decoded to files (for a separate maid run)
 maid report    regenerate report.md and report.json
+maid spec      compute what each function takes, returns, changes and calls, and what each option does
 maid serve     start a local model server (llama-server, or MLX on a Mac) if it fits in memory, under a cap
 maid mcp       serve maid's tools over MCP (stdio)
 maid xcheck    compare maid's reading with Capstone, LIEF, rizin and angr (memory safety off only)
@@ -249,6 +250,32 @@ maid recheck --db out/maid.db --dry-run    # say what would change, write nothin
 maid recheck --db out/maid.db --force      # check every claim again, ignoring stored verdicts
 maid recheck --db out/maid.db --symbolic off --binary path/to/file
 ```
+
+## maid spec
+
+Computes, without a model, what each function takes, returns, changes and calls (its contract) and what the
+program's user meets: what each command-line option does, the messages, the exit statuses, the files, environment
+variables and input formats it knows. `maid run` does this at its end (`--contracts off` leaves it out); this
+command does it for any file, or adds it to an older run.
+
+```bash
+maid spec path/to/file                     # print it all
+maid spec path/to/file --function sub_1200 # one function's contract (name or 0x address; repeatable)
+maid spec path/to/file --db out/maid.db    # add it to a finished run; then `maid report`
+```
+
+Reading a contract: `argN` is the Nth argument, `dword[a]` the 4 bytes at address a, `f(x)` the result of that
+call, `old x` what x held when it was read, before the function may have changed it. A byte or word is unsigned
+unless the line says "signed byte"; for 4 and 8 bytes the operator says it (`<u`, `/u`, `>>u` are unsigned).
+"only when" lists conditions every way to that line has passed. They are necessary, not always enough:
+others may be missing where maid could not put them in words. The last line says for which of inputs, outputs and
+effects nothing was left out. Limits: x86-64 only; not Go, which passes arguments its own way; a function that
+returns two registers at once shows the first; at most two minutes (`--seconds`), the biggest functions last.
+
+Three checks come before a line is shown: the contract must fit single paths walked through the function by
+another method (of mistakes planted in real tools' contracts, this finds about half), the record must be stored
+whole, and the line must pass the validator claims pass. What fails is left out and counted in the coverage table
+as a mistake in maid's rules.
 
 ## maid story
 

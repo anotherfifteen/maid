@@ -581,6 +581,13 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | recheck.py | incremental re-checking: code verdicts keyed on cited evidence content and checking code; `maid recheck` |
 | interface.py | the command-line interface by rules: getopt strings and tables, option-like strings, usage text, constant exit statuses (cli.interface evidence for the triage task) |
 | effects.py | what the program does to the outside by the imports its code calls (output, input, files, memory, process...), with callers and their call distance from main; effects.map evidence for the rollup |
+| dataflow.py | what holds on every way to each block of a function (registers, stack slots, branch conditions), solved over its blocks with symex.py's values, loops included |
+| words.py | those values and conditions as text; names what the lines mention (v1, r1) |
+| libsigs.py | arguments and results of common library functions |
+| contracts.py | `func.contract`: what each function takes, returns, writes and calls, and under which conditions |
+| outside.py | `cli.behaviour`: what each option does, messages, exit statuses, files, variables, input formats, from the contracts' conditions |
+| replay.py | checks each contract against single paths symex.py walks through the same function |
+| spec.py | computes and stores all of this after the run, and passes each line through the validator before the report shows it |
 | symex.py | symbolic execution of one function in Python: values as expressions over its inputs, path conditions |
 | claimcheck.py | reads claims for value, branch and pointer statements and checks them with symex.py |
 | risk.py | the risky-or-unknown switch (on by default), the user's trusted-file list, malware signals that override it |
