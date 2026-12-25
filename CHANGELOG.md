@@ -106,7 +106,8 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   conditions they run on, and the long function's own task gets the whole C beside its parts' notes. Before, only
   functions short enough for one prompt saw any C. The Ghidra export script writes each line's address for
   this; an older export still imports. The decompiler's address-bearing names are rewritten to maid's on import
-  (`FUN_00105c40` becomes `sub_5c40`). Opt-in as before; whether it makes the claims truer is being measured.
+  (`FUN_00105c40` becomes `sub_5c40`). Opt-in as before. Measured blind on ten unread tools with the 9B, it made the
+  claims less often true (87 of 120 against 97 of 120), so it is not recommended for that (docs/ACCURACY.md).
 
 - Calls through a pointer have names where the code settles them (`callees.py`): an import loaded into a register
   first, or a pointer `GetProcAddress` or `dlsym` looked up under a fixed name, also when another function stored
