@@ -20,7 +20,7 @@ target"). The small test programs and hosted models have their own tables. Colum
     data         the graded claims, in docs/paper/data/: rows with arm, program, true, borderline and mark, or a
                  sheet of `maid accuracy sheet --blind` with its .key.json beside it
 
-Standard library only.
+Needs nothing but Python and this checkout.
 """
 
 from __future__ import annotations
@@ -36,6 +36,9 @@ from html import escape
 from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+from maid.blind import join  # noqa: E402
+
 DATA = ROOT / "docs" / "paper" / "data"
 HISTORY = DATA / "accuracy-history.csv"
 CHARTS = {"light": ROOT / "docs" / "fig" / "accuracy-light.svg", "dark": ROOT / "docs" / "fig" / "accuracy-dark.svg"}
@@ -54,8 +57,10 @@ def claims(name: str, arm: str) -> list[dict]:
     path = DATA / name
     rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
     if rows and "arm" not in rows[0]:
-        key = json.loads(path.with_name(path.name.removesuffix(".jsonl") + ".key.json").read_text())["claims"]
-        rows = [key[r["id"]] | r for r in rows]
+        try:  # every sheet numbers its claims from g0, so join() also compares program, function and claim
+            rows = join(rows, json.loads(path.with_name(path.name.removesuffix(".jsonl") + ".key.json").read_text()))
+        except (KeyError, ValueError) as e:
+            raise SystemExit(f"{name}: {e}") from None
     return [r for r in rows if r["arm"] == arm and r["true"] is not None]
 
 
