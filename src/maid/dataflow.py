@@ -32,6 +32,20 @@ _FAM = {getattr(ix.Register, r.upper()): r for r in sx.GPR64}
 _ENDS = ("jump", "cjump", "ijump", "ret")
 
 
+KERNEL = ("syscall", "sysenter", "int")
+
+
+def hidden_write(code) -> bool:
+    """Whether an instruction symex does not model writes memory beyond what its first operand says: through
+    rdi (movs, stos, ins, maskmovdqu), at many addresses (vpscatter), an unknown size (xsave), or the kernel."""
+    if sx._MN.get(code.mnemonic) in KERNEL:
+        return True
+    if not any(m.access in _WRITE for m in ix.InstructionInfoFactory().info(code).used_memory()):
+        return False
+    plain = code.op_count and code.op_kind(0) == ix.OpKind.MEMORY and not code.is_vsib
+    return not plain or not ix.MemorySizeInfo(code.memory_size).size
+
+
 def stack_base(a: X) -> tuple[X, int, bool] | None:
     """(base, offset, exact) when a is an address in this function's frame: base is the stack pointer on
     entry, or that rounded down to an alignment; exact is False when something else is added (an index)."""
@@ -203,7 +217,7 @@ class Exec(Steps, values._Dated):
                 fam = _FAM.get(ix.RegisterExt.full_register(u.register))
                 if fam and fam != "rsp" and u.access in _WRITE:
                     s.regs[fam] = S(f"?{fam}.{sx._MN.get(code.mnemonic, 'x')}@{ins.addr:#x}")
-            if code.is_string_instruction and sx._MN.get(code.mnemonic, "")[:4] in ("movs", "stos"):
+            if hidden_write(code):  # symex stored nothing, or not all of it
                 s.mem = [e for e in s.mem if self._safe(e[0])]
         for _, fam, v, _n in s.writes[writes:]:  # a stack address outside the frame registers: it was taken
             if fam in ("rsp", "rbp") and sx._MN.get(code.mnemonic) != "lea":
@@ -928,8 +942,11 @@ class Flow:
             self._needed[s] = base  # a way round a loop back to s adds nothing new
             ways = [self.way(p, s) for p in self.bd.blocks[s].preds if not self.dominates(s, p) and p in self.idom]
             if len(ways) > 1:
+                last = [w[-1:] for w in ways]
                 ways = [w for way in ways for w in spread(way)]
                 ways = simplest(ways) if len(ways) <= 12 and all(len(w) <= 8 for w in ways) else []
+                if (not ways or len(ways) > 4) and len(last) <= 4 and all(w and not isinstance(w[0][0], Ways) for w in last):
+                    ways = simplest(last)  # too many to say: what was decided last on each
             if len(ways) == 1:
                 self._needed[s] = base + ways[0]
             elif ways and len(ways) <= 4 and all(ways):

@@ -30,7 +30,7 @@ import iced_x86 as ix
 
 from . import bottomup, cfg, effects, libsigs, values
 from . import symex as sx
-from .dataflow import Body, Exec, Flow, Site, body, demand, lowest, stack_base
+from .dataflow import KERNEL, Body, Exec, Flow, Site, body, demand, hidden_write, lowest, stack_base
 from .inventory import function_at, function_starting, inventory
 from .symex import S, X
 from .words import SIZE, Words
@@ -68,6 +68,8 @@ class Facts:
     variadic: int | None = None  # named arguments of a function that takes any number (-1: not known)
     sets_xmm0: bool = False
     leaves: dict[int, int] = field(default_factory=dict)  # block -> function a conditional jump leaves to
+    kernel: list[int] = field(default_factory=list)  # system calls made without a library function
+    hidden: bool = False  # an instruction reads or writes memory at an address this view cannot name
 
 
 @dataclass
@@ -81,6 +83,7 @@ class Fact:
     site: Site | None = None
     addr: X | None = None  # for a write: where
     value: X | None = None  # what is written or returned
+    step: tuple | None = None  # for a write that changes what is there: (add, sub, inc, dec, or, and, xor; by what)
 
 
 @dataclass
@@ -278,7 +281,7 @@ class Program:
                 n[f.lo] = len(self.regs) + x.stacked
             if x.variadic is not None and x.variadic >= 0:
                 n[f.lo] = x.variadic
-        self.unsure: dict[int, bool] = {lo: False for lo in n}
+        self.unsure: dict[int, bool] = {lo: bool(self.facts[lo].kernel) for lo in n}
         ch = True
         while ch:
             ch = False
@@ -417,6 +420,7 @@ class Program:
             if x is None:
                 whole = False
                 continue
+            whole = whole and not x.kernel
             for k, names in self.direct(x).items():
                 out.setdefault(k, set()).update(names)
             for site, _ in x.calls:
@@ -437,7 +441,7 @@ _XMM = {getattr(ix.Register, f"XMM{k}"): k for k in range(8)}
 def _accesses(ex: Exec, s, code) -> list[tuple[X, int, bool, bool]]:
     """(address, bytes, read, written) of each place in memory one instruction touches."""
     mn = sx._MN.get(code.mnemonic, "")
-    if mn in ("lea", "nop") or mn.startswith("prefetch"):
+    if mn in ("lea", "nop") or mn.startswith("prefetch") or code.is_vsib:
         return []
     out = []
     info = None
@@ -445,7 +449,7 @@ def _accesses(ex: Exec, s, code) -> list[tuple[X, int, bool, bool]]:
         k = code.op_kind(i)
         if k == ix.OpKind.MEMORY:
             a = ex.addr_of(s, code)
-        elif k in (ix.OpKind.MEMORY_ESRDI, ix.OpKind.MEMORY_ESEDI):
+        elif k in (ix.OpKind.MEMORY_ESRDI, ix.OpKind.MEMORY_ESEDI, ix.OpKind.MEMORY_SEG_RDI, ix.OpKind.MEMORY_SEG_EDI):
             a = s.regs["rdi"]
         elif k in (ix.OpKind.MEMORY_SEG_RSI, ix.OpKind.MEMORY_SEG_ESI):
             a = s.regs["rsi"]
@@ -487,6 +491,11 @@ def gather(p: Program, flow: Flow) -> Facts:
         mn = sx._MN.get(code.mnemonic, "")
         value = None
         acc = _accesses(ex, s, code) if ins.flow in ("other", "icall", "ijump") else []
+        if mn in KERNEL:
+            x.kernel.append(ins.addr)
+        elif ins.flow == "other" and not any(wr for *_, wr in acc) and mn not in _PLAIN and hidden_write(code):
+            x.hidden |= mn not in ("pushfq", "pushfd", "pushf", "enter")
+        x.hidden |= code.is_vsib
         for a, n, rd, wr in acc:
             if mn in ("push", "pop"):
                 continue
@@ -812,7 +821,7 @@ class _Maker:
             v = y.a[0]
             if v in self.w.addrs:
                 return self.w.const(v, 64)
-            if v >> 32 in (0, 0xFFFFFFFF):
+            if v >> 32 == 0 or v >> 31 == 0x1FFFFFFFF:  # an int, or a long that an int holds as well
                 return self.w.number(v & 0xFFFFFFFF, 32)
             return f"{v:#x}"
         t = self.w.val(y)
@@ -912,7 +921,8 @@ class _Maker:
                 _, mn, by = v
                 q = w.val(by)
                 op = {"add": "+=", "inc": "+=", "sub": "-=", "dec": "-=", "or": "|=", "and": "&=", "xor": "^="}[mn]
-                rows.append(self.fact(m.at, "write", f"writes {t} {op} {q}" if q else f"writes {t}", self.conds(m.block), m.block, addr=m.addr))
+                rows.append(self.fact(m.at, "write", f"writes {t} {op} {q}" if q else f"writes {t}", self.conds(m.block), m.block,
+                                      addr=m.addr, step=(mn, by)))
                 continue
             q = w.vague(v, char=v.w == 8) if v is not None else "?"
             q = None if "?" == q else q
@@ -942,6 +952,11 @@ class _Maker:
                 c.effects.append(ln)
         if n > 90:
             c.effects.append(f"; and {n - 90} more calls")
+        for at in x.kernel:
+            c.effects.append(f"{at:#x}: asks the kernel directly ({sx._MN.get(x.flow.ex.fetch(at).mnemonic)}), which can read and write memory")
+            self.known = dict.fromkeys(self.known, False)
+        if x.hidden:
+            self.known["inputs"] = self.known["outputs"] = False
         if x.body.lost:
             self.known = dict.fromkeys(self.known, False)
             c.effects.append(f"; not followed: the jump at {', '.join(f'{a:#x}' for a in x.body.lost[:6])}")
@@ -953,8 +968,8 @@ class _Maker:
             c.effects.append(f"; through the functions it calls it also {k}: {', '.join(names[:8])}"
                              + (f" and {len(names) - 8} more" if len(names) > 8 else ""))
         if not whole and c.effects:
-            c.effects.append("; some code it reaches was not followed (a call through a pointer, or a function too large to read)")
-        if not n and not any(o for o in c.outputs if ": writes " in o) and self.known["outputs"] and not x.body.lost:
+            c.effects.append("; some code it reaches was not followed (a call through a pointer, a system call made directly, or a function too large to read)")
+        if not n and not x.kernel and not any(o for o in c.outputs if ": writes " in o) and self.known["outputs"] and not x.body.lost:
             c.effects.append(f"{self.f.lo:#x}: calls nothing and changes no memory outside its own frame")
 
     def make(self) -> Contract:

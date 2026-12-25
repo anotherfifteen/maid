@@ -271,6 +271,25 @@ class Outside:
             return None
         return 0 if sec.nobits else int.from_bytes(self.b.read(place[1], size), "little")
 
+    def _left(self, c: Contract, place: tuple, f: Fact) -> int | None:
+        """What a variable holds once a write to it has run one time, None when that is not known."""
+        old = self._first(place, 8)
+        if f.value is not None:
+            w, v = f.value.w, f.value.const
+            if v is None and old is not None:  # x = x * 3
+                mine = self._reads(c, {place})
+                v = sx.subst(f.value, {k: sx.C(old, k.w) for k in sx._walk(f.value) if k.op == "s" and k.a[0] in mine}).const
+        elif f.step is not None and old is not None:
+            mn, by = f.step[0], f.step[1].const
+            w = f.step[1].w
+            v = None if by is None else {"add": old + by, "inc": old + 1, "sub": old - by, "dec": old - 1,
+                                         "or": old | by, "and": old & by, "xor": old ^ by}[mn]
+        else:
+            return None
+        if v is None:
+            return None
+        return v & sx.mask(w) | (old & ~sx.mask(w) if old is not None else 0)
+
     # ---------------------------------------------------------------- which option a condition names
     def _chosen(self, c: Contract, cond, before: list) -> list[tuple[tuple[str, ...], str]] | None:
         """The options one branch condition says were given: [(names, value taken)]."""
@@ -384,7 +403,8 @@ class Outside:
                     o = found.setdefault(names, Option(list(names), value))
                     o.does.append(row)
                     for q in places if len(places) == 1 else ():
-                        o.sets[q] = self._called(q), f.value.const if f.value is not None else self._first(q, 4) + 1 if self._first(q, 4) is not None else 1
+                        v = self._left(c, q, f)
+                        o.sets[q] = self._called(q), v if q not in o.sets or o.sets[q][1] == v else None  # two writes: either may be last
         self.out.options = self._joined([*found.values(), *self.out.options])
         self._decided(self.out.options)
 
@@ -433,6 +453,19 @@ class Outside:
         v = sx.subst(x, sub).const
         return None if v is None else q.holds(v) if isinstance(q, In) else bool(v)
 
+    def _open(self, q, m: dict[str, int]) -> set:
+        """What is still to be decided in q with the values of m put in: the same for two values, they do not matter to it.
+        A variable read again further on is still that variable."""
+        def key(k):
+            if isinstance(k, Ways):
+                return frozenset(frozenset(key(j) for j, _ in w) for w in k.ways)
+            return re.sub(r"@0x[0-9a-f]+", "", sx.show(k.value)) + f" {k.cases} {k.rest} {k.no}" if isinstance(k, In) else \
+                re.sub(r"@0x[0-9a-f]+", "", sx.show(k))
+
+        ways = q.ways if isinstance(q, Ways) else [[(q, 0)]]
+        kept = [[(key(k), self._holds(k, m)) for k, _ in w] for w in ways]
+        return {frozenset(k for k, v in w if v is None) for w in kept if all(v is not False for _, v in w)}
+
     def _decided(self, opts: list[Option]) -> None:
         """What runs, elsewhere, only because an option set a variable, and what does not run then."""
         want: dict[tuple, list[Option]] = {}
@@ -442,11 +475,7 @@ class Outside:
         if not want:
             return
         for c in self.cs:
-            loads: dict[str, tuple[tuple, int]] = {}
-            for n, (a, size, _) in c.words.flow.ex.loads.items():
-                ps = self._places(c, a)
-                if len(ps) == 1 and (q := next(iter(ps))) in want:
-                    loads[n] = q, size
+            loads = self._reads(c, want)
             if not loads:
                 continue
             for f in c.facts:
@@ -464,7 +493,8 @@ class Outside:
                         if not self._syms(q) & mine:
                             left.append((q, at))
                             continue
-                        now, before = self._holds(q, given), self._holds(q, {n: v for n, v in first.items() if n in mine})
+                        old = {n: v for n, v in first.items() if n in mine}
+                        now, before = self._holds(q, given), self._holds(q, old)
                         if now is False:
                             how = "not with" if before is not False else "no"
                             if how == "no":
@@ -475,7 +505,7 @@ class Outside:
                         elif now is True and before is not True:
                             how = how or "with"
                         elif now is None:
-                            how = how or "depends on"
+                            how = how or ("depends on" if self._open(q, given) != self._open(q, old) else "")
                             left.append((q, at))
                     if how in ("", "no"):
                         continue
@@ -492,6 +522,25 @@ class Outside:
                     if hit and (t := c.words.cond(q)):
                         self.out.names += [f"{ln} [in {c.name}]" for ln in c.words.name([t])]
                         o.decides.append(Row(at, c.name, f"a branch tests whether {c.words.fill(t)}", "", 2, f"after {{}}, through {o.sets[hit[0]][0]}"))
+
+    def _reads(self, c: Contract, want) -> dict[str, tuple[tuple, int]]:
+        """The names of values read from the places in want -> (place, bytes); also where ways join that all read it."""
+        out: dict[str, tuple[tuple, int]] = {}
+        for n, (a, size, _) in c.words.flow.ex.loads.items():
+            ps = self._places(c, a)
+            if len(ps) == 1 and (q := next(iter(ps))) in want:
+                out[n] = q, size
+        more = bool(out)
+        while more:
+            more = False
+            for n, ways in c.words.flow.meet.items():
+                if n in out or not ways:
+                    continue
+                vs = [v.a[0] if v.op == "zext" else v for _, v in ways]
+                got = {out.get(v.a[0]) if v.op == "s" else None for v in vs}
+                if len(got) == 1 and None not in got:
+                    out[n], more = got.pop(), True
+        return out
 
     def _syms(self, q) -> set[str]:
         if isinstance(q, Ways):
