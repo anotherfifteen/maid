@@ -156,7 +156,7 @@ def test_loops(prog):
     assert "; loops in straight: none" in prog.text("straight")
     assert "; loops in straight: none" in prog.text("straight", "cfg")
     spaces = prog.text("count_spaces")
-    assert "; loops (each ends in a backward jump): 0x" in spaces.splitlines()[1]
+    assert "; loops (a range ends in a jump back to its start): 0x" in spaces.splitlines()[1]
     assert morefacts.loops(prog.b, prog.f("count_spaces")).back
     assert morefacts.loops(prog.b, prog.f("straight")).none
 
@@ -165,6 +165,27 @@ def test_a_function_that_only_calls_itself_is_not_called_loop_free(prog):
     if morefacts.loops(prog.b, prog.f("depth")).recursive:  # a compiler may turn the recursion into a loop
         line = morefacts.loop_line(prog.b, prog.f("depth"))
         assert line and "calls itself" in line and "none" not in line
+
+
+def test_a_jump_back_to_a_shared_exit_is_not_a_loop():
+    """A backward jump is a loop only when control can reach it again from its target."""
+    from types import SimpleNamespace
+
+    from maid.binary import Insn
+
+    class B:
+        def name_of(self, a):
+            return None
+    f = SimpleNamespace(lo=0, hi=0x10, name="f")
+
+    def ins(a, text, flow="other", target=None):
+        return Insn(a, 2, text, text.split()[0], flow, target)
+    shared_exit = [ins(0, "cmp edi, 1"), ins(2, "je 0x8", "cjump", 8), ins(4, "mov eax, 1"), ins(6, "ret", "ret"),
+                   ins(8, "mov ebx, 2"), ins(0xA, "jmp 0x4", "jump", 4)]
+    lp = morefacts.loops(B(), f, shared_exit)
+    assert lp.back == [] and lp.none
+    real = [ins(0, "xor eax, eax"), ins(2, "inc eax"), ins(4, "cmp eax, edi"), ins(6, "jl 0x2", "cjump", 2), ins(8, "ret", "ret")]
+    assert morefacts.loops(B(), f, real).back == [(6, 2)]
 
 
 def test_fixed_addresses(prog):

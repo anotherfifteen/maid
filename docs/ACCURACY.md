@@ -974,7 +974,9 @@ the model was guessing (`morefacts.py`):
 - on a call line, `{args: ...}` names only the registers the callee reads. The blind repeat run had three
   false claims that passed "the first argument (rdi)" to a function that takes none: a compiler that knows the
   callee leaves rdi alone loads it early, for the call after;
-- whether the function has a loop at all (a backward jump, a `rep` instruction or a call to itself), and where;
+- whether the function's own code has a loop at all (a jump that leads back to itself, a `rep` instruction or
+  a call to itself), and where. On the ten tools of the repeat run fewer than half of the backward jumps are
+  loops (1037 of 2195): the rest return from a block laid out after the code it belongs to;
 - what a fixed address in `.data` or `.bss` holds: its width, whether it is ever used as a pointer, the
   constants stored to it, whether it is only read.
 

@@ -715,16 +715,43 @@ class Loops:
         return [(t, a) for a, t in self.back] + [(a, a) for a in self.rep]
 
 
+def _comes_back(code: dict[int, object], jump: int, target: int, stops: set[int]) -> bool:
+    """Whether control can get from the target of a backward jump to that jump again inside the function.
+    A jump back to code shared by several paths (a common exit laid out earlier) does not: it is no loop."""
+    seen, work = set(), [target]
+    while work:
+        a = work.pop()
+        if a in seen:
+            continue
+        seen.add(a)
+        if a == jump:
+            return True
+        ins = code.get(a)
+        if ins is None or ins.flow in ("ret", "ijump", "invalid") or a in stops:
+            continue
+        if ins.flow in ("jump", "cjump") and ins.target is not None:
+            work.append(ins.target)
+        if ins.flow != "jump":
+            work.append(ins.end)
+    return False
+
+
 def loops(b, f, insns=None) -> Loops:
-    """Where the function can run an instruction twice in one call. A cycle of jumps laid out in one
-    address range must hold a jump to a lower or equal address, so a function without one, without a
-    repeat instruction, a call to itself or a jump this scan cannot follow, has no loop."""
+    """Where the function's own code can run an instruction twice in one call. A cycle of jumps laid out
+    in one address range must hold a jump to a lower or equal address that control can reach again from
+    its target, so a function without one, without a repeat instruction, a call to itself or a jump this
+    scan cannot follow, has no loop of its own. (Two functions that call each other still repeat.)"""
     out = Loops()
     try:
         insns = insns if insns is not None else b.decode(f.lo, f.hi)
     except Exception:  # noqa: BLE001
         out.unsure = True
         return out
+    code = {i.addr: i for i in insns}
+    p = getattr(b, "_morefacts", None)
+    stops = {i.addr for i in insns if i.flow == "call" and i.target is not None
+             and (_exits(b.name_of(i.target)) or p is not None and i.target in p.noreturn)}
+    back = []
     for ins in insns:
         if ins.flow in ("ijump", "invalid"):
             out.unsure = True
@@ -734,35 +761,41 @@ def loops(b, f, insns=None) -> Loops:
                 out.unsure = True
             elif f.lo <= t < f.hi:
                 if t <= ins.addr:
-                    out.back.append((ins.addr, t))
+                    back.append((ins.addr, t))
             elif function_starting(b, t) is None and b.name_of(t) is None:
                 out.unsure = True  # into the middle of other code: a split-off part that may jump back
         elif ins.flow == "call" and ins.target == f.lo:
             out.recursive = True
         if ins.text.startswith(("rep ", "repe ", "repne ", "repz ", "repnz ", "loop")):
             out.rep.append(ins.addr)
+    for a, t in back:
+        if _comes_back(code, a, t, stops):
+            out.back.append((a, t))
+        elif any(i.flow == "ijump" for i in insns):
+            out.unsure = True  # the way back may run through a jump table
     return out
 
 
 def loop_line(b, f, lo: int | None = None, hi: int | None = None) -> str | None:
-    """One line for a view of the function, or of [lo, hi) inside it."""
+    """One line for a view of the function, or of [lo, hi) inside it. It speaks of the function's own code
+    only: what its callees do, and functions that call each other, are not in it."""
     lp = loops(b, f)
     if lp.unsure and not (lp.back or lp.rep):
         return None
     if lp.none:
-        return f"; loops in {f.name}: none (no backward jump: nothing in it runs twice per call)"
+        return f"; loops in {f.name}: none (no jump in it leads back to itself, no repeat instruction, and it does not call itself)"
     spans = sorted({(s, e) for s, e in lp.spans() if lo is None or (s < hi and e >= lo)})
     if not spans:
         if lp.unsure:
             return None
         if not (lp.back or lp.rep):  # it repeats only by calling itself
-            return f"; loops in {f.name}: no backward jump, but it calls itself"
+            return f"; loops in {f.name}: no jump in it leads back to itself, but it calls itself"
         return f"; loops in this range: none (the loops of {f.name} are elsewhere)" + \
             ("; it also calls itself" if lp.recursive else "")
     bits = [f"{s:#x}-{e:#x}" if s != e else f"{s:#x} (a repeat instruction)" for s, e in spans[:5]]
     more = len(spans) - len(bits)
-    return "; loops (each ends in a backward jump): " + ", ".join(bits) + (f", and {more} more" if more > 0 else "") + \
-        ("; it also calls itself" if lp.recursive else "")
+    return "; loops (a range ends in a jump back to its start): " + ", ".join(bits) + (f", and {more} more" if more > 0 else "") + \
+        ("; it also calls itself" if lp.recursive else "") + ("; an indirect jump may add others" if lp.unsure else "")
 
 
 # ---------------------------------------------------------------- notes on one function's instructions
