@@ -866,6 +866,24 @@ Both runs pooled, which was not planned: 157/202 (78%) before and 170/203 (84%) 
 the gain as about 6 points, not yet certain. The whole-code judge stays the default, as it states as many
 claims and was not worse overall. The cut stays at 0.70: moving it now would fit it to these claims.
 
+### Evidence too long for the judge, cut last in the function under review (2026-12-25): no better, not added
+
+When the evidence for a claim is over what one question to the judge has room for (14,000 characters), every text is cut to the same share. A long
+function then loses lines while a short text leaves part of its share unused. The fourth review (A1) proposed to give the function
+under review what it needs first, then the cited lines, the proven facts and the other functions the claim names. The rule was
+written before any score: at least 0.03 more AUROC on the claims whose evidence was cut, with the interval above 0, or the layout goes.
+
+820 graded claims on 23 real tools, both layouts scored by the same server; 137 had cut evidence (105 of them true).
+
+| | equal shares (today) | function first |
+|---|---|---|
+| instructions of the function that the judge saw, cut claims | 46% | 75% |
+| AUROC, the 137 cut claims | 0.794 | 0.769 |
+| stated at 0.70 that are true, all 820 | 441/545 (81%) | 435/540 (81%) |
+
+The difference is -0.025 (interval -0.081 to 0.026, tools resampled), so the layout is not shown to be worse, but it did not
+help. The judge saw far more of the function and was no better for it. The option was never on main (closed PR 72).
+
 ## Iteration 11 (2026-12-22): a second mark, "sure"
 
 **Question.** The whole-code judge gives a score, and the reports used only one cut of it. On the 27 programs
