@@ -14,6 +14,7 @@ from typing import Any
 from . import anti, bottomup, runtime
 from .authority import injection
 from .capabilities import PROXY_EXPORTS, capability_of, proxy_export
+from .names import one_line
 
 LINE_RE = re.compile(r"^(0x[0-9a-f]+): (.*?)(?:  ; (.*))?$")
 NAME_RE = re.compile(r"<([^>]+)>")
@@ -607,21 +608,43 @@ class HeuristicModel:
                 cites.append(_cite(header[0], header[1]))
             out.insert(1, _claim(f"{disp} uses the {m[3]} ({m[1]}) at {m[4]}.", "identity", cites, "medium"))
         out[1:1] = _guard(self._runtime, header, disp, recs)
-        for r in recs:  # a function the knowledge base knows, both views agreeing (kb.py)
-            if r["tool"] == "kb.match":
-                line = r["text"].splitlines()[1]
-                m = re.match(r"match (.+?)(?: from (.+?))? code=([\d.]+) profile=([\d.]+) source=(\w+)$", line)
-                if m:
-                    what = f"`{m[1]}`" + (f" from {m[2]}" if m[2] else "") if m[5] == "symbols" else m[1]
-                    if m[5] == "analyst":  # a name the analyst gave a matching function (feedback.py)
-                        what = f"`{m[1]}`, the name the analyst gave a matching function,"
-                    out.insert(1, _claim(f"{disp} matches {what} in the knowledge base (code {m[3]}, profile "
-                                         f"{m[4]}).", "identity", [_cite(r["ev_id"], line)], "medium"))
+        out[1:1] = _guard(self._known, disp, recs)
         out += _guard(self._branches, disp, recs)  # after calls and strings, so a cap never drops the call graph
         out += _guard(self._fields, disp, recs, arg_regs=self._arg_regs)
         out += _guard(self._anti, disp, recs, GO_STD.match(header[3] or "") is not None, self._windows)
         out += _guard(self._keys, disp, recs)
         out += _guard(self._decrypted, disp, recs)
+        return out
+
+    @staticmethod
+    def _known(disp, recs):
+        """What the knowledge base has on the function (tools.kb_match). The same code under a known name is an
+        identity, worded as what was checked: the code is the same. Similar code is a guess: an
+        encrypt routine is similar to its decrypt routine."""
+        out = []
+        for r in recs:
+            if r["tool"] != "kb.match":
+                continue
+            lines = r["text"].splitlines()
+            ms = [(m, ln) for m, ln in zip(r["result"] or [], lines[1:])
+                  if isinstance(m, dict) and m.get("grade") and m.get("source") in ("symbols", "analyst")]
+            if not ms:
+                continue
+            who = [f"a function the analyst named `{one_line(m['label'])}`" if m["source"] == "analyst" else
+                   f"`{one_line(m['label'])}`" + (f" from {one_line(' or '.join(m['from'][:3]))}" if m["from"] else "")
+                   for m, _ in ms]
+            cites = [_cite(r["ev_id"], ln) for _, ln in ms]
+            against = [ln for ln in lines if ln.startswith("conflict: ")]
+            if ms[0][0]["grade"] != "same":
+                out.append(_claim(f"{disp} may be a version of {' or '.join(who)}: the knowledge base holds similar "
+                                  "code, not the same code.", "hypothesis", cites, "low"))
+            elif against:
+                out.append(_claim(f"The knowledge base has the code of {disp} as {' and '.join(who)}, but "
+                                  f"{against[0][10:]}.", "hypothesis", cites + [_cite(r["ev_id"], ln) for ln in against],
+                                  "low"))
+            elif all(m["grounds"] for m, _ in ms):
+                out.append(_claim(f"{disp} is the same code as {' and '.join(who)} in the knowledge base.", "identity",
+                                  cites, "medium"))
         return out
 
     @staticmethod

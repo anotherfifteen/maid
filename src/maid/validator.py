@@ -8,8 +8,9 @@ Rules, in order (from the design doc):
     (and, when the record has a line for addr, on that line).
  4. Entities grounded: every address, sub_XXXX, quoted string literal and known symbol name
     written as `name` or name@plt in the claim text appears in at least one cited record.
- 5. Kind fits evidence: an identity claim needs a sig.match or kb.match record, or cites a verified
-    identity note; otherwise it is downgraded to hypothesis (not dropped). 5b: an identity or behavior
+ 5. Kind fits evidence: an identity claim needs a sig.match record, a kb.match record of the same code
+    under the name it gives, or a verified identity note; otherwise it is downgraded to hypothesis
+    (not dropped). 5b: an identity or behavior
     claim that names an algorithm on a table other algorithms share (the AES S-box is also ARIA's
     and Square's) without a cue only that algorithm has is downgraded to a low hypothesis. 5c: a
     claim about a key cites the key bytes and the instruction that loads them. 5d: a claim that
@@ -46,7 +47,7 @@ from . import purpose, sigs
 from .capabilities import CAPABILITIES
 from .evidence import EvidenceStore
 from .glosses import CANARY_RE, text_form
-from .names import ALGORITHMS
+from .names import algorithms, says
 
 KINDS = ("identity", "behavior", "data", "relation", "hypothesis")
 CONFIDENCE = ("low", "medium", "high")
@@ -152,13 +153,11 @@ VERB_NAME_RE = re.compile(r"\b(?:calls?|invokes?|imports?|call to|calls to|via|u
 IDENT_RE = re.compile(r"[a-z][A-Z]|_|\d")  # CreateRemoteThread, my_helper, md5: plainly identifiers
 
 
-def _algorithm_re(name: str) -> re.Pattern:
-    """`name` as a claim or a signature line may spell it: CRC-32, CRC32, crc_32; not inside a longer word."""
-    body = "[-_ ]?".join(re.escape(p) for p in re.split(r"[-_ ]", name) if p)
-    return re.compile(r"(?i)(?<![A-Za-z0-9])" + body + r"(?![A-Za-z0-9])")
-
-
-_ALGORITHM_RES = tuple((a, _algorithm_re(a)) for a in ALGORITHMS)
+def _same_code(rec: dict, text: str) -> bool:
+    """A kb.match record vouches for the name the claim gives: the function is the same code as the one
+    known by that name (kb.py), and, where that code goes by several names, the claim gives them all."""
+    return any(isinstance(m, dict) and m.get("grounds") and all(says(text, n) for n in m["names"])
+               for m in rec["result"] or [])
 
 
 def norm(s: str) -> str:
@@ -289,7 +288,6 @@ class Validator:
             return Verdict(False, claim, errors)
 
         corpus = " ".join(norm(r["text"]) for r in recs)  # rule 4
-        corpus_raw = "\n".join(r["text"] for r in recs)
         corpus_nums = {int(h, 16) for h in HEX_RE.findall(corpus)}
         text = claim["claim"]
         for h in HEX_RE.findall(text):
@@ -368,20 +366,25 @@ class Validator:
         notes += self._dynamic(claim, text, recs)  # rules D1-D3 (dynamic evidence)
         if notes and notes[-1].startswith("REFUSE: "):
             return Verdict(False, claim, [notes[-1][8:]])
+        if claim["kind"] in ("behavior", "relation") and all(r["tool"] == "kb.match" and not purpose.conclusion(r)
+                                                             for r in recs):  # rule 5f
+            claim["kind"] = "hypothesis"
+            notes.append("rests on similar code in the knowledge base alone: downgraded to hypothesis; cite this "
+                         "function's own code")
         if claim["kind"] == "identity":  # rule 5
             sig = any((r["tool"] == "sig.match" and re.search(r"(?m)^match ", r["text"]))  # a scan that found
-                      or (r["tool"] == "kb.match" and any(  # something; a match, not a verdict note
-                          isinstance(m, dict) and "label" in m for m in r["result"] or [])) for r in recs)
+                      or (r["tool"] == "kb.match" and _same_code(r, text)) for r in recs)  # something
             # an identity already verified (a note or proven fact that is one) carries over; two views of the
             # same bytes (a function's disassembly and its CFG) are not two witnesses (review A4)
             known = any(r["tool"] in ("note.write", "rules.proven") and isinstance(r["result"], dict)
                         and r["result"].get("kind") == "identity" for r in recs)
             if not sig and not known:
                 claim["kind"] = "hypothesis"
-                notes.append("identity claim downgraded to hypothesis: needs a signature or knowledge-base match "
-                             "(sig.match, kb.match) or a verified identity note")
+                notes.append("identity claim downgraded to hypothesis: needs a signature match (sig.match), the same "
+                             "code under the name it gives (a `match` line of kb.match) or a verified identity note")
             else:  # the match must be for what the claim names: any signature record used to vouch for any name
-                loose = [a for a, pat in _ALGORITHM_RES if pat.search(text) and not pat.search(corpus_raw)]
+                vouched = "\n".join(purpose.conclusion(r) for r in recs)
+                loose = sorted(algorithms(text) - algorithms(vouched))
                 if loose:
                     claim["kind"] = "hypothesis"
                     notes.append(f"identity claim downgraded to hypothesis: it names {', '.join(loose)}, which no "

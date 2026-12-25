@@ -107,7 +107,7 @@ def cmd_run(a) -> int:
                *extra]
         t0 = time.time()
         print(f"[{k}/{len(todo)}] {p} {b['id']}", file=sys.stderr, flush=True)
-        env = dict(os.environ)
+        env = dict(os.environ, MAID_KB="off")  # what earlier runs learned is not this one's reading
         if a.record:  # every model request and reply, for bench/finetune/data.py (docs/FINETUNE.md)
             env["MAID_RECORD_DIR"] = os.path.abspath(os.path.join(out, "record"))
         with open(os.path.join(out, "eval.json"), "w") as f:

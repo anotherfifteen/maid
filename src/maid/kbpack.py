@@ -66,7 +66,7 @@ def build(con, which: str, log=print) -> int:
                 tail = out.strip().splitlines()[-1] if out.strip() else ""
                 log(f"{which}: build {' '.join(argv[1:3])} failed ({tail[:160]})")
                 continue
-            added, skipped = kb.add_binary(con, open_binary(exe), label, version, code_only=True, keep=_keep)
+            added, skipped = kb.add_binary(con, open_binary(exe), label, version, code_only=True, keep=_keep, by="kb pack")
             log(f"{which}: {' '.join(argv[:3])}: added {added} functions of {label} ({version}); {skipped} too "
                 "small or known")
             total += added

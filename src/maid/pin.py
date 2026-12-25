@@ -77,6 +77,32 @@ def folder_sha256(path: str) -> str | None:
     return h.hexdigest()
 
 
+def code() -> dict:
+    """The maid that is running: its version, the git commit when it runs from a checkout, and the hash of
+    its checking code (which also tells an edited checkout from the commit)."""
+    from .recheck import fingerprint
+    out = {"maid": __version__, "checks": fingerprint()}
+    git = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), ".git")
+    try:
+        if os.path.isfile(git):  # a worktree: the file names its folder
+            git = os.path.join(os.path.dirname(git), open(git, encoding="utf-8").read().split("gitdir:")[1].strip())
+        ref = open(os.path.join(git, "HEAD"), encoding="utf-8").read().strip()
+        if ref.startswith("ref: "):
+            name, ref = ref[5:], ""
+            common = os.path.join(git, "commondir")
+            root = os.path.join(git, open(common, encoding="utf-8").read().strip()) if os.path.exists(common) else git
+            if os.path.exists(os.path.join(root, name)):
+                ref = open(os.path.join(root, name), encoding="utf-8").read().strip()
+            elif os.path.exists(os.path.join(root, "packed-refs")):
+                ref = next((ln.split()[0] for ln in open(os.path.join(root, "packed-refs"), encoding="utf-8")
+                            if ln.rstrip().endswith(" " + name)), "")
+        if re.fullmatch(r"[0-9a-f]{40,64}", ref):
+            out["commit"] = ref
+    except (OSError, IndexError, UnicodeDecodeError):
+        pass
+    return out
+
+
 def describe(model) -> dict:
     """The pin of one model object (OpenAICompatModel, FallbackModel, HeuristicModel, or a test double)."""
     from .tools import VERSION
