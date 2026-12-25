@@ -118,7 +118,8 @@ _CHK = {"printf": (0,), "fprintf": (1,), "dprintf": (1,), "sprintf": (1, 2), "sn
         "vprintf": (0,), "vfprintf": (1,), "vsprintf": (1, 2), "vsnprintf": (2, 3), "strcpy": (2,), "strcat": (2,), "stpcpy": (2,),
         "strncpy": (3,), "strncat": (3,), "read": (3,), "recv": (3,), "fgets": (1,), "fread": (1,), "getcwd": (2,), "readlink": (3,)}
 ALIASES = {"__isoc23_strtol": "strtol", "__isoc23_strtoul": "strtoul", "__isoc23_strtoll": "strtol", "__isoc23_strtoull": "strtoul",
-           "strtoll": "strtol", "strtoull": "strtoul", "atoll": "atol", "putc": "fputc", "_IO_putc": "fputc", "open64": "open", "fopen64": "fopen",
+           "strtoll": "strtol", "strtoull": "strtoul", "strtoimax": "strtol", "strtoumax": "strtoul", "__isoc23_strtoimax": "strtol",
+           "__isoc23_strtoumax": "strtoul", "atoll": "atol", "putc": "fputc", "_IO_putc": "fputc", "open64": "open", "fopen64": "fopen",
            "lseek64": "lseek", "pread64": "pread", "stat64": "stat", "fstat64": "fstat", "lstat64": "lstat", "getc": "fgetc", "_IO_getc": "fgetc",
            **{f"__isoc{y}_{n}": n for y in ("99", "23") for n in ("scanf", "fscanf", "sscanf", "vscanf", "vfscanf", "vsscanf")}}
 POINTER_CALL = "a function pointer"
@@ -147,6 +148,7 @@ class Event:
     since: int  # where this side's part of the path begins, and how long the path was
     until: int
     freed: dict = field(default_factory=dict)  # what had been written in the block that free was given
+    binary: bool = False  # strtol and its like as C23 has them, where that matters: they read 0b10 as 2
 
 
 @dataclass
@@ -1384,6 +1386,7 @@ class Run:
                 w.block(f"{name} may stop the program for want of room")
             args = [x for i, x in enumerate(args) if i not in _CHK[plain]]
             name = plain
+        binary = name.startswith("__isoc23_strto") and (args[2].op != "c" or args[2].a[0] & 0xFFFF_FFFF in (0, 2))
         name = ALIASES.get(name, name)
         k, stream, short = SHORTER.get(name, (0, "", ""))
         if stream and self.v.standard.keys() & args[k].syms():
@@ -1415,7 +1418,7 @@ class Run:
         if name in INTO_FIRST or name in _KEEPS or not (name in FILLS or name in FIXED or name in SCALAR or name in HARMLESS
                                                          or name in libsigs.ONLY_READS):
             self.out.trace += [(None, o, 0, 0, [], "") for o in sorted(w.syms(*args, *rest[0]))]
-        self.out.events[-1].freed = was
+        self.out.events[-1].freed, self.out.events[-1].binary = was, binary
         if name in ("malloc", "calloc"):
             self.out.sizes[f"ret{len(self.out.events)}:{name}"] = args[0] if name == "malloc" else sx.mul(args[0], args[1])
         if block:

@@ -202,6 +202,7 @@ def _status(v: int) -> bool:
 # they give back the same every time, until one of these is called
 _STEADY = {**{n: CHANGES[n] for n in ("getenv", "secure_getenv", "__ctype_b_loc", "__ctype_tolower_loc", "__ctype_toupper_loc")},
            "getpid": {"fork"}, "getpagesize": set(), **dict.fromkeys(("getuid", "geteuid"), {"setuid"}), **dict.fromkeys(("getgid", "getegid"), {"setgid"})}
+_BINARY = re.compile(rb"[ \t\n\v\f\r]*[+-]?0[bB][01]")
 _NUMBER = re.compile(rb"[ \t\n\v\f\r]*([+-]?)(0[xX](?=[0-9a-fA-F]))?([0-9a-zA-Z]*)")
 
 
@@ -240,6 +241,8 @@ def _reads(name: str, args: list[int], view) -> int | None:
 def _possible(name: str, v: int, args: list[int], view) -> bool:
     """Whether the call can give back v."""
     low, whole = sx.signed(v, 32), sx.signed(v, 64)
+    if name in ("strtol", "strtoul") and args[2] & 0xFFFF_FFFF in (0, 2) and _BINARY.match(view.text(args[0]) or b""):
+        return False  # 2 for one strtol and 0 for another (lockstep.Event.binary)
     if name in _READERS and (says := _reads(name, args, view)) is not None:
         got = low if name not in ("atol", "strtol", "strtoul") else whole
         return (got > 0) - (got < 0) == says if name.startswith("str") and "cmp" in name else got == says
@@ -384,7 +387,9 @@ def same_local(w: World, p: Event, q: Event, k: int, check) -> bool:
             if p.args[i].op != "c":
                 return False
             most *= p.args[i].a[0]
-    for i in range(min(most, 1 << 16)):
+        if most > 1 << 16:
+            return False  # more than is looked at here
+    for i in range(most):
         if x + i >= 0 or y + i >= 0:
             return False
         one, two = p.frame.get(x + i), q.frame.get(y + i)

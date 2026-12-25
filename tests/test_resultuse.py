@@ -195,6 +195,23 @@ def test_the_mark_is_kept_back(tmp_path):
     assert compare.compare(b, *place(b, "f"), "long f(long x) { return x * 3; }").kind == VERIFIED
 
 
+def test_what_is_too_long_to_read_is_not_taken_as_read(tmp_path):
+    """A format whose `%f` comes after 4,200 letters, and a switch whose 1,500th case uses the result."""
+    b = built(tmp_path, "double f(int x) { counter = x; return x / 3.0; }\nvoid hh(int x) { printf(\"" + "a" * 4200 + "%f\\n\", f(x)); }")
+    assert "a floating-point result" in why(b, "f", "nothing", 0)
+    cases = " ".join(f"case {k}: counter ^= {k * 77 + 3}; puts(\"{k}\"); break;" if k != 1500 else "case 1500: B = r; break;" for k in range(1600))
+    b = built(tmp_path, "long f(long x) { counter = x; return x * 3; }\nlong B; volatile int k; void hh(long x) { long r = f(x); switch (k) { "
+              + cases + " default: __builtin_unreachable(); } }")
+    assert why(b, "f", "nothing", 0)
+
+
+def test_callers_beyond_what_is_read_of_a_program(tmp_path, monkeypatch):
+    source = "int f(int x) { counter = x; return x * 3; }\nint B; void hh(int x) { f(x); }\n__attribute__((aligned(4096))) void last(int x) { B = f(x); }"
+    assert "uses a result" in why(built(tmp_path, source), "f", "nothing", 0)
+    monkeypatch.setattr("maid.binary.MAX_SWEEP_INSNS", 60)
+    assert "larger than maid reads whole" in why(built(tmp_path, source), "f", "nothing", 0)
+
+
 def test_too_many_callers_is_said(tmp_path):
     b = built(tmp_path, "long f(long x) { counter = x; return x * 3; }\nint A; void hh(long x) { A = f(x); }")
     c = resultuse.Callers(b, *place(b, "f"), steps=1)

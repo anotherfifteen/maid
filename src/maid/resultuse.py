@@ -17,7 +17,7 @@ from elftools.elf.dynamic import DynamicSegment
 from elftools.elf.elffile import ELFFile
 from elftools.elf.sections import SymbolTableSection
 
-from . import emulate, libsigs
+from . import emulate, jumptables, libsigs
 from .inventory import function_at
 from .lockstep import FLOAT_RESULT, FLOATS
 
@@ -310,8 +310,8 @@ class Callers:
             return table[1]
         by = function_at(self.b, at)
         table = self.b.jump_table_details().get(at)
-        if by is None or table is not None and table.kind != "switch":
-            return None
+        if by is None or table is not None and (table.kind != "switch" or table.how == "scanned" and len(table.targets) >= jumptables.MAX_SCAN):
+            return None  # (as many cases as are looked for: there may be more)
         if by.lo not in self.labels:
             if self.kept is None:
                 self.kept = sorted(self.b.pointed_at())
@@ -324,9 +324,10 @@ class Callers:
                     ends = ins.flow_control in (_F.UNCONDITIONAL_BRANCH, _F.RETURN, _F.INDIRECT_BRANCH) or ends and ins.mnemonic == ix.Mnemonic.NOP
             self.labels[by.lo] = inside
         starts = {i.ip for i in ix.Decoder(64, self.b.read(by.lo, by.hi - by.lo), ip=by.lo)} if table is not None else ()
-        return [*self.labels[by.lo], *((t for t in table.targets if t in starts) if table is not None else self._offsets(at, by.lo, by.hi))] or None
+        cases = [t for t in table.targets if t in starts] if table is not None else self._offsets(at, by.lo, by.hi)
+        return None if cases is None else [*self.labels[by.lo], *cases] or None
 
-    def _offsets(self, at: int, lo: int, hi: int) -> list[int]:
+    def _offsets(self, at: int, lo: int, hi: int) -> list[int] | None:
         """The cases of a switch without a default, for which nothing says how many there are: from the table of offsets whose address is
         taken just before the jump, as long as they lead to an instruction of the function."""
         before = [ins for ins in ix.Decoder(64, self.b.read(lo, at - lo), ip=lo)]
@@ -340,6 +341,9 @@ class Callers:
             if to not in starts:
                 break
             out.append(to)
+        else:
+            if len(raw) == 4096:
+                return None  # there may be more
         return out if len(out) > 1 else []
 
     def _keeps(self, to: int, reg: int) -> bool:
@@ -459,8 +463,8 @@ class Callers:
         if at not in self.texts:
             sec = self.b.section_for(at)
             fixed = sec is not None and not sec.exec and not sec.nobits and "w" not in (sec.flags or "").lower()
-            raw = self.b.read(at, min(4096, sec.end - at)).split(b"\0")[0].decode("latin-1") if fixed else None
-            self.texts[at] = raw if raw is not None and libsigs.plain(raw) else None
+            raw, end, _ = (self.b.read(at, min(4096, sec.end - at)) if fixed else b"").partition(b"\0")
+            self.texts[at] = text if end and libsigs.plain(text := raw.decode("latin-1")) else None
         return self.texts[at]
 
     def _entry(self, at: int) -> bool:
@@ -739,6 +743,8 @@ def reasons(binary, lo: int, hi: int, kind: str, have: int) -> list[str]:
             out.append(f"{where} a result the reconstruction does not return")
         elif bits > have:
             out.append(f"{where} {bits} bits of the result, and the reconstruction returns {have}")
+    if binary.sweep_cut:
+        out.append("the program is larger than maid reads whole, so there may be callers it has not seen")
     return [*out, *c.why]
 
 

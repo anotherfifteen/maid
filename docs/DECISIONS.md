@@ -2331,7 +2331,7 @@ Heather asked for a way to run the original and a proposed reconstruction "bit f
   original's did. So the unoptimised one has to agree too.
 - **The C is read by maid before the compiler gets it.** The first version refused known bad words. A reviewer then got files of this machine into the output, and other instructions than
   the C says past the comparison, through an attribute's text. Now a list of what is allowed decides, and the compiler's assembler text is checked again.
-- **The library is modelled only as far as C and POSIX promise.** Reviewers found 55 ways to a mark that was not earned, most of them in what a call does besides returning (errno,
+- **The library is modelled only as far as C and POSIX promise.** Reviewers found 57 ways to a mark that was not earned, most of them in what a call does besides returning (errno,
   a buffer written past its count, a pointer into a local variable, `free`), and the rest in who uses the result and where things lie in memory. Each is a test now (`tests/test_compare_*.py`), and
   `tests/compare_fuzz_calls.py` makes more of the same kind each night.
 - **Where things lie is nobody's to use.** An early version let the original compute with the address of a library function, since that is what it does. The answer still held only for where maid had put the library.

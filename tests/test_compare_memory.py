@@ -164,6 +164,32 @@ def test_where_things_lie_and_what_a_call_can_give(programs, name, way):
     assert r.kind in may, r.lines()
 
 
+def test_a_local_buffer_too_large_to_look_at_is_not_the_same(tmp_path):
+    """Codex found this: only the first 65,536 bytes that write is given were compared, and the rest taken as the same."""
+    text = "long big(int fd) {{ char b[66000]; memset(b, 0, 33000); memset(b + 33000, 0, 33000); b[65999] = {}; return write(fd, b, 66000); }}"
+    (tmp_path / "p.c").write_text(f"{HEAD}{MORE}{text.format(1)} int main(void) {{ return 0; }}")
+    subprocess.run([CC, "-march=x86-64", "-O1", "-w", "-fno-stack-protector", "-fno-stack-clash-protection", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
+    r = against(open_binary(str(tmp_path / "p")), "big", text.format(2), 40)
+    assert r.kind == AGREES and "passes write the address of a local variable" in r.why_not, r.lines()
+
+
+@pytest.mark.parametrize("call,rebuilt_as,args,kind", [
+    ("__isoc23_strtol(s, 0, 0)", "strtol(s, 0, 0)", "", AGREES),
+    ("__isoc23_strtol(s, 0, 0)", "__isoc23_strtol(s, 0, 0)", "", VERIFIED),
+    ("__isoc23_strtol(s, 0, 10)", "strtol(s, 0, 10)", "", VERIFIED),
+    ("__isoc23_strtoul(s, 0, 2)", "strtoul(s, 0, 2)", "", AGREES),
+    ("strtol(s, 0, k)", "__isoc23_strtol(s, 0, k)", ", int k", AGREES),
+    ("__isoc23_strtoimax(s, 0, 10)", "strtol(s, 0, 10)", "", VERIFIED),
+])
+def test_strtol_of_c23_reads_binary_numbers(tmp_path, call, rebuilt_as, args, kind):
+    """Codex found this: programs built with a newer C library call a strtol that reads 0b10 as 2 when the base is 0 or 2."""
+    more = f"{EXTRA} long __isoc23_strtol(const char *, char **, int); unsigned long __isoc23_strtoul(const char *, char **, int); long __isoc23_strtoimax(const char *, char **, int);"
+    (tmp_path / "p.c").write_text(f"{HEAD}{MORE}{more} long num(const char *s{args}) {{ return {call}; }} int main(void) {{ return 0; }}")
+    subprocess.run([CC, "-march=x86-64", "-O2", "-w", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
+    r = against(open_binary(str(tmp_path / "p")), "num", f"{more.removeprefix(EXTRA)} long num(const char *s{args}) {{ return {rebuilt_as}; }}")
+    assert r.kind == kind and ("reads 0b10 as 2" in " ".join(r.why_not)) is (kind == AGREES), r.lines()
+
+
 def test_the_rest_of_a_pointer_does_not_hold_on_to_its_block(tmp_path):
     """Found by compare_fuzz_calls.py: gcc -Os puts 0xff into al, over a pointer that nobody needs any more, and leaves out what stores to its block."""
     text = "long keeps(char *p) { char v = p[0]; char *r = malloc(16); if (!r) return -1; r[0] = v; r[1] = 0; return v; }"

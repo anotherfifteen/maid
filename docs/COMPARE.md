@@ -118,10 +118,11 @@ The original was compiled too, and its compiler may have changed more than the C
   caller's own caller when that is where it goes. A copy counts as a use of as much as was copied, except from one xmm register to another, which it follows too. When that takes too many steps, the value counts as used. So does one that goes to a function
   of the program with `...`, unless that one is seen to print by a format, which says what it reads. Where a caller uses a register in which the function leaves what it was given, there is no mark either: that
   may be its result. Calls through a pointer, and those from other programs to a library, are not looked at: the report says so when the program keeps the function's address or exports it, and when no
-  call was found at all.
+  call was found at all. A program of more than 2,000,000 instructions in one section is not read whole, and then such a C gets no mark.
 - **Library functions do what the C library says**, for the ones maid models: `stat` returns 0 or -1, `read` at most what it was asked for. A call
   to any other one that could write memory means no mark, and so does one that can run a signal handler (`raise`, `kill`).
 - **A call may leave `errno` as it was or set it to anything but 0**, whether it fails or not, unless the C library says that it does not touch it. So a reconstruction that forgets `errno = 0` before `strtol` differs.
+- **The newer `strtol` is another function.** Programs built with glibc 2.38 or later may call `__isoc23_strtol`, which reads `0b10` as 2 when the base is 0 or 2. Beside a C that calls plain `strtol` there, no mark is given: declare and call `__isoc23_strtol` in the C.
 - **A function that may be missing at run time** (a weak symbol) makes a mark impossible when the code uses its address.
 - **Nothing else changes memory meanwhile**: no other thread and no signal handler.
 - **Floating point is IEEE 754 with the usual rounding.** Which NaN comes out is not compared.
@@ -170,6 +171,8 @@ Measured on 2026-12-25 on programs written or generated here, compiled with gcc 
   | one statement swapped, left out or replaced | 2,996 | 696 | 578 | 519 | 1,201 | 2 |
 
   The 696 were run on the processor with a library that writes down each call, and made the same calls as the original.
+- **24,000 more of both kinds**, later that day and after changes for gcc 15 and clang 21 (Ubuntu 26.04), half of them with those and half with gcc 13 and clang 18. The first 12,000 (seeds 70000
+  to 75999) got no false mark, but two functions were said to differ from their own source. Both causes are fixed and kept as tests. The next 12,000 (seeds 80000 to 85999) had no wrong answer.
 - **37 functions of kinds real programs have**, each compiled ten ways, with gcc and clang, for 2 seconds: beside their own source 22 got the
   mark at all ten settings, 6 at some and 9 at none (a loop as long as its input, a call through a pointer, a division by an unknown number). None was said to differ.
   Of 30 rewritten versions, 28 are wrong and were said to differ at all ten settings. One does the same as the original and got the mark. One reads past the end of an array, and may differ.
@@ -178,6 +181,6 @@ Measured on 2026-12-25 on programs written or generated here, compiled with gcc 
 - **The model of x86**: about 600 forms of integer, packed and floating-point instructions give the same results and flags in the interpreter as on the
   processor (`tests/test_lockstep.py`). One that is not modelled stops the comparison.
 
-A false mark is the failure that matters, and none is known in this version. While it was built, attempts to get one found 64 ways to do so, 55 of them by reviewers who set out to. All are
+A false mark is the failure that matters, and none is known in this version. While it was built, attempts to get one found 66 ways to do so, 57 of them by reviewers who set out to. All are
 closed and kept as tests (`tests/test_compare*.py`, `tests/test_rebuilt.py`, `tests/test_resultuse.py`, `tests/test_spread.py`). There may be more, so a mark is strong evidence and not a proof.
 With gcc alone, an input for which C gives no meaning may still be shown as "differs", since gcc does not trap everything that clang does.

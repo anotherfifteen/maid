@@ -235,7 +235,7 @@ class Comparison:
         program only writes to what it gives: the next one is then counted as the first."""
         out = 0
         for lo, hi in parts:
-            for ins in ix.Decoder(64, self.view.read(lo + self.view.up, min(hi - lo, 1 << 14)), ip=lo + self.view.up):
+            for ins in ix.Decoder(64, self.view.read(lo + self.view.up, hi - lo), ip=lo + self.view.up):
                 if ins.flow_control in (ix.FlowControl.CALL, ix.FlowControl.UNCONDITIONAL_BRANCH):
                     out += self.view.import_at(ins.near_branch_target) in lockstep.BLOCKS
                 elif ins.flow_control in (ix.FlowControl.INDIRECT_CALL, ix.FlowControl.INDIRECT_BRANCH) and ins.is_ip_rel_memory_operand:
@@ -624,6 +624,8 @@ class Comparison:
                 continue
             if p.name == POINTER_CALL:
                 check(p.args[0], q.args[0], "calls through a pointer to", path=path)
+            if p.binary != q.binary:
+                w.block(f"{'the original' if p.binary else 'the reconstruction'} calls __isoc23_{p.name}, which reads 0b10 as 2, and the other plain {p.name}, which does not")
             for k, (x, y) in enumerate(zip(p.args, q.args) if p.name != POINTER_CALL else ()):
                 if libcalls.same_constant(p, k, x, y, self.view):
                     if not k and x is not y and p.name in lockstep.INTO_FIRST and self._uses(w, a, b, len(done) + 1, p.name):
