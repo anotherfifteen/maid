@@ -731,7 +731,7 @@ class Run:
         got = self.sums.get(id(f))
         step = self.eval(k.step) if k.last else 0
         if got is not None and step is not None:
-            m = sx.mask(min(k.step.w, 32))
+            m = sx.mask(k.step.w)
             self.checked["tally"] += 1
             if (got[0] + got[1] + step ^ rax) & m:
                 wrong("tally", f"returned {rax & m:#x}; {n} times round the loop at {k.head:#x} add up to {got[1] + step & m:#x}, beginning at {got[0] & m:#x}")
@@ -783,7 +783,7 @@ class Run:
             except (Open, ValueError):
                 open_ = True
                 continue
-            if not (v ^ rax) & sx.mask(min(f.value.w, 32)):
+            if not (v ^ rax) & sx.mask(f.value.w):
                 fits = True
                 if None not in ts:
                     self.whole(f, rax)
@@ -791,7 +791,7 @@ class Run:
             self.checked["result decided"] += 1
             rows = "; ".join(c.words.fill(f.text)[:80] for f in p.returns)[:300]
             self.bad.append({"kind": "result", "at": c.lo, "fact": "return", "text": rows, "seed": self.seed,
-                             "what": f"returned {rax & 0xFFFFFFFF:#x} (low 4 bytes), which no listed result allows"})
+                             "what": f"returned {rax:#x}, which no listed result allows"})
         elif fits:
             self.checked["result decided"] += 1
 

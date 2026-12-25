@@ -224,3 +224,18 @@ def test_a_local_written_below_the_address_given_fails_the_gate(tmp, monkeypatch
     monkeypatch.setattr(dataflow, "_steps_back", lambda a: False)
     monkeypatch.setattr(contracts.Program, "_stepping", lambda self: {})
     assert any(w.startswith("result ") for w in wrong(path))
+
+
+def test_a_result_wrong_in_its_upper_half_only_fails_the_gate(tmp, monkeypatch):
+    """A long or a pointer is held against all eight bytes of rax, not the four of an int."""
+    path = build("loops", "-O2", tmp) + ".strip"
+    returns = contracts._Maker.returns
+
+    def one_bit_off(self):
+        returns(self)
+        for f in self.c.facts:
+            if f.kind == "return" and f.value is not None and f.value.w == 64:
+                f.value = contracts.sx.add(f.value, contracts.sx.C(1 << 32, 64))
+
+    monkeypatch.setattr(contracts._Maker, "returns", one_bit_off)
+    assert any(w.startswith("result ") for w in wrong(path))

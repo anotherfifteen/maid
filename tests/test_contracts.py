@@ -388,3 +388,14 @@ __asm__(".text\\n.globl total\\n.type total, @function\\ntotal: addq %rsi, %rdi\
     by = {c.name: c for c in contracts.compute(b)[1]}
     assert "(arg1 + the sum of arg2 over the arg3 times round the loop at " in results(by["total"]), by["total"].outputs
     assert "the first for which byte[v1 + 1] == 0" in results(by["moved"]), by["moved"].outputs
+
+
+def test_a_counter_that_wraps_round_gives_no_number_of_times(tmp_path):
+    """Four steps of 2**62 bring a 64-bit counter back to 0: worked out by division, that is a loop that ran 0 times."""
+    body = "xorl %eax, %eax\\n movl ${0}, %edx\\n1: addq %rdi, %rax\\n addq %rcx, %rdx\\n jne 1b\\n ret"
+    code = "long wraps(long a); long five(long a); int main(int c, char **v) { return (int)(wraps(c) + five(c)); }\n" + "".join(
+        f'__asm__(".text\\n.globl {n}\\n.type {n}, @function\\n{n}: movabsq ${step}, %rcx\\n {body.format(start)}\\n.size {n}, .-{n}\\n");\n'
+        for n, start, step in (("wraps", 0, 1 << 62), ("five", 5, -1)))
+    by = {c.name: c for c in contracts.compute(_program(tmp_path, code))[1]}
+    assert "the sum of arg1 over each time round the loop at " in results(by["wraps"]), by["wraps"].outputs
+    assert "the sum of arg1 over the 5 times round the loop at " in results(by["five"]), by["five"].outputs

@@ -1390,7 +1390,7 @@ print short texts; a real tool can still do something they do not. A line may le
 An outside review (round 4) brought `bench/emucheck.py`. It runs each function in Unicorn on made-up arguments and memory, answers each call with
 a made-up result, and holds every line it reaches against what happened: results, also those a loop made, written addresses and values, call
 arguments, conditions, option lines and what each named value is. `runcheck.py` does this with maid's own interpreter and gives up on most results of
-loops. `tests/test_emucheck.py` runs it on 21 small programs at -O1, -O2 and -Os with gcc and clang, and then puts eight known mistakes back, one
+loops. `tests/test_emucheck.py` runs it on 21 small programs at -O1, -O2 and -Os with gcc and clang, and then puts nine known mistakes back, one
 at a time: each makes it fail.
 
 | emulator check, gcc and clang at -O1, -O2 and -Os | functions run | results decided | wrong lines |

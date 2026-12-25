@@ -1379,11 +1379,13 @@ class _Maker:
             _, m, a, step, _, k = h
             c = sx.signed(step.a[0], k)
             e = self.w.pinned(m, conds)
-            if e is None or c == 0:
+            # the counter wraps round: four steps of 2**62 bring it back to where it began. So the count is known only up to
+            # a multiple of 2**64 over the power of two in the step, which no loop runs into unless that power is large
+            if e is None or c % (1 << 13) == 0:
                 continue
-            d0, terms = sx._lin_parts(sx.sub(e, a))  # c*(times - 1), unless the count wrapped round
+            d0, terms = sx._lin_parts(sx.sub(e, a))  # c*(times - 1)
             parts = [sx.signed(d0, k), *(sx.signed(v, k) for v in terms.values())]
-            if any(v % c for v in parts):
+            if any(v % c for v in parts) or not terms and not 0 <= parts[0] // c < 1 << 48:  # it wrapped round to get there
                 continue
             return sx._mk_lin((parts[0] // c + 1) & sx.mask(k), {u: (sx.signed(v, k) // c) & sx.mask(k) for u, v in terms.items()}, k)
         return None
