@@ -301,6 +301,18 @@ def test_the_address_that_was_checked_is_the_one_used():
     assert at("http://rebind.test/v1") is None and at("http://rebind.test/v1", "127.0.0.1", "203.0.113.5") is None
 
 
+def test_a_name_with_two_loopback_addresses_gives_the_one_that_answers(monkeypatch):
+    import socket
+    both = lambda host, _: [(0, 0, 0, "", (a, 0)) for a in ("::1", "127.0.0.1")]
+    with socket.create_server(("127.0.0.1", 0)) as srv:
+        port = srv.getsockname()[1]
+        assert authority._listens("127.0.0.1", port)
+    assert not authority._listens("127.0.0.1", port)
+    for up, want in (({"::1"}, "[::1]"), ({"127.0.0.1"}, "127.0.0.1"), ({"::1", "127.0.0.1"}, "127.0.0.1"), (set(), "127.0.0.1")):
+        monkeypatch.setattr(authority, "_listens", lambda ip, port: port == 8080 and ip in up)
+        assert authority.local_url("http://localhost:8080/v1", resolve=both) == f"http://{want}:8080/v1"
+
+
 def test_model_server_redirect_is_refused():
     from maid.llm import ModelError, OpenAICompatModel
 
