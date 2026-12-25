@@ -114,6 +114,7 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   the return line gave the old value and a true claim about the new one was refuted.
 - A C++ function that ends in a catch block was held never to return, and what followed a call of it was left out of its
   caller's return line. The handlers in an ELF file's exception tables are now read.
+- `values.view` said "not from its arguments" of values in the function's own stack frame, which may be arguments.
 - The symbolic executor tied the cases of a switch to the wrong numbers when the first case is not 0 and the index is 64 bits wide.
 - The symbolic executor kept the old contents of a buffer after `rep stos` or `rep movs` filled it, and the old value of
   registers such an instruction or a one-operand `mul` changes.

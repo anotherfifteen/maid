@@ -895,10 +895,11 @@ def placed(v: X, later: dict[X, X]) -> tuple[X, bool]:
 
 def stack_base(a: X) -> tuple[X, int, bool] | None:
     """(base, offset, exact) when a is an address in this function's frame: base is the stack pointer on
-    entry, or that rounded down to an alignment; exact is False when something else is added (an index)."""
+    entry, or that rounded down to an alignment; exact is False when something else is added (an index). What was
+    loaded from the frame is no such address (32-bit code reads its arguments there)."""
     c, terms = _lin_parts(a)
     for t, k in terms.items():
-        if k == 1 and t.syms() == {"rsp0"}:
+        if k == 1 and t.syms() == {"rsp0"} and not any(x.op == "ld" for x in _walk(t)):
             return t, signed(c, a.w), len(terms) == 1
     return None
 
@@ -952,6 +953,7 @@ class Executor:
         self._fresh = 0
         self.caught = getattr(binary, "caught", lambda a: False)
         self._errno: set[str] = set()  # the results of calls that give the address of errno
+        self._thunk = getattr(binary, "_pc_thunk_reg", lambda a: None)
         names = binary.plt_names() if hasattr(binary, "plt_names") else {}
         self._plt = dict(names or {})
         self.tables = binary.jump_tables()
@@ -1542,6 +1544,17 @@ class Executor:
         elif mn == "call":
             k = ins.op_kind(0)
             target = ins.near_branch_target if k in _BRANCH else None
+            if self.bits == 32 and target is not None and not self.linked(ins):  # code that asks where it is
+                here = C(ins.next_ip, 32)
+                if target == ins.next_ip:  # call +0; pop ebx
+                    s.regs["rsp"] = sub(s.regs["rsp"], C(4, 64))
+                    self.store(s, trunc(s.regs["rsp"], 32), 4, here, at)
+                    s.derefs.pop()
+                    return None
+                reg = _REGNAME.get(ix.RegisterExt.full_register(self._thunk(target) or ix.Register.NONE))
+                if reg in s.regs:  # call __x86.get_pc_thunk.bx
+                    s.regs[reg] = ext("zext", here, 64)
+                    return None
             ret = self._call(s, ins, target, at)
             if s.calls[-1].noreturn:
                 return "end", self._end(s, "exit", at)
@@ -1674,7 +1687,8 @@ class Executor:
     @staticmethod
     def _index(target: X, table: int) -> X | None:
         """The table index in a computed jump target: the term scaled by the entry size in the address of the load
-        from the table, with what is added to it (`dec rdi; mov rax, [T + rdi*8]` has x - 1, read as T - 8 + x*8)."""
+        from the table, with what is added to it (`dec rdi; mov rax, [T + rdi*8]` has x - 1, read as T - 8 + x*8).
+        None when it is not clear what the index is."""
         def whole(t: X, k: int, off: int) -> X | None:
             return add(t, C(off // k, t.w)) if off % k == 0 else None
 
@@ -1688,11 +1702,11 @@ class Executor:
                     ((t, k),) = terms.items()
                     if k in (4, 8) or off == 0 and k in (1, 2):
                         return whole(t, k, off)
-                # the table base in a register set before the path started (a loop head): the one
-                # scaled term, the rest unscaled
+                # the table base in a register set before the path started (a loop head): the one scaled term, the
+                # rest unscaled. With a number added it is not known what belongs to the base
                 scaled = [t for t, k in terms.items() if k in (4, 8)]
                 if len(scaled) == 1 and len(terms) == 2 and all(k == 1 for t, k in terms.items() if t is not scaled[0]):
-                    loose.append(whole(scaled[0], terms[scaled[0]], signed(c, x.a[0].w)))
+                    loose.append(scaled[0] if c == 0 else None)
             stack.extend(_kids(x))
         return loose[0] if len(loose) == 1 else None
 

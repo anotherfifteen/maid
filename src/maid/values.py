@@ -41,6 +41,10 @@ def _stack(a: sx.X) -> bool:
     return terms == {S("rsp0"): 1}
 
 
+def _at(a: sx.X) -> tuple[int, int]:
+    return sx._lin_parts(a)[0], a.w
+
+
 def origin(binary, v: sx.X, regs: tuple[str, ...], reads: dict[str, set[str]] | None = None) -> str:
     """Where a value comes from, in words the claim can repeat; "" when that is not known.
     reads: for a value named by the read that gave it, what the address it was read from depends on."""
@@ -62,7 +66,10 @@ def origin(binary, v: sx.X, regs: tuple[str, ...], reads: dict[str, set[str]] | 
         return "from this function's " + " and ".join(args) + " argument"
     if calls:
         return "from the result of the call at " + ", ".join(calls[:2])
-    if all(n.startswith(("rsp0", "rbp0", "[", "fs:", "gs:")) for n in names):
+    if v.op == "ld" and _stack(v.a[0]) and sx.signed(*_at(v.a[0])) >= (0x28 if regs is WIN_ARGREGS else 8):
+        return "passed to this function on the stack"
+    # a variable of its own may hold an argument that it put there
+    if all(n.startswith(("[", "fs:", "gs:")) and "rsp0" not in n for n in names):
         return "not from its arguments"
     return ""
 
@@ -73,6 +80,8 @@ WHEN = " as it was when read"  # said of a place in memory that other code may h
 def _received(binary, k: int, regs: tuple[str, ...], v: sx.X, reads: dict[str, set[str]] | None = None, when: str = "") -> str:
     """One argument of a call line: which it is, its value and where that comes from."""
     where = origin(binary, v, regs, reads)
+    if when and where.startswith(("not from", "passed to")):  # the function, too, may have written there since
+        where = ""
     dec = f" = {v.const}" if v.const is not None and 9 < v.const < 0x1000 else ""
     return f"{ORD[k]} {regs[k]} = {sx.show(v)}{dec}{when}" + (f": {where}" if where else "")
 

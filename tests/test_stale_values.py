@@ -184,6 +184,56 @@ def test_a_call_that_drops_its_return_address_is_a_jump(tmp_path):
     assert argregs.exact(b, at["by"]) is None and (argregs.taken(b, at["by"]) or ALL) == ALL
 
 
+def test_a_value_on_the_stack_may_be_an_argument(tmp_path):
+    b, at = linked(str(tmp_path), {
+        "start": "call seventh; call kept; hlt",
+        "seventh": "mov rdi, [rsp+8]; sub rsp, 8; call uses; add rsp, 8; ret",
+        # the second argument is put into the frame, other code gets an address in it, and it is read back
+        "kept": "sub rsp, 24; mov [rsp+8], rsi; mov rdi, rsp; call uses; mov rdi, [rsp+8]; call uses; add rsp, 24; ret",
+        "uses": "mov rax, [rdi]; ret"})
+
+    def given(name):
+        lines, _ = values.render(b, function_starting(b, at[name]), sx.Executor(b))
+        return [ln.split("  ; ")[1] for ln in lines if ": call " in ln]
+    assert given("seventh") == ["{1st rdi = [rsp0+8]: passed to this function on the stack}"]
+    assert given("kept") == ["{1st rdi = rsp0-0x18: a buffer in this function's stack frame}", "{1st rdi = [rsp0-0x10] as it was when read}"]
+
+
+CODE32 = """
+struct s { int a, b; };
+int g[2];
+__attribute__((noinline)) int bump(struct s *p) { p->b++; return p->a; }
+int args(int x, int y) { bump((struct s *)g); return x - y; }
+int local(int x) { struct s v = {x, 3}; bump(&v); return v.b; }
+int member(struct s **p) { int a = (*p)->b; bump(*p); return (*p)->b - a; }
+int route(int a, int b) {
+    switch (a) { case 3: return 11; case 4: return b * 22; case 5: return b + 33; case 6: return 44; case 7: return b ^ 55; case 8: return 66; }
+    return b;
+}
+int main(void) { return 0; }
+"""
+
+
+@pytest.mark.parametrize("pic", ["-fPIC", "-fno-pic"])
+def test_32_bit_arguments_are_in_the_frame_and_what_they_point_to_is_not(pic, tmp_path):
+    (tmp_path / "a.c").write_text(CODE32)
+    exe = str(tmp_path / "a")
+    if shutil.which(CC) is None or subprocess.run([CC, "-m32", "-O1", pic, "-shared" if pic == "-fPIC" else "-no-pie", "-nostdlib", "-e", "main",
+                                                   "-o", exe, str(tmp_path / "a.c")], capture_output=True).returncode:
+        pytest.skip(f"{CC} makes no 32-bit code here")
+    b = Binary(exe)
+    ex = sx.Executor(b)
+
+    def ends(name):
+        f = function_starting(b, next(a for a, v in b.symbols.items() if v[0] == name))
+        return [p for p in ex.run(f.lo, f.lo, f.hi) if p.end == "ret"]
+    assert [sx.show(p.ret) for p in ends("args")] == ["[esp0+4]-[esp0+8]"]
+    assert [sx.show(p.ret) for p in ends("local")] != ["3"] and [sx.show(p.ret) for p in ends("member")] != ["0"]
+    # the address of the table comes from a call that only asks for its own address
+    (six,) = [p for p in ends("route") if p.ret.const == 44]
+    assert "([esp0+4]-6) == 0" in [sx.show(c) for c in six.cond]
+
+
 def test_a_system_call_takes_its_fourth_argument_in_r10():
     c = Asm("mov ecx, 5; mov edx, 3; mov edi, 1; syscall; ret")
     k = next(k for k, i in enumerate(c.insns) if i.mnemonic == "syscall")

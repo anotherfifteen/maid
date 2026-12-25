@@ -1105,9 +1105,9 @@ before and after, by the same script:
 | block conditions wrong | 69 of 10,395 | 0 of 10,395 |
 | conditions with no comparison named | 120 | 85 |
 | return lines wrong | 44 of 579 | 0 of 695 |
-| arguments of another function's calls listed as this one's (`values.view`) | 228 of 10,864 | 0 of 10,501 |
+| arguments of another function's calls listed as this one's (`values.view`) | 228 of 10,864 | 0 of 10,499 |
 | registers listed that the function called does not take: notes | 124 of 2,639 | 17 of 2,488 |
-| the same, `values.view` | 210 of 1,962 | 32 of 1,831 |
+| the same, `values.view` | 210 of 1,962 | 32 of 1,825 |
 
 The last two rows compare with the debug information the tools were built with. The repository's own test programs (gcc and clang,
 five levels, 220 builds) show none after the change either. Nor was one found among the notes of `--facts more`: 121 "never returns"
@@ -1139,6 +1139,8 @@ not read, so a line there may leave out what a handler returns. What was wrong:
 - **C++ catch blocks.** Found by the same review: no jump leads to one, so a function that ends in its handler was held never
   to return, and what followed a call of it was left out. A function with a catch block now gets no return line, because
   the ways through the handler are not followed.
+- **"Not from its arguments".** Said of 131 values read from the function's own stack frame, where it may have put an argument (a
+  seventh argument arrives there). Now it is said only of memory elsewhere that nothing has changed since.
 - **Switches whose first case is not 0.** Each case was tied to the wrong number (six was read as three) where the index is 64 bits
   wide. No line showed it; claims about such a case could not be settled, and now can.
 

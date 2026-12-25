@@ -644,8 +644,11 @@ def received(c: Code, insns: list, text: str):
             reg = order[ORD.index(a[1])]
             v = _loaded(c, insns[k].addr, reg)
             says = [int(x, 0) if NUMBER.fullmatch(x) else None for x in a[3].split(" = ")]
-            wrong = REGS[a[2]] != reg or v is not None and any(x is None or (x - v) % (1 << 32) for x in says)
-            yield insns[k].addr, a[0], f"the code before it loads {v if v is None else hex(v)}" if wrong else None, "stated"
+            wrong = f"the code before it loads {v if v is None else hex(v)}" if REGS[a[2]] != reg or \
+                v is not None and any(x is None or (x - v) % (1 << 32) for x in says) else None
+            if "rsp0" in a[3] and m[2][a.end():].startswith("not from its arguments"):
+                wrong = "a place on the stack may hold an argument"
+            yield insns[k].addr, a[0], wrong, "stated"
 
 
 # ------------------------------------------------------------------ parameters, from debug information
