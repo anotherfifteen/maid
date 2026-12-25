@@ -104,8 +104,9 @@ SSE_DECODER = r"""
 #include <string.h>
 #include <tmmintrin.h>
 unsigned char blob[32] = "\x22\x23\x2c\x2c\x2f\x60\x37\x2f\x32\x2c\x24\x41";
+unsigned char order[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}; /* read as it runs: clang drops a shuffle that it sees changes nothing */
 __attribute__((noinline)) void decode(unsigned char *p) {
-    __m128i k = _mm_set1_epi8(0x41), id = _mm_set_epi8(15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0);
+    __m128i k = _mm_set1_epi8(0x41), id = _mm_loadu_si128((__m128i *)order);
     for (int i = 0; i < 32; i += 16) {
         __m128i v = _mm_loadu_si128((__m128i *)(p + i));
         _mm_storeu_si128((__m128i *)(p + i), _mm_xor_si128(_mm_shuffle_epi8(v, id), k));
@@ -120,7 +121,8 @@ def test_unicorn_runs_past_sse_the_interpreter_stops_on(tmp_path):
     src = tmp_path / "d.c"
     src.write_text(SSE_DECODER)
     exe = tmp_path / "d"
-    subprocess.run([CC, "-O2", "-mssse3", "-fno-inline", "-o", str(exe), str(src)], check=True)
+    # (a gcc that builds for x86-64-v3 by default would write vpshufb, and Unicorn runs no AVX)
+    subprocess.run([CC, "-O2", "-mssse3", "-mno-avx", "-fno-inline", "-o", str(exe), str(src)], check=True)
     b = open_binary(str(exe))
     from maid import emulate, tools
     from maid.inventory import inventory
