@@ -24,7 +24,7 @@ void *memmove(void *, const void *, size_t); int fprintf(void *, const char *, .
 int snprintf(char *, size_t, const char *, ...); int abs(int); int isdigit(int); double fabs(double); double sqrt(double);
 long recv(int, void *, size_t, int); void abort(void) __attribute__((noreturn)); int execl(const char *, const char *, ...);
 int gettimeofday(void *, void *); int fputs(const char *, void *); size_t wcslen(const int *); int wcscmp(const int *, const int *);
-char *strdup(const char *); int strcasecmp(const char *, const char *); void *calloc(size_t, size_t);
+char *strdup(const char *); char *strcpy(char *, const char *); int strcasecmp(const char *, const char *); void *calloc(size_t, size_t);
 typedef __builtin_va_list va; int vprintf(const char *, va);
 double pow(double, double); double sin(double); double cos(double); double atan(double); double log(double); long sysconf(int);
 int execv(const char *, char *const *); char *strcat(char *, const char *); char *getenv(const char *); int atoi(const char *);
@@ -173,10 +173,10 @@ OWN = {
     # past the end of an array, a copy of nothing to nowhere, an address past the last, a struct with room in it
     "past": ("int past(int i) { static const int k[3] = {1, 2, 3}; static const int m[3] = {7, 8, 9}; return k[i] * m[2 - i]; }", {AGREES, MAY}),
     "past2": ("int past2(int i) { int a[4] = {1, 2, 3, 4}; a[2] += i; return a[i]; }", {AGREES, MAY}),
-    "nothing": ("int nothing(char *d, const char *s, int n) { n &= 3; memcpy(d, s, n); if (!d) return -1; return 1; }", {VERIFIED, MAY}),
+    "nothing": ("int nothing(char *d, const char *s, int n) { n &= 3; memcpy(d, s, n); if (!d) return -1; return 1; }", {VERIFIED, MAY, AGREES}),  # AGREES: gcc 15
     "turns": ("int turns(char *p, size_t n) { if (p + n < p) return -1; return 0; }", {VERIFIED, AGREES, MAY}),
     "fills_in": ("void fills_in(holes *s) { holes t = {1, 2, 3}; *s = t; }", {VERIFIED, AGREES, MAY}),
-    "twins": ("int twins(void) { char *a = malloc(8), *b = malloc(8); if (!a || !b) return 0; return a == b; }", {VERIFIED, MAY}),
+    "twins": ("int twins(void) { char *a = malloc(8), *b = malloc(8); if (!a || !b) return 0; return a == b; }", {VERIFIED, MAY, AGREES}),  # AGREES: gcc 15
     # a small argument on the stack arrives widened, as in a register
     "seventh": ("int seventh(int a, int b, int c, int d, int e, int f, _Bool g, signed char h, uint16_t i) { return g ? h : i; }", {VERIFIED}),
 }
@@ -205,7 +205,7 @@ def program(request, tmp_path_factory):
     own = [f"__attribute__((noinline)) {f}" for f, _ in WRONG.values()] + [f for f, _ in OWN.values()] + [f for f, _ in SURE.values()]
     (d / "p.c").write_text(HEAD + MORE + GLOBALS + "void optional(void) __attribute__((weak));\n" + "\n".join(own)
                            + "\n__attribute__((noinline)) int around(int x) { return wraps(x); }\nint main(void) { return 0; }\n")
-    subprocess.run([CC, request.param, "-w", "-o", str(d / "p"), str(d / "p.c"), "-lm"], check=True)
+    subprocess.run([CC, "-march=x86-64", request.param, "-w", "-o", str(d / "p"), str(d / "p.c"), "-lm"], check=True)
     return open_binary(str(d / "p"))
 
 
@@ -272,7 +272,7 @@ def test_a_call_into_the_original(program):
 def test_a_recursive_function_is_the_reconstruction_all_the_way(tmp_path):
     (tmp_path / "p.c").write_text("int is_odd(unsigned); __attribute__((noinline)) int is_even(unsigned n) { return n == 0 ? 1 : n > 5 ? 9 : is_odd(n - 1); }\n"
                                   "__attribute__((noinline)) int is_odd(unsigned n) { return n == 0 ? 0 : is_even(n - 1); } int main(void) { return 0; }")
-    subprocess.run([CC, "-O1", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
+    subprocess.run([CC, "-march=x86-64", "-O1", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
     b = open_binary(str(tmp_path / "p"))
     good = "int is_odd(unsigned); int is_even(unsigned n) { return n == 0 ? 1 : n > 5 ? 9 : is_odd(n - 1); }"
     assert against(b, "is_even", good).kind == VERIFIED
@@ -291,7 +291,7 @@ def test_a_recursive_function_is_the_reconstruction_all_the_way(tmp_path):
 ])
 def test_who_uses_the_result(tmp_path, caller):
     (tmp_path / "p.c").write_text(f"__attribute__((noinline)) long f(long x) {{ return x * 3; }}\n__attribute__((noinline)) {caller}")
-    subprocess.run([CC, "-O2", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
+    subprocess.run([CC, "-march=x86-64", "-O2", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
     b = open_binary(str(tmp_path / "p"))
     r = against(b, "f", "int f(long x) { return x * 3; }")
     assert r.kind == AGREES and "uses 64 bits of the result" in " ".join(r.why_not), r.lines()
@@ -305,7 +305,7 @@ def test_the_program_s_own_code_may_count_on_where_its_parts_lie(tmp_path):
         "__attribute__((noinline)) int weigh(int x) { switch (x) { case 0: return counter; case 1: counter++; return 5; case 2: return counter * 3;\n"
         "case 3: counter = 0; return 1; case 4: return counter ^ x; case 5: counter--; return 2; case 6: return ~counter; } return tab[x & 7][1]; }\n"
         "__attribute__((noinline)) int f(int x) { return weigh(x & 7) + 1; }\nint main(int c, char **v) { return f(c); }\n")
-    subprocess.run([CC, "-O2", "-pie", "-fPIE", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
+    subprocess.run([CC, "-march=x86-64", "-O2", "-pie", "-fPIE", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
     b = open_binary(str(tmp_path / "p"))
     r = against(b, "f", "int weigh(int); int f(int x) { return weigh(x & 7) + 1; }")
     assert r.kind == VERIFIED, r.lines()
@@ -315,7 +315,7 @@ def test_the_program_s_own_code_may_count_on_where_its_parts_lie(tmp_path):
 def test_a_result_in_xmm0_may_be_handed_on(tmp_path):
     (tmp_path / "p.c").write_text("__attribute__((noinline)) double f(double x) { return x * 3; }\n__attribute__((noinline)) double g(double x) { return x * 4; }\n"
                                   "double out; __attribute__((noinline)) void h(double x) { out = g(f(x)); }\nint main(int c, char **v) { h(c); return 0; }")
-    subprocess.run([CC, "-O2", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
+    subprocess.run([CC, "-march=x86-64", "-O2", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
     b = open_binary(str(tmp_path / "p"))
     r = against(b, "f", "void f(double x) { }")
     assert r.kind == AGREES and "floating-point result" in " ".join(r.why_not), r.lines()
@@ -330,7 +330,7 @@ def test_a_result_in_xmm0_may_be_handed_on(tmp_path):
 ])
 def test_a_reconstruction_that_crashes_or_hangs_on_some_input(tmp_path, original, wrong):
     (tmp_path / "p.c").write_text(HEAD + original + "int main(void) { return 0; }")
-    subprocess.run([CC, "-O2", "-w", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
+    subprocess.run([CC, "-march=x86-64", "-O2", "-w", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
     t0 = time.monotonic()
     r = against(open_binary(str(tmp_path / "p")), "f", wrong, 3)
     assert r.kind != VERIFIED and time.monotonic() - t0 < 25, r.lines()
@@ -340,7 +340,7 @@ def test_two_functions_of_one_name(tmp_path):
     for k in "ab":
         (tmp_path / f"{k}.c").write_text(f"__attribute__((noinline)) static int helper(int x) {{ return x * {ord(k)}; }}\n"
                                          f"int {k}(int x) {{ return helper(x) + 1; }}\n" + "int main(void) { return 0; }" * (k == "a"))
-    subprocess.run([CC, "-O1", "-o", str(tmp_path / "p"), str(tmp_path / "a.c"), str(tmp_path / "b.c")], check=True)
+    subprocess.run([CC, "-march=x86-64", "-O1", "-o", str(tmp_path / "p"), str(tmp_path / "a.c"), str(tmp_path / "b.c")], check=True)
     b = open_binary(str(tmp_path / "p"))
     with pytest.raises(rebuilt.Rejected, match="2 things named helper"):
         against(b, "a", "int helper(int); int a(int x) { return helper(x) + 1; }")

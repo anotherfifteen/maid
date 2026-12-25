@@ -76,7 +76,7 @@ _HARMLESS = set("""noreturn packed aligned unused used noinline cold hot const p
 may_alias fallthrough vector_size format""".split())
 _QUOTED = re.compile(r'"(?:[^"\\\n]|\\.)*+"')
 _DIRECTIVE = re.compile(r"[ \t]*+(?:[\w.$]++:[ \t]*+)*+\.(\w++)")
-_WRITTEN = set("""file text data bss section p2align align balign globl global local weak type size loc string ascii asciz byte value
+_WRITTEN = set("""file text data bss section p2align align balign globl global local weak type size loc string ascii asciz base64 byte value
 word short long int quad octa zero skip space comm lcomm uleb128 sleb128 2byte 4byte 8byte set ident hidden internal protected
 addrsig addrsig_sym popsection pushsection previous float double cfi_sections cfi_startproc cfi_endproc cfi_def_cfa_offset
 cfi_def_cfa_register cfi_def_cfa cfi_offset cfi_restore cfi_remember_state cfi_restore_state cfi_escape cfi_adjust_cfa_offset""".split())

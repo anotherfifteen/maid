@@ -64,7 +64,7 @@ def program(request, tmp_path_factory):
         pytest.skip(f"needs {cc}")
     at = tmp_path_factory.mktemp("stdio")
     (at / "p.c").write_text(HEADERS + "\n".join([*SAME.values(), *(a for a, _ in OTHER.values()), *(a for a, _ in OPEN.values())]) + "\nint main(void) { return 0; }\n")
-    subprocess.run([cc, *flags, "-w", "-o", str(at / "p"), str(at / "p.c")], check=True)
+    subprocess.run([cc, "-march=x86-64", *flags, "-w", "-o", str(at / "p"), str(at / "p.c")], check=True)
     return open_binary(str(at / "p"))
 
 
@@ -97,7 +97,7 @@ def test_no_mark_where_a_call_may_change_one(program, name):
 def test_a_program_may_have_a_printf_of_its_own_variables(tmp_path):
     """A variable of the program that is called stdout is no stream of the library."""
     (tmp_path / "p.c").write_text("int fputc(int, void *); static void *volatile stdout_; __attribute__((noinline)) int own(int c) { return fputc(c, stdout_); } int main(void) { return own(3); }")
-    subprocess.run([CC, "-O2", "-w", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
+    subprocess.run([CC, "-march=x86-64", "-O2", "-w", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
     b = open_binary(str(tmp_path / "p"))
     r = against(b, "own", "int own(int c) { return putchar(c); }")
     assert r.kind == DIFFERS, r.lines()
@@ -107,7 +107,7 @@ def test_a_program_may_have_a_printf_of_its_own_variables(tmp_path):
 def test_a_text_that_may_be_null(tmp_path, was, other):
     """printf prints (null) for it, and the function that only prints a text reads from address 0. gcc writes one as the other."""
     (tmp_path / "p.c").write_text(f"{HEADERS} void say(const char *s) {{ {was}; }} void say_it(const char *s) {{ if (s) {was}; }} void both(void) {{ fflush(stdout); fflush(stderr); }} int main(void) {{ return 0; }}")
-    subprocess.run([CC, "-O2", "-fno-builtin", "-w", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
+    subprocess.run([CC, "-march=x86-64", "-O2", "-fno-builtin", "-w", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
     b = open_binary(str(tmp_path / "p"))
     r = against(b, "say", f"void say(const char *s) {{ {other}; }}")
     assert r.kind == AGREES and any("NULL" in x for x in r.why_not), r.lines()

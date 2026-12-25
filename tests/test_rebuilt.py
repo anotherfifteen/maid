@@ -65,7 +65,7 @@ def program(tmp_path_factory):
     d = tmp_path_factory.mktemp("rebuilt")
     (d / "p.c").write_text(f"__attribute__((noinline)) {GOOD}\n__attribute__((noinline)) int seven(int x) {{ return 7; }}\n"
                            "int main(int c, char **v) { return check(c) + seven(c); }\n")
-    subprocess.run([CC, "-O1", "-o", str(d / "p"), str(d / "p.c")], check=True)
+    subprocess.run([CC, "-march=x86-64", "-O1", "-o", str(d / "p"), str(d / "p.c")], check=True)
     return open_binary(str(d / "p"))
 
 
@@ -138,7 +138,7 @@ def test_letters_that_are_not_shown_as_they_are(program):
 
 def test_letters_in_texts_are_kept(tmp_path):
     (tmp_path / "p.c").write_text('int puts(const char *); int hi(int x) { return puts("gr\u00fc\u00dfe"); } int main(void) { return 0; }')
-    subprocess.run([CC, "-O1", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
+    subprocess.run([CC, "-march=x86-64", "-O1", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
     b = open_binary(str(tmp_path / "p"))
     good = 'int puts(const char *); int hi(int x) { return puts("gr\u00fc\u00dfe"); }'
     assert against(b, good, name="hi").kind == VERIFIED
@@ -173,7 +173,7 @@ def test_the_time_given_is_kept(tmp_path):
     """Whatever the source costs: whether products of products are the same is a question the solver cannot answer soon."""
     hard = "int mixed(int x) { unsigned a = x, b = x ^ 0x9e37; " + "a = a * b + (b >> 3); b = b * a ^ (a >> 5); " * 12 + "return a == 0x1234567 ? 1 : (int)b; }"
     (tmp_path / "p.c").write_text(f"{hard} int main(void) {{ return 0; }}")
-    subprocess.run([CC, "-O1", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
+    subprocess.run([CC, "-march=x86-64", "-O1", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
     b = open_binary(str(tmp_path / "p"))
     other = hard.replace("a * b + (b >> 3)", "(a - 1) * b + b + (b >> 3)")
     for seconds in (1, 4):

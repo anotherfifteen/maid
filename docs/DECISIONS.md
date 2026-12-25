@@ -2319,7 +2319,7 @@ Heather asked for a way to run the original and a proposed reconstruction "bit f
 - **Where things lie is nobody's to use.** An early version let the original compute with the address of a library function, since that is what it does. The answer still held only for where maid had put the library.
   Now neither side may. Local variables get 32 bytes of room between them, in the assembler text of the unoptimised build: DWARF alone does not tell the end of one array from the start of the next.
 - **The callers are read when the C returns less than 64 bits.** `int f` for `long f` gives the same low half. Whether that is right is for the callers to say, so their code is followed. In Lua 5.4,
-  built with gcc -O2, this refuses 44 of 685 functions for no reason, and 5 of the 124 that call nothing maid does not know. A cheaper reading refused 39 of those.
+  built with gcc 13 -O2, this refuses 44 of 685 functions for no reason (gcc 15: 41 of 680), and 5 of the 124 that call nothing maid does not know. A cheaper reading refused 39 of those.
 - **The opt-in is the one for payload decryption** (`emulate-code`): the same interpreter reads the same untrusted code, with the same worst case.
 - **No claim is struck by a difference.** It shows that the C is wrong, and the C may be wrong where the claim is right. The result is stored
   as evidence and shown beside the function; tying a difference to a claim needs a step that reads both.

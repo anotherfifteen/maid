@@ -26,10 +26,12 @@ from .symex import C, S, X
 
 VERSION = "1"
 SECONDS = 30.0
+LATE = 1.5  # seconds for each look at what may be behind a difference, also when there are no others left
 MAX_RUNS = 1500
 PAGE = 4096
 MORE_STACK = 1 << 16  # bytes of stack the reconstruction may use beyond what the original does
 STAYS = "keeps inside the block"
+FILLS = (0, 1, sx.mask(64), 0xA5A5_A5A5_A5A5_A5A5, 0x41)  # what is read where nothing is, going on past a crash
 FIRST = 8  # inputs tried before the search starts
 LIMITS = emulate.Limits(insns=2_000, write_bytes=1 << 20, depth=24, seconds=5.0)
 LONG = emulate.Limits(insns=30_000, write_bytes=1 << 20, depth=24, seconds=8.0)  # for inputs that need it, tried last
@@ -48,10 +50,11 @@ class Difference:
     idle: bool = False  # it crashes at an access whose value nothing uses: here too
     undefined: bool = False  # and on every input found to show it the C does what C gives no meaning
     gap: bool = False  # it is in the room a struct has between its fields
+    late: bool = False  # there was no time to see whether it is one of these
 
     @property
     def sure(self) -> bool:
-        return not (self.rests_on or self.replaced or self.idle or self.undefined or self.gap)
+        return not (self.rests_on or self.replaced or self.idle or self.undefined or self.gap or self.late)
 
     def text(self) -> str:
         given = ", ".join(f"{show(n)} = {_num(v, w)}" for n, v, w in self.inputs[:8]) or "any input"
@@ -79,6 +82,7 @@ class Report:
     narrow: bool = False  # an argument is smaller than its register
     undefined: int = 0  # ways on which the C does what C gives no meaning, when those are left out
     given: Input | None = field(default=None, repr=False)  # the input that shows the difference
+    late: bool = field(default=False, repr=False)  # time ran out before the input it began with had run
 
     def as_dict(self) -> dict:
         d = self.difference
@@ -87,7 +91,7 @@ class Report:
                 "branch_outcomes": self.branches, "notes": self.notes, "compiler": self.compiler,
                 "difference": d and {"what": d.what, "original": d.original, "reconstruction": d.rebuilt, "rests_on": d.rests_on,
                                      "compilers_replace": d.replaced, "nothing_uses_it": d.idle, "undefined_in_c": d.undefined,
-                                     "between_fields": d.gap,
+                                     "between_fields": d.gap, "out_of_time": d.late,
                                      "inputs": [{"name": n, "value": v, "bits": w} for n, v, w in d.inputs]}}
 
     def lines(self) -> list[str]:
@@ -108,13 +112,15 @@ class Report:
         if self.kind == MAY and self.difference.rests_on:
             out.append("; this needs " + " and ".join(show(n) for n in self.difference.rests_on) + " to be a value it may never be")
         if self.kind == MAY and self.difference.idle:
-            out.append("; nothing uses what the reconstruction reads or writes there, and a compiler can leave such an access out, so "
+            out.append("; nothing was seen to use what the reconstruction reads or writes there, and a compiler can leave such an access out, so "
                        "the source may still be right")
         if self.kind == MAY and self.difference.undefined:
             out.append("; on this input the C does something whose meaning C leaves open, such as going past the largest int. Compilers may "
                        "do anything there, so the source may still be right")
         if self.kind == MAY and self.difference.gap:
             out.append("; that place lies between the fields of a struct. C says nothing of what is there, so the source may still be right")
+        if self.kind == MAY and self.difference.late:
+            out.append("; time ran out before it was seen whether a compiler may be behind this. More of it may tell (--seconds)")
         if self.kind == MAY and self.difference.replaced:
             out.append(f"; compilers put code of their own in place of a call to {self.difference.replaced}, or leave it out, so the "
                        "source may still be right")
@@ -338,8 +344,9 @@ class Comparison:
 
         if b.how == "faulted":
             differ("crashes", "comes back" if a.how == "returned" else "ends the program", f"crashes ({b.why})")
-            if found and not past and self._idle(w, a, b):
-                found[0].idle = True
+            if found and not past:
+                idle = self._idle(w, a, b)
+                found[0].idle, found[0].late = idle is True, idle is None
             return first(), same
         self.lost = self._lost(w, a) & self._lost(w, b)
         if not self._calls(w, a, b, check, differ) or any(d.sure or d.replaced for d in found):
@@ -351,29 +358,64 @@ class Comparison:
             self._memory(w, a.writes, b.writes, check, "writes")
         return first(), same
 
-    def _idle(self, w: World, a, b) -> bool:
+    def _idle(self, w: World, a, b) -> bool | None:
         """Whether the reconstruction does the same as the original but for the crash: nothing uses what it reads there, or it writes to
-        a block that is given back, and compilers leave such an access out or in as they like."""
-        known, skip, up = len(w.why_not), set(), self.view.up
+        a block that is given back, and compilers leave such an access out or in as they like. None when time ran out first."""
+        until, todo, tried = max(self.deadline, time.monotonic() + LATE), list(FILLS), set()
+        was, self.asker.deadline = self.asker.deadline, until
         try:
-            for _ in range(8):
-                if b.within:
-                    skip.add(b.within)
-                left = self.deadline - time.monotonic()
-                if left <= 0:
-                    return False
-                run = Run(self.view, w, self.params, replace(self.limits, seconds=min(self.limits.seconds, left)), (self.lo + up, self.hi + up),
-                          self.re.entry + up)
-                run.past, run.skip = True, skip
-                b = run.go(self.re.entry + up)
-                if not b.within:
-                    gone = self._lost(w, b).union(*(w.syms(e.args[0]) for e in b.events if e.name == "free"))
-                    if not all(names & gone for names in b.astray):
-                        return False  # no compiler leaves out a write that others can see
-                    d = self.judge(w, a, b, True)[0]
-                    return not d.sure if d else b.how == a.how and len(w.why_not) == known
+            while todo and len(tried) < 12:
+                fill, known, ways = todo.pop(0), len(w.why_not), len(w.path)
+                if fill in tried:
+                    continue
+                tried.add(fill)
+                same = self._past(w, a, b, until, fill)
+                if not same or len(tried) == 1 and len(w.why_not) == known:
+                    return same
+                # a branch hangs on what is read there: the same with what takes the other one?
+                todo = [v for c in w.path[ways:] if c.kind == "if" for v in self._turns(w, c)] + todo
+            return True
         except (emulate.Stop, lockstep.Discover):
-            pass
+            return False
+        finally:
+            self.asker.deadline = was
+
+    def _turns(self, w: World, c) -> list[int]:
+        """What read where nothing is would turn this branch, everything else being as it was."""
+        leaves = {x for x in sx._walk(c.what) if x.op == "s"}
+        blind = [x for x in leaves if lockstep.BLIND in x.a[0] or lockstep.UNREAD in x.a[0]]
+        if not blind:
+            return []
+        try:
+            got = self.asker.ask([sx.lnot(c.what) if c.value else c.what, *(sx.cmp("eq", x, C(w.ev(x), x.w)) for x in leaves if x not in blind)], seconds=.2)
+        except bitsat.Unknown:
+            return []
+        return sorted({got.get(x.a[0], 0) for x in blind}) if got else []
+
+    def _past(self, w: World, a, b, until: float, fill: int) -> bool | None:
+        """Whether the reconstruction does what the original does when it goes on past the crash and reads this number there. None when time ran out."""
+        skip, up, limits = set(), self.view.up, self.limits
+        for _ in range(8):
+            if b.within:
+                skip.add(b.within)
+            left = until - time.monotonic()
+            if left <= 0:
+                return None
+            run = Run(self.view, w, self.params, replace(limits, seconds=min(limits.seconds, left)), (self.lo + up, self.hi + up), self.re.entry + up)
+            run.past, run.skip, run.fill = True, skip, fill
+            b = run.go(self.re.entry + up)
+            if b.long and b.steps < limits.insns:
+                return None  # the clock stopped it, and not how far it ran
+            if b.long and limits.insns < LONG.insns:
+                limits = LONG
+                continue
+            if not b.within:
+                gone = self._lost(w, b).union(*(w.syms(e.args[0]) for e in b.events if e.name == "free"))
+                if not all(names & gone for names in b.astray):
+                    return False  # no compiler leaves out a write that others can see
+                known = len(w.why_not)
+                d = self.judge(w, a, b, True)[0]
+                return not d.sure if d else b.how == a.how and len(w.why_not) == known
         return False
 
     def _lost(self, w: World, s) -> set[str]:
@@ -719,10 +761,10 @@ class Comparison:
         if not _same_order(one, two):
             w.block("pointers that overlap could tell the two apart")
 
-    def once(self, given: Input, trap: bool = False) -> bool:
+    def once(self, given: Input, trap: bool = False) -> bool | None:
         """Whether the two are seen to do the same on this one input: with nothing left open where they are compared. trap: whether
-        the reconstruction stops itself there."""
-        self.deadline = time.monotonic() + self.seconds
+        the reconstruction stops itself there. None when time ran out first."""
+        self.deadline, self.limits = time.monotonic() + self.seconds, LONG
         old = sys.getrecursionlimit()
         sys.setrecursionlimit(max(old, 40_000))
         try:
@@ -732,11 +774,13 @@ class Comparison:
             if any(v is not None and not self.view.anywhere(v) for v in (given.values.get(n) for n in self.pointers - given.pointers)):
                 return False  # a pointer after all, to a place that says something: what ran was another input
             known = len(w.why_not)
+            if any(x is not None and x.long and x.steps < self.limits.insns for x in (a, b)):
+                return None
             if trap:
                 return b is not None and b.trapped
             return b is not None and "stopped" not in (a.how, b.how) and self.judge(w, a, b)[0] is None and len(w.why_not) == known
         except emulate.Stop:
-            return False
+            return None if time.monotonic() > self.deadline else False
         finally:
             sys.setrecursionlimit(old)
 
@@ -783,9 +827,12 @@ class Comparison:
         rep, deadline = self.report, t0 + self.seconds
         self.deadline = self.asker.deadline = deadline
         if self.first is not None:
+            limits, self.limits = self.limits, LONG  # it may have taken that much to find it
             if self._try(self.first):
                 return self._done(DIFFERS)
+            self.limits = limits
             if not rep.undefined and not rep.runs:
+                rep.late = time.monotonic() > deadline
                 return self._done(AGREES)
             rep.undefined = 1  # it stops itself there, or does the same as the original now: the compiler had a choice
         if self._search(deadline):
@@ -1164,7 +1211,7 @@ def compare(binary, lo: int, hi: int, text: str, name: str | None = None, second
         nonlocal why, unseen
         left = end - time.monotonic()  # the first compiler run may take a little more than there is
         re = rebuilt.load(binary, lo, text, name, ccs or compilers, level, models, max(5.0 if why is None else 1.0, left), first is not None)
-        left = max(0.5, end - time.monotonic())
+        left = max(0.5 if first is None else LATE, end - time.monotonic())
         c = Comparison(binary, lo, hi, re, left if first is None else min(5.0, left), each=each, first=first, level=level, **how)
         if why is None:
             why = resultuse.reasons(binary, lo, hi, *(("nothing", 0) if re.result is None else (re.result.kind, 8 * re.result.size)))
@@ -1179,37 +1226,39 @@ def compare(binary, lo: int, hi: int, text: str, name: str | None = None, second
         return rep
 
     def more(level: str, each: float = 2.0, **how) -> Report | None:
-        """The same again another way, when there is time for it."""
+        """The same again another way, when there is time for it. For a difference (first) there is: what may be behind it is looked at in any case."""
         try:
-            return attempt(level, each, **how) if time.monotonic() < end - .5 else None
+            return attempt(level, each, **how) if "first" in how or time.monotonic() < end - .5 else None
         except rebuilt.Rejected:
             return None
 
-    def read_otherwise(rep: Report, level: str) -> bool:
+    def read_otherwise(rep: Report, level: str) -> bool | None:
         """Whether the same C, compiled another way, does what the original does on the input that shows a difference: the
-        compilers do not agree on what it says there, so the program's own may have read it as the original does."""
+        compilers do not agree on what it says there, so the program's own may have read it as the original does. None when
+        time ran out over one of them."""
+        cut = False
         for ccs, how in ((compilers, "-O0" if level != "-O0" else "-O1"), (compilers[1:], "-O2"), (compilers[1:], "-O0")):
-            left = end - time.monotonic()
-            if not ccs or left < .5:
+            if not ccs:
                 continue
             try:
-                re = rebuilt.load(binary, lo, text, name, ccs, how, models, max(1.0, left))
+                re = rebuilt.load(binary, lo, text, name, ccs, how, models, max(5.0, end - time.monotonic()))
                 with sx.regrouping():
-                    if Comparison(binary, lo, hi, re, min(2.0, left), level=how).once(rep.given):
-                        return True
+                    same = Comparison(binary, lo, hi, re, max(LATE, min(2.0, end - time.monotonic())), level=how).once(rep.given)
             except rebuilt.Rejected:
                 continue
-        return False
+            if same:
+                return True
+            cut = cut or same is None
+        return None if cut else False
 
-    def stops(given: Input, level: str) -> bool:
+    def stops(given: Input, level: str) -> bool | None:
         """Whether clang sees the C do something C gives no meaning on this input, where gcc saw none: gcc looks for that after
         it has made `a - 2 < b` into `a - 1 <= b`."""
-        left = end - time.monotonic()
-        if not compilers[1:] or left < .5:
+        if not compilers[1:]:
             return False
         try:
-            re = rebuilt.load(binary, lo, text, name, compilers[1:], level, models, max(1.0, left), True)
-            return Comparison(binary, lo, hi, re, min(2.0, left), level=level, first=given).once(given, True)
+            re = rebuilt.load(binary, lo, text, name, compilers[1:], level, models, max(5.0, end - time.monotonic()), True)
+            return Comparison(binary, lo, hi, re, max(LATE, min(2.0, end - time.monotonic())), level=level, first=given).once(given, True)
         except rebuilt.Rejected:
             return False
 
@@ -1218,18 +1267,21 @@ def compare(binary, lo: int, hi: int, text: str, name: str | None = None, second
         variable nobody set, and a small argument may cover up that the original looks at more of it. And a
         difference, when some input shows one on which C says what the source does."""
         if rep.kind == DIFFERS:
-            again = more(level, first=rep.given)
-            if (again is None or again.kind == DIFFERS or not again.undefined) \
-                    and stops((again if again is not None and again.kind == DIFFERS and again.given else rep).given, level):
-                again = more(level, first=rep.given, ccs=compilers[1:])
-                if again is not None and again.kind == DIFFERS:
-                    return again
-                rep.kind, rep.difference.undefined = MAY, True
-                return rep
-            if again is None or not again.undefined:
-                if not read_otherwise(again if again is not None and again.given else rep, level):
+            again, asked = more(level, first=rep.given), False
+            if again is None or again.kind == DIFFERS or not again.undefined:
+                asked = stops((again if again is not None and again.kind == DIFFERS and again.given else rep).given, level)
+                if asked:
+                    again = more(level, first=rep.given, ccs=compilers[1:])
+                    if again is not None and again.kind == DIFFERS:
+                        return again
+                    rep.kind, rep.difference.undefined = MAY, True
                     return rep
-                rep.kind, rep.difference.undefined = MAY, True
+            if again is None or not again.undefined:
+                same = read_otherwise(again if again is not None and again.given else rep, level)
+                if same:
+                    rep.kind, rep.difference.undefined = MAY, True
+                elif same is None or asked is None or again is not None and again.kind != DIFFERS and again.late:
+                    rep.kind, rep.difference.late = MAY, True
                 return rep
             if again.kind == DIFFERS:
                 return again

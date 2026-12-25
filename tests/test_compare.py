@@ -124,7 +124,7 @@ def program(request, tmp_path_factory):
     d = tmp_path_factory.mktemp("compare")
     (d / "p.c").write_text(HEAD + GLOBALS + "\n".join("__attribute__((noinline)) " + f for f, *_ in [*RIGHT.values(), *TEXTS.values(), *UNMARKED.values()])
                            + ASM + "\nint main(void) { return 0; }\n")
-    subprocess.run([CC, request.param, "-w", "-o", str(d / "p"), str(d / "p.c")], check=True)
+    subprocess.run([CC, "-march=x86-64", request.param, "-w", "-o", str(d / "p"), str(d / "p.c")], check=True)
     return open_binary(str(d / "p"))
 
 
@@ -184,6 +184,25 @@ def test_past_the_end_of_an_array_c_says_nothing(program):
     assert r.kind == MAY and r.difference.undefined and ("rdi0", 4, 32) in r.difference.inputs, r.lines()
 
 
+def test_a_difference_there_was_no_time_to_look_into(program, monkeypatch):
+    """What a compiler may be behind is only known once that was looked at: until then it may differ. And it is looked at also when
+    the search has used up the time."""
+    wrong = RIGHT["bump"][1][0]
+    r = against(program, "bump", wrong, .01)
+    assert r.kind == DIFFERS and r.as_dict()["difference"]["out_of_time"] is False
+    once = compare.Comparison.once
+    monkeypatch.setattr(compare.Comparison, "once", lambda self, given, trap=False: None)
+    r = against(program, "bump", wrong)
+    assert r.kind == compare.MAY and "time ran out before it was seen whether a compiler may be behind this" in "\n".join(r.lines())
+    monkeypatch.setattr(compare.Comparison, "once", once)
+    monkeypatch.setattr(compare.Comparison, "_idle", lambda self, w, a, b: None)
+    unasked = RIGHT["unlink1"][1][-1]
+    r = against(program, "unlink1", unasked)
+    assert r.kind == compare.MAY and r.difference.late, r.lines()
+    monkeypatch.undo()
+    assert against(program, "unlink1", unasked).kind == DIFFERS
+
+
 def test_registers_a_c_function_would_keep(program):
     r = against(program, "keeps", "int keeps(int x) { return x; }")
     assert r.kind == AGREES and "rbx is not put back, which C cannot say" in r.why_not
@@ -192,7 +211,7 @@ def test_registers_a_c_function_would_keep(program):
 def test_a_result_the_callers_use_must_be_returned(tmp_path):
     (tmp_path / "p.c").write_text("__attribute__((noinline)) long wide(long x) { return x * 3; }\n"
                                   "long out; int main(int c, char **v) { out = wide(c) + 1; return 0; }\n")
-    subprocess.run([CC, "-O1", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
+    subprocess.run([CC, "-march=x86-64", "-O1", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
     b = open_binary(str(tmp_path / "p"))
     assert against(b, "wide", "long wide(long x) { return x * 3; }").kind == VERIFIED
     assert "uses 64 bits of the result" in " ".join(against(b, "wide", "int wide(long x) { return x * 3; }").why_not)
@@ -203,7 +222,7 @@ def test_a_result_the_callers_use_must_be_returned(tmp_path):
 def test_programs_without_a_fixed_address(tmp_path):
     for flag in ("-pie", "-no-pie"):
         (tmp_path / "p.c").write_text(HEAD + GLOBALS + TEXTS["name"][0] + RIGHT["bump"][0] + "int main(void) { return 0; }")
-        subprocess.run([CC, "-O1", "-w", "-fPIC" if flag == "-pie" else "-fno-pic", flag, "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
+        subprocess.run([CC, "-march=x86-64", "-O1", "-w", "-fPIC" if flag == "-pie" else "-fno-pic", flag, "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
         b = open_binary(str(tmp_path / "p"))
         for name, (own, wrong), kind in ("name", TEXTS["name"], AGREES), ("bump", RIGHT["bump"], VERIFIED):
             assert against(b, name, own).kind == kind
@@ -228,7 +247,7 @@ def test_the_program_s_functions_and_data_by_address(program):
     ("%:define A 1\nint f(int x) { return A; }", "preprocessor line"),
     ('int f(int x) { __asm__("nop"); return x; }', "assembler"),
     ("int f(int x) { static int n; return n += x; }", "keeps variables"),
-    ("int f(int x) { return nowhere(x); }", "neither defines nor imports"),
+    ("int nowhere(int); int f(int x) { return nowhere(x); }", "neither defines nor imports"),
     ("struct s { long a, b, c; }; int f(struct s x) { return x.a; }", "struct passed by value"),
     ("int f(int x, ...) { return x; }", "variable number"),
     ("int f(int x) { return x }", "does not accept"),
@@ -250,7 +269,7 @@ def test_no_compiler_is_said(program):
 
 def test_a_function_that_only_crashes_is_not_compared(tmp_path):
     (tmp_path / "p.c").write_text("int boom(int x) { *(volatile int *)0 = x; return 1; } int main(void) { return 0; }")
-    subprocess.run([CC, "-O1", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
+    subprocess.run([CC, "-march=x86-64", "-O1", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
     r = against(open_binary(str(tmp_path / "p")), "boom", "int boom(int x) { *(volatile int *)0 = x; return 2; }")
     assert r.kind == UNTESTED and "crashes on every input" in " ".join(r.why_not)
 
@@ -258,7 +277,7 @@ def test_a_function_that_only_crashes_is_not_compared(tmp_path):
 def test_a_read_nobody_uses_is_not_hidden_and_not_blamed(tmp_path):
     (tmp_path / "p.c").write_text("__attribute__((noinline)) int pure(int a) { return a * 3; }\n"
                                   "int dead(int *p) { pure(p[0]); return 7; } int main(void) { return 0; }")
-    subprocess.run([CC, "-O2", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
+    subprocess.run([CC, "-march=x86-64", "-O2", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
     b = open_binary(str(tmp_path / "p"))
     r = against(b, "dead", "int dead(int *p) { int x = p[0]; return 7; }")
     assert r.kind == AGREES and "compiled without optimisation" in " ".join(r.why_not)
@@ -267,6 +286,40 @@ def test_a_read_nobody_uses_is_not_hidden_and_not_blamed(tmp_path):
         assert r.difference.what == "crashes" and r.difference.idle and "nothing" in " ".join(r.lines())
     else:
         assert r.kind == VERIFIED
+
+
+FORGOTTEN = {  # name -> (the function, the same without its look at p): what is read past the crash shows with one number only
+    "one_letter": ("int f(const char *p) { if (!p) return 0; if (p[0] == 47) return 1; return 0; }",
+                   "int f(const char *p) { if (p[0] == 47) return 1; return 0; }"),
+    "one_number": ("int f(const int *p) { if (!p) return 0; if (*p * 3 + 7 == 1234567) return 5; return 0; }",
+                   "int f(const int *p) { if (*p * 3 + 7 == 1234567) return 5; return 0; }"),
+    "a_count": ("int f(const char *p) { int k = 0; if (!p) return 0; while (*p++) k++; return k; }",
+                "int f(const char *p) { int k = 0; while (*p++) k++; return k; }"),
+    "a_call": ("int f(const int *p) { if (!p) return 0; if (p[1] == 77) puts(\"a\"); return 0; }",
+               "int f(const int *p) { if (p[1] == 77) puts(\"a\"); return 0; }"),
+    "a_length": ("void f(const char *p) { if (p && strlen(p) == 9) counter = 1; }", "void f(const char *p) { if (strlen(p) == 9) counter = 1; }"),
+}
+
+
+@pytest.mark.parametrize("level", ["-O0", "-O2"])
+def test_past_a_crash_every_way_on_is_taken(tmp_path, level):
+    """What is read where nothing is may be anything: a difference that needs one number to show is still one, and a branch
+    on what nobody uses is none."""
+    libs = "int puts(const char *); unsigned long strlen(const char *);"
+    unused = "int f(const char *p) { volatile int x = p[0] > 3 ? 4 : 5; return 5; }"
+    for name, (right, wrong) in {**FORGOTTEN, "unused": ("int f(const char *p) { return 5; }", unused)}.items():
+        (tmp_path / "p.c").write_text(f"{libs} int counter; __attribute__((noinline)) {right} int main(void) {{ return 0; }}")
+        subprocess.run([CC, "-march=x86-64", "-w", level, "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
+        b = open_binary(str(tmp_path / "p"))
+        r = against(b, "f", f"{libs} extern int counter; {wrong}")
+        assert r.kind == (MAY if name == "unused" else DIFFERS), (name, r.lines())
+        assert r.difference.what == "crashes" and r.difference.idle is (name == "unused"), name
+
+
+def test_a_branch_on_an_unused_read_is_no_difference():
+    """Found by compare_fuzz.py: a helper branches on what was read past the crash, and nothing uses its result."""
+    kind, wrong, text = compare_fuzz.one(64750)
+    assert not wrong, text
 
 
 # ------------------------------------------------------------------ against the processor

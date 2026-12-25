@@ -79,13 +79,14 @@ The original was compiled too, and its compiler may have changed more than the C
   uses, `strtol` of a constant text, `sin` and `cos` of the same number, which gcc makes one call to `sincos`. Those that a header of the C library writes as another call, such as `putchar(c)` as `putc(c, stdout)`, count as that call. For `strlen`, `strcmp` and others like them, a plain version of maid's own first stands in on both sides, and the report says so.
   When the C asks for memory in more places than the program does, the compiler may have left one out, so a difference that hangs on what `malloc` gives is not proof.
 - **The C crashes at an access that changes nothing**: it reads what nobody uses, or writes to a block that is given to `free` next. If the original's compiler left that out and yours
-  could not, the C crashes on a bad pointer and the original does not. maid goes on past the crash to see whether anything else differs. A write that others can see is no such access, so a C that
+  could not, the C crashes on a bad pointer and the original does not. maid goes on past the crash to see whether anything else differs, more than once when a branch hangs on what is read there. A write that others can see is no such access, so a C that
   forgets `if (p)` before `*p = 1` differs.
 - **The C has no meaning on that input**: an `int` goes past its largest value, a shift is by 32 or more, a `bool` holds 2, an index is past the end of its array. `x + 1 > x` may be compiled to 1. maid compiles the C once more so
   that it stops at such a place, and looks for a difference on the other inputs. If there is one, the verdict is "differs".
 - **Compiled another way, the same C does what the original does there.** Then compilers do not agree on what the C says. So "differs" is only said after the input was tried with
   another optimisation level, and with clang too when it is installed.
 - **The difference lies between two fields of a struct**, in bytes that belong to neither.
+- **Time ran out** before maid had looked at the others. It takes a few seconds beyond `--seconds` for that, so this is rare.
 
 ## What a mark rests on
 
@@ -113,8 +114,8 @@ The original was compiled too, and its compiler may have changed more than the C
 - **How often memory is read, and how often written before the last time, is not compared.** So `volatile` in the original is lost without a word.
 - **Arguments smaller than an `int` may hold anything above their size**, and the two must agree all the same.
 - **The prototype you wrote.** Only as much of the result is compared as the C returns: nothing for `void`, 32 bits for `int`. The report says so, and maid reads the places in the program that call the function.
-  If one of them uses more than that, in rax, rdx, xmm0 or xmm1, there is no mark. It follows the value after the call, both ways at each branch, through copies to other registers and to
-  the stack, into the functions called next, and back into the caller's own caller when that is where it goes. When that takes too many steps, the value counts as used. So does one that goes to a function
+  If one of them uses more than that, in rax, rdx, xmm0 or xmm1, there is no mark. It follows the value after the call, both ways at each branch, into the functions called next, and back into the
+  caller's own caller when that is where it goes. A copy counts as a use of as much as was copied, except from one xmm register to another, which it follows too. When that takes too many steps, the value counts as used. So does one that goes to a function
   of the program with `...`, unless that one is seen to print by a format, which says what it reads. Where a caller uses a register in which the function leaves what it was given, there is no mark either: that
   may be its result. Calls through a pointer, and those from other programs to a library, are not looked at: the report says so when the program keeps the function's address or exports it, and when no
   call was found at all.
@@ -136,7 +137,8 @@ by its name. Declare what you call. `#include` works for `stdint.h`, `stddef.h` 
 (`extern int data_404040;`). Structs passed or returned by value, 128-bit numbers, and functions with a variable number of arguments, are refused. In Mach-O files the
 program's variables are found by address only (`data_100008000`).
 
-So far: x86-64 ELF and Mach-O files, not Go. No x87, no packed `double`, no thread-local variables. What is not modelled is named in the output. It needs gcc or clang on this
+So far: x86-64 ELF and Mach-O files, not Go. No x87, no packed `double`, no thread-local variables, and none of what the newer levels of x86-64 added (AVX, BMI), which
+a compiler set to x86-64-v3 uses, as in some builds of Ubuntu 26.04. What is not modelled is named in the output. It needs gcc or clang on this
 machine, and on macOS the sandbox maid runs in may refuse to start one; then it says so.
 
 ## In a run

@@ -35,6 +35,8 @@ LOWEST, HIGHEST = 0x10000, 0x7FFF_FFFF_F000  # where a pointer that is followed 
 MAX_NODES = 1500  # an expression nested deeper becomes unknown
 FRAME, ARGS, IMAGE = "frame", "args", "image"
 NOWHERE = "nowhere"  # what a run that goes on past a crash reads and writes there
+BLIND = "what is read where nothing is"
+UNREAD = "gives back for a place that cannot be read"
 SYSV = sx.SYSV_ARGS
 ENTRY = frozenset(r + "0" for r in sx.GPR64)  # the registers as the function finds them
 KEPT_BYTES = 1 << 19  # entries copied for the state of memory at each call
@@ -602,6 +604,7 @@ class Run:
         self.freed: set[str] = set()  # objects given back
         self.others: int = 0  # the last call to free that something else may have pointed to as well
         self.past = False  # go on where the code would crash (compare.Comparison._idle)
+        self.fill = 0  # what is read there, as a number
         self.skip: set[int] = set()  # and leave out these calls to stand-ins, giving back what is not known
         self.stood = (0, 0, "")  # the last such call: its number, the stack pointer there, the function
         self.out = Side("stopped")
@@ -816,8 +819,8 @@ class Run:
                     k += size
                     continue
             if obj in (FRAME, NOWHERE) or obj in self.freed:
-                u = self.w.unknown({FRAME: "a stack slot nothing was stored in", NOWHERE: "what is read where nothing is"}.get(
-                                       obj, "what a block holds after it was given to free"), int.from_bytes(b"\xA5" * size, "little"), 8 * size, True)
+                u = self.w.unknown({FRAME: "a stack slot nothing was stored in", NOWHERE: BLIND}.get(
+                                       obj, "what a block holds after it was given to free"), self.fill if obj == NOWHERE else 0xA5A5_A5A5_A5A5_A5A5, 8 * size, True)
                 sh.update((k + i, (u, i)) for i in range(size))
             else:
                 have = self.w.cells.setdefault(obj, {})
@@ -1310,7 +1313,7 @@ class Run:
         self.copying = [sp, name, self.w.ev(self.regs["rsi"]), None, 0] if name in _COPIERS else None
         if self.stood[0] not in self.skip:
             return self.v.own[name]
-        x = self.w.unknown(f"what {name} gives back for a place that cannot be read", 0, 64)
+        x = self.w.unknown(f"what {name} {UNREAD}", self.fill, 64)
         self.regs["rax"], self.m.regs[ix.Register.RAX] = x, self.w.ev(x)
         self.stood, self.copying = (self.stood[0], 0, ""), None
         return None

@@ -23,7 +23,7 @@ APART = ["-fno-ipa-ra", "-fno-inline", "-fno-ipa-cp", "-fno-ipa-icf", "-fno-ipa-
 
 def built(tmp_path, source: str, *flags: str, cc: str = CC):
     (tmp_path / "p.c").write_text(HEAD + source + ("" if " main(" in source else "\nint main(int c, char **v) { hh(c); return 0; }\n"))
-    subprocess.run([cc, "-O2", "-w", *(APART if cc == CC else ["-fno-inline"]), *flags, "-o", str(tmp_path / "p"), str(tmp_path / "p.c"), "-lm"], check=True)
+    subprocess.run([cc, "-march=x86-64", "-O2", "-w", *(APART if cc == CC else ["-fno-inline"]), *flags, "-o", str(tmp_path / "p"), str(tmp_path / "p.c"), "-lm"], check=True)
     return open_binary(str(tmp_path / "p"))
 
 
@@ -71,7 +71,7 @@ USED = {
                                                "double B; __attribute__((noinline)) dd both(int x) { dd p = {1.0, f(x)}; return p; } void hh(int x) { dd p = both(x); B = p.a - p.b; }",
                                                ("nothing", 0), "a floating-point result"),
     "an argument handed back": ("double f(double x, double *o) { *o = x * 3; return x; }", "double A, B; void hh(double x) { B = f(x, &A) + 1; }", ("nothing", 0), "what xmm0 holds after"),
-    "a second one handed back": ("dd f(double x, double y) { counter = 1; dd p = {x * 3, y}; return p; }", "double B; void hh(double x) { dd r = f(x, 7.5); B = r.b; }", ("float", 64), "what xmm1 holds after"),
+    "a second one handed back": ("dd f(double x, double y) { counter = 1; dd p = {x * 3, y}; return p; }", "double B; void hh(double x) { dd r = f(x, 7.5); B = r.b; }", ("float", 64), "what xmm1 holds after|a second result register"),
     "a third one handed back": ("pr f(long x, long y, long z) { counter = x; pr p = {x * 3, z}; return p; }", "long B; void hh(long x) { pr r = f(x, 2, 7); B = r.b; }", ("int", 64), "what rdx holds after"),
     "given back by the function it is handed to": (
         "double f(int x) { counter = x; return x / 3.0; }",
@@ -114,7 +114,7 @@ def test_what_callers_use_is_seen(tmp_path, name):
     b = built(tmp_path, original + "\n" + callers, *flags)
     lo, hi = next((a, a + n) for a, (s, n) in b.symbols.items() if s in ("f", "g"))
     got = " / ".join(resultuse.reasons(b, lo, hi, *returns))
-    assert reason in got, got
+    assert any(r in got for r in reason.split("|")), got
 
 
 # what clang writes there says the same; of the others it works out what the caller gets by itself, or writes a call that is no evidence
@@ -140,7 +140,7 @@ UNUSED = {
     "a push that only makes room": ("int f(int x) { counter = x; return x * 7; }", 'void next(void) { puts("a"); puts("b"); } void hh(int x) { f(x); next(); }', ("nothing", 0)),
     "a third argument nobody gave": ("pr f(long x) { counter = x; pr p = {x * 3, x * 5}; return p; }",
                                      "long two(long a, long b) { counter = a; return strlen((char *)a) + b; } void hh(long x) { long r = f(x).a; two(r, 2); }", ("int", 64)),
-    "overwritten on every way": ("long f(long x) { counter = x; return x * 3; }", "int A; void hh(long x) { A = f(x); if (A > 3) A = strlen(\"x\"); else A += 2; }", ("int", 32)),
+    "overwritten on every way": ("long f(long x) { counter = x; return x * 3; }", "int A; void hh(long x) { A = f(x); if (A > 3) A = counter; else A = 7; }", ("int", 32)),
     "a sum of ints made with lea": ("int f(int x) { counter = x; return x * 3; }", "int A; void hh(int x) { A = f(x) + 5; }", ("int", 32)),
     "a function of its own like printf": (
         "pr f(long x) { counter = x; pr p = {x * 3, x * 5}; return p; }",

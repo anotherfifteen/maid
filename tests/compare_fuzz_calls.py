@@ -81,7 +81,7 @@ def one(seed: int, seconds: float = 1.5) -> tuple[str, str, str]:
             f.write(f"{compare.rebuilt.PRELUDE}\n{HEAD}int counter; char gbuf[64] = \"seed\";\n"
                     f"__attribute__((noinline)) {head} {{ {_body(steps, result)} }}\nint main(void) {{ return 0; }}\n")
         try:
-            subprocess.run([cc, level, "-w", "-o", d + "/a", d + "/a.c"], check=True, capture_output=True)
+            subprocess.run([cc, "-march=x86-64", level, "-std=gnu11", "-w", "-o", d + "/a", d + "/a.c"], check=True, capture_output=True)
         except FileNotFoundError:
             return "no compiler", "", ""
         b = open_binary(d + "/a")

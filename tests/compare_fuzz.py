@@ -131,7 +131,7 @@ def _native(folder: str, result: str, params: list[str], bodies: tuple[str, str]
     src += [f"{result} f{k}({', '.join(params)}) {{\n {b}\n}}\n" for k, b in enumerate(bodies)]
     with open(folder + "/n.c", "w") as f:
         f.write("\n".join(src))
-    subprocess.run(["gcc", "-O1", *FLAGS, "-shared", "-fPIC", "-o", folder + "/n.so", folder + "/n.c"], check=True)
+    subprocess.run(["gcc", "-O1", "-std=gnu11", *FLAGS, "-shared", "-fPIC", "-o", folder + "/n.so", folder + "/n.c"], check=True)
     lib = ctypes.CDLL(folder + "/n.so")
     glob = ctypes.c_uint32.in_dll(lib, "zglob")
     types = [INTS[p.split()[0]] for p in params]
@@ -169,8 +169,9 @@ def _native(folder: str, result: str, params: list[str], bodies: tuple[str, str]
 
 def native(*args) -> tuple | None:
     """_native in a process of its own: a wrong function may crash or never end."""
-    q = multiprocessing.Queue()
-    p = multiprocessing.Process(target=lambda: q.put(_native(*args)))
+    ctx = multiprocessing.get_context("fork")
+    q = ctx.Queue()
+    p = ctx.Process(target=lambda: q.put(_native(*args)))
     p.start()
     p.join(20)
     if p.is_alive():
@@ -193,7 +194,7 @@ def one(seed: int, seconds: float = 4) -> tuple[str, str, str]:
             f.write(f"{compare.rebuilt.PRELUDE}\n{SHARED}uint32_t glob;\n__attribute__((noinline)) {HELPER}"
                     f"__attribute__((noinline)) {head} {{\n  {body}\n}}\nint main(void) {{ return 0; }}\n")
         try:
-            subprocess.run([cc, level, *flags, "-o", d + "/a", d + "/a.c"], check=True, capture_output=True)
+            subprocess.run([cc, "-march=x86-64", level, "-std=gnu11", *flags, "-o", d + "/a", d + "/a.c"], check=True, capture_output=True)
         except FileNotFoundError:
             return "no compiler", "", ""
         b = open_binary(d + "/a")

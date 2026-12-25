@@ -37,13 +37,13 @@ def _asm(tmp, cc: str, *more: str) -> tuple[str, dict]:
         pytest.skip(f"needs {cc}")
     (tmp / "f.c").write_text(SOURCE)
     flags = [f for f in rebuilt._FLAGS if f not in ("-x", "cpp-output")]
-    subprocess.run([cc, *flags, *more, "-S", "-o", str(tmp / "f.s"), str(tmp / "f.c")], check=True)
+    subprocess.run([cc, "-march=x86-64", *flags, *more, "-S", "-o", str(tmp / "f.s"), str(tmp / "f.c")], check=True)
     return (tmp / "f.s").read_text(), _places(tmp, cc, (tmp / "f.s").read_text())
 
 
 def _places(tmp, cc: str, asm: str) -> dict:
     (tmp / "g.s").write_text(asm)
-    subprocess.run([cc, "-c", "-o", str(tmp / "g.o"), str(tmp / "g.s")], check=True)
+    subprocess.run([cc, "-march=x86-64", "-c", "-o", str(tmp / "g.o"), str(tmp / "g.s")], check=True)
     return spread.places(ELFFile(io.BytesIO((tmp / "g.o").read_bytes())))
 
 
@@ -54,7 +54,7 @@ def _run(tmp, cc: str, asm: str) -> list[int]:
 int sum(int); long many(int, long, short, char, unsigned, long, long, int); int outer(int); long byval(three, int); double half(double, float); int deep(int);
 int leaf(int); int room(int); int odd(int, int); int rows(int); int named(int); int five(int); long next_to(void);
 int main(void) {{ {" ".join(f'printf("%ld ", (long)({a}));' for a in [*ASKS, "next_to()"])} return 0; }}""")
-    subprocess.run([cc, "-o", str(tmp / "m"), str(tmp / "m.c"), str(tmp / "g.s")], check=True)
+    subprocess.run([cc, "-march=x86-64", "-o", str(tmp / "m"), str(tmp / "m.c"), str(tmp / "g.s")], check=True)
     return [int(x) for x in subprocess.run([str(tmp / "m")], check=True, capture_output=True, text=True).stdout.split()]
 
 
