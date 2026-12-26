@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import threading
 
@@ -1528,6 +1529,64 @@ def cmd_spec(args) -> int:
     return 0
 
 
+def cmd_compare(args) -> int:
+    """Run functions of a program and their reconstructions in C on the same inputs and compare them bit for bit
+    (docs/COMPARE.md). Exits 0 when all are verified, 1 when one differs, 5 otherwise."""
+    from . import compare, compared, rebuilt
+    from .authority import require_user
+    from .db import get_meta
+    from .inventory import function_starting, inventory
+
+    if args.name and len(args.function) > 1:
+        print("maid: --name says which C function rebuilds one function: give a single FUNCTION with it", file=sys.stderr)
+        return 2
+    try:
+        binary = open_binary(args.binary)
+    except UnsupportedBinary as e:
+        print(f"maid: cannot open {args.binary!r}: {e}", file=sys.stderr)
+        return 2
+    with open(args.source, "rb") as f:
+        source = f.read(rebuilt.MAX_SOURCE + 1).decode("utf-8", "replace")
+    con = existing_run(args.db) if args.db else None
+    if con is not None and binary.sha256 != get_meta(con, "sha256"):
+        print(f"maid: {args.binary} is not the file this run analysed", file=sys.stderr)
+        return 2
+    items = []
+    for want in args.function:
+        at, found = None, [i for i in inventory(binary) if i.kind == "func" and i.name == want]
+        if not found:
+            at = int(want, 16) if re.fullmatch(r"0[xX][0-9a-fA-F]+", want) else rebuilt.address_in(want)
+            found = [i for i in [function_starting(binary, at)] if i] if at is not None else []
+        if len(found) != 1:
+            print(f"maid: {'no function starts at' if at is not None else 'several functions are' if found else 'no function is'}"
+                  f"{'' if at is not None else ' called'} {want}: give a name or the 0x address of its first instruction", file=sys.stderr)
+            return 2
+        items.append(found[0])
+    require_user("emulate-code", f"interpret {len(items)} function{'s' * (len(items) != 1)} of {binary.path} (sha256 {binary.sha256[:12]}) "
+                 "beside a reconstruction")
+    kinds, rows = [], []
+    for i in items:
+        try:
+            r = compare.compare(binary, i.lo, i.hi, source, args.name, args.seconds)
+        except rebuilt.Rejected as e:
+            print(f"maid: {i.name}: {e}", file=sys.stderr)
+            kinds.append("refused")
+            rows.append({"name": i.name, "ev": None, "function": i.lo, "verdict": "refused", "why_not": [str(e)]})
+            continue
+        kinds.append(r.kind)
+        ev = compared.store(con, binary.sha256, r, source, i.name, i.hi, compare.VERSION) if con is not None else None
+        rows.append({"name": i.name, "ev": ev, **r.as_dict()})
+        if not args.json:
+            print("\n".join(r.lines()) + (f"\n; stored as {ev}" if ev else "") + "\n")
+    if args.json:
+        print(json.dumps(rows, indent=1))
+    if "refused" in kinds:
+        return 2
+    if compare.DIFFERS in kinds or compare.MAY in kinds:
+        return 1
+    return 0 if set(kinds) == {compare.VERIFIED} else 5
+
+
 def cmd_recheck(args) -> int:
     """Re-check a finished run's claims with this maid's validator and computed checks, re-running
     only the claims whose cited evidence, binary, task or checking code changed (recheck.py)."""
@@ -1984,6 +2043,18 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("--function", action="append", metavar="NAME", help="print only this function (name or 0x address; repeatable)")
     sc.add_argument("--seconds", type=float, default=120, help="time limit (default 120); the biggest functions are left out first")
     sc.set_defaults(fn=cmd_spec)
+
+    cm = sub.add_parser("compare", help="run functions of a program and their reconstructions in C on the same inputs, in maid's "
+                        "model of the processor, and compare them bit for bit (asks first)")
+    cm.add_argument("binary", help="the program (x86-64 ELF or Mach-O)")
+    cm.add_argument("source", help="C source with the reconstruction: sub_<address> and data_<address> name the program's own "
+                    "functions and data")
+    cm.add_argument("function", nargs="+", metavar="FUNCTION", help="the original: a name or the 0x address of its first instruction")
+    cm.add_argument("--name", metavar="CNAME", help="the C function that rebuilds FUNCTION, when its name does not say so")
+    cm.add_argument("--db", help="a run's maid.db: keep the result there as evidence, for `maid report`")
+    cm.add_argument("--seconds", type=float, default=30, help="time limit per function (default 30)")
+    cm.add_argument("--json", action="store_true", help="print the results as JSON")
+    cm.set_defaults(fn=cmd_compare)
 
     xp = sub.add_parser("explain", help="experimental: the model explains a finished run's options along their path, and the "
                         "program as a whole, from computed facts")

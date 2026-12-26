@@ -76,6 +76,7 @@ def lookup(name: str | None, table: Mapping | set | frozenset | tuple, *, fold: 
 
 MAX_NAME = 200
 _LINE_BREAKS = {"\x85", " ", " "}  # str.splitlines() breaks on these too
+_HIDDEN = {chr(c) for c in (0x61C, 0x200B, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A), 0xFEFF)}  # turn or hide text
 _DELIMS = {"<": "\\x3c", ">": "\\x3e", '"': "\\x22", "`": "\\x60", ";": "\\x3b",
            "{": "\\x7b", "}": "\\x7d"}  # braces hold maid's own notes, which the prompts call facts (review 4, S3)
 # Forms only maid itself produces: an import stub or slot, a placeholder name, a reloc note.
@@ -101,7 +102,7 @@ def safe_name(name: str | bytes | None, *, symbol: bool = False) -> str:
     out = []
     for ch in name:
         o = ord(ch)
-        if o < 0x20 or 0x7F <= o < 0xA0 or ch in _LINE_BREAKS or 0xD800 <= o < 0xE000:
+        if o < 0x20 or 0x7F <= o < 0xA0 or ch in _LINE_BREAKS or ch in _HIDDEN or 0xD800 <= o < 0xE000:
             out.append(_esc(ch))
         elif ch in _DELIMS:
             out.append(_DELIMS[ch])
@@ -119,7 +120,7 @@ def one_line(text: object, limit: int = 400) -> str:
     """Text maid did not write (a knowledge-base label, an analyst's note, a decoded name) made safe to
     put on one line of evidence: control characters and line separators escaped, length capped.
     Unlike safe_name it keeps `< > " ;`, which C++ names and prose use."""
-    s = "".join(_esc(c) if (ord(c) < 0x20 or 0x7F <= ord(c) < 0xA0 or c in _LINE_BREAKS) else c for c in str(text))
+    s = "".join(_esc(c) if (ord(c) < 0x20 or 0x7F <= ord(c) < 0xA0 or c in _LINE_BREAKS or c in _HIDDEN) else c for c in str(text))
     return s if len(s) <= limit else s[:limit - 3] + "..."
 
 

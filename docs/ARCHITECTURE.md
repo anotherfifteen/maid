@@ -455,7 +455,7 @@ authority.py sets three levels:
 |---|---|---|
 | model | call the read-only evidence tools offered for its task, with checked arguments | agent.py refuses any tool not on the task's list, whatever the backend returns; tools.py refuses unknown tools and arguments; there is no file, network, setting or process tool |
 | code (coordinator, workers) | schedule tasks, enforce budgets, ask for a user action | `require_user` can only ask; it cannot grant |
-| user | run the sample, emulate its decode loops (`maid run --emulate`), turn on the sandbox, start a model server outside the memory plan, send evidence off the machine, run the big-model pass, delete data, run an unvetted Ghidra script | a six-digit challenge typed on the controlling terminal, or a one-use signed grant made that way with `maid grant` |
+| user | run the sample, emulate its decode loops (`maid run --emulate`) or a function beside its reconstruction (`maid compare`), turn on the sandbox, start a model server outside the memory plan, send evidence off the machine, run the big-model pass, delete data, run an unvetted Ghidra script | a six-digit challenge typed on the controlling terminal, or a one-use signed grant made that way with `maid grant` |
 
 Every request, grant, use and refusal is appended to a log whose entries are chained by
 SHA-256; `maid audit` finds an edited or removed line. The MCP server never prompts and
@@ -554,6 +554,14 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | configx.py | config extractors for Lumma, AgentTesla and Emotet, by their published layouts |
 | emulate.py | the confined x86 interpreter behind `decode.emulate`: Python on a copy of the file, no system calls or imports, off unless the user allows it; a stand-in goroutine and Python versions of Go's allocator and memory primitives for Go code |
 | unsafe/ | the memory-safe switch (`--memory-safe`, default on) and the optional C/C++ backends behind it, the only place maid imports them: z3x.py (SMT for symex), unicornx.py (Unicorn for decode.emulate), xcheck.py (`maid xcheck`: Capstone, LIEF, rizin, angr). Nothing here imports a backend unless the user turned memory safety off |
+| compare.py | `maid compare`: an original function beside its reconstruction in C, every way through both, one of five verdicts ([COMPARE.md](COMPARE.md)) |
+| lockstep.py, lockops.py | runs a function in emulate.py's interpreter while formulas over its inputs follow each instruction; stops when the two disagree |
+| fills.py, libcalls.py | what library calls write and return, and whether two calls are the same one |
+| bitsat.py | a small solver for formulas over bits, in Python: finds an input that takes a way, or shows there is none |
+| rebuilt.py | compiles the C of a reconstruction under limits and reads its object file |
+| spread.py | moves the local variables of the unoptimised build apart, so that an address says which one it is of |
+| resultuse.py | how much of a function's result its callers use, for a reconstruction that returns less |
+| compared.py | keeps the results of `maid compare` as evidence (`compare.run`) of a run |
 | emufast.py | compiled steps for emulate.py: the common instructions of a decode loop turned once into Python closures, same effects as the plain interpreter |
 | agent.py | the per-task model loop, schemas, gates, re-pointing, repair |
 | llm.py | model backends, retries, fallback |

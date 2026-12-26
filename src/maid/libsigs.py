@@ -14,8 +14,8 @@ abort:0 abs:1 accept:3 accept4:4 access:2 alarm:1 asctime:1 asctime_r:2 asprintf
 basename:1 bind:3 bsearch:5 bcmp:3 bcopy:3 bzero:2 calloc:2 chdir:1 chmod:2 chown:3 clearerr:1 clock:0 clock_gettime:2 close:1
 closedir:1 closelog:0 connect:3 creat:2 creat64:2 ctime:1 ctime_r:2 daemon:2 dirfd:1 dirname:1 dlclose:1 dlerror:0 dlopen:2 dlsym:2
 dprintf:2f1 dup:1 dup2:2 dup3:3 endgrent:0 endpwent:0 err:2f1 errx:2f1 warn:1f0 warnx:1f0 error:3f2 execv:2 execve:3 execvp:2
-execl:2v execlp:2v exit:1 _exit:1 _Exit:1 quick_exit:1 fchdir:1 fchmod:2 fchown:3 fclose:1 fcntl:2v fdopen:2 fdatasync:1 feof:1 ferror:1
-fflush:1 ffs:1 fgetc:1 fgetpos:2 fgets:3 fileno:1 flock:2 fnmatch:3 fopen:2 fopen64:2 fork:0 vfork:0 fprintf:2f1 fputc:2 fputs:2
+execl:2v execlp:2v execle:3v exit:1 _exit:1 _Exit:1 quick_exit:1 fchdir:1 fchmod:2 fchown:3 fclose:1 fcntl:2v fdopen:2 fdatasync:1 feof:1 ferror:1
+fflush:1 ffs:1 fgetc:1 fgetpos:2 fgets:3 fileno:1 flock:2 fnmatch:3 fopen:2 fopen64:2 fork:0 vfork:0 fprintf:2f1 fputc:2 fputs:2 fputwc:2
 fread:4 free:1 freeaddrinfo:1 freopen:3 freopen64:3 fscanf:2v __isoc99_fscanf:2v __isoc23_fscanf:2v fseek:3 fseeko:3 fseeko64:3
 fsetpos:2 fstat:2 fstat64:2 __fxstat:3 __fxstat64:3 __xstat:3 __xstat64:3 __lxstat:3 __lxstat64:3 fsync:1 ftell:1 ftello:1 ftello64:1
 ftruncate:2 ftruncate64:2 ftw:3 nftw:4 fwrite:4 gai_strerror:1 getaddrinfo:4 getc:1 getchar:0 getcwd:2 getdelim:4 getdtablesize:0
@@ -26,7 +26,7 @@ gettimeofday:2 getuid:0 getw:1 glob:4 globfree:1 gmtime:1 gmtime_r:2 htonl:1 hto
 index:2 rindex:2 inet_addr:1 inet_ntoa:1 inet_ntop:4 inet_pton:3 inet_aton:2 ioctl:2v isalnum:1 isalpha:1 isatty:1 isblank:1 iscntrl:1
 isdigit:1 isgraph:1 islower:1 isprint:1 ispunct:1 isspace:1 isupper:1 isxdigit:1 kill:2 killpg:2 labs:1 lchown:3 link:2 listen:2
 localeconv:0 localtime:1 localtime_r:2 longjmp:2 _longjmp:2 siglongjmp:2 __longjmp_chk:2 lseek:3 lseek64:3 lstat:2 lstat64:2 malloc:1
-mblen:2 mbrlen:3 mbrtowc:4 mbstowcs:3 mbtowc:3 memccpy:4 memchr:3 memcmp:3 memcpy:3 mempcpy:3 memmem:4 memmove:3 memrchr:3 memset:3
+mblen:2 mbrlen:3 mbrtowc:4 mbstowcs:3 mbtowc:3 mbsinit:1 memccpy:4 memchr:3 memcmp:3 memcpy:3 mempcpy:3 memmem:4 memmove:3 memrchr:3 memset:3
 mkdir:2 mkdtemp:1 mkfifo:2 mknod:3 mkstemp:1 mkstemp64:1 mkostemp:2 mktemp:1 mktime:1 mlock:2 mmap:6 mmap64:6 mprotect:3 msync:3 munlock:2
 munmap:2 nanosleep:2 nice:1 nl_langinfo:1 open:2v open64:2v openat:3v openat64:3v opendir:1 openlog:3 openpty:5 forkpty:4 pathconf:2 pause:0
 pclose:1 perror:1 pipe:1 pipe2:2 poll:3 popen:2 posix_memalign:3 aligned_alloc:2 pread:4 pread64:4 printf:1f0 pselect:6 putc:2 putchar:1
@@ -61,7 +61,7 @@ pthread_cond_broadcast:1 pthread_exit:1 pthread_self:0 pthread_detach:1 fts_open
 endmntent:1 getxattr:4 lgetxattr:4 setxattr:5 listxattr:3 sched_yield:0 sbrk:1 brk:1 sigaltstack:2 ptrace:4 prctl:5 epoll_create:1
 epoll_create1:1 epoll_ctl:4 epoll_wait:4 eventfd:2 timerfd_create:2 inotify_init:0 inotify_add_watch:3 sendfile:4 splice:6 posix_fadvise:4
 posix_fadvise64:4 fallocate:4 cfgetospeed:1 cfsetospeed:2 cfmakeraw:1 cfsetispeed:2 login_tty:1 grantpt:1 unlockpt:1 ptsname:1 posix_openpt:1
-hcreate:1 hsearch:2 lfind:5 lsearch:5 tsearch:3 tfind:3 twalk:2 tdelete:3 crypt:2 getpass:1 confstr:3 ctermid:1 cuserid:1 fpathconf:2
+__freading:1 __fwriting:1 __freadable:1 __fwritable:1 __fpending:1 __flbf:1 hcreate:1 hsearch:2 lfind:5 lsearch:5 tsearch:3 tfind:3 twalk:2 tdelete:3 crypt:2 getpass:1 confstr:3 ctermid:1 cuserid:1 fpathconf:2
 gethostbyaddr:3 getnetbyname:1 if_nametoindex:1 initgroups:2 innetgr:4 insque:2 remque:1 l64a:1 a64l:1 mallopt:2 malloc_usable_size:1
 fcntl64:2v clearerr_unlocked:1 __fpending:1 __freading:1 __fwriting:1 __fpurge:1 __fread_unlocked_chk:5 __xpg_basename:1 __isoc23_strtoimax:3
 __isoc23_strtoumax:3 strtold:2 rawmemchr:2 iswcntrl:1 mbsinit:1 mbrtoc32:4 mbsrtowcs:4 __mbsrtowcs_chk:5 __wcscpy_chk:3 __wcscat_chk:3
@@ -113,6 +113,20 @@ CHAR_ARG = {"putchar": 0, "putc": 0, "fputc": 0, "_IO_putc": 0, "strchr": 1, "st
 _CONV = re.compile(r"%(?:%|[-+ #0']*(\*|\d+)?(?:\.(\*|\d+)?)?(hh|h|ll|l|j|z|t|L|q)?([a-zA-Z]))")
 
 
+def stores(fmt: str | None) -> bool:
+    """Whether a printf format may write to memory (%n); one that is not known may."""
+    return fmt is None or any(m[4] == "n" for m in _CONV.finditer(fmt))
+
+
+_PLAIN = re.compile(r"%(?:%|[-+ #0']*(?:\*|\d+)?(?:\.(?:\*|\d+)?)?(?:(?:hh|h|ll|l|j|z|t)?[diouxX]|l?[aAeEfFgG]|[cspm]))")
+
+
+def plain(fmt: str) -> bool:
+    """Whether every conversion in a printf format is one conversions() counts as printf does: no numbered
+    arguments, no wide text, no long double, no %n."""
+    return "%" not in _PLAIN.sub("", fmt)
+
+
 def bare(name: str) -> str:
     return name.split("@")[0]
 
@@ -129,6 +143,26 @@ def conversions(fmt: str) -> tuple[int, int]:
         elif m[4] != "m":
             n += 1
     return n, fp
+
+
+def conversion_widths(fmt: str) -> list[tuple[int, bool]]:
+    """For each whole-number or pointer argument a plain format asks for: how many of its bits count, and
+    whether it is the address of a text."""
+    out = []
+    for m in _CONV.finditer(fmt):
+        if m[0] == "%%":
+            continue
+        out += [(32, False)] * ((m[1] == "*") + (m[2] == "*"))
+        if m[4] not in "aAeEfFgGm":  # %m takes no argument of its own, though a * in it does
+            bits = 8 if m[4] == "c" else {"hh": 8, "h": 16, None: 32}.get(m[3], 64) if m[4] in "diouxX" else 64
+            out.append((bits, m[4] == "s"))
+    return out
+
+
+def format_at(name: str) -> int | None:
+    """Which argument is the printf format; None when there is none."""
+    sig = _SIG.get(bare(name))
+    return sig[1] if sig else None
 
 
 def takes(name: str, fmt=None) -> tuple[int | None, bool]:

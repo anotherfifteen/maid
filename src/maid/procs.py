@@ -62,6 +62,41 @@ def compile_pack(argv: list[str], cwd: str, timeout: float = 600.0) -> tuple[int
     return p.returncode, (p.stdout + p.stderr)[-4000:]
 
 
+def compile_c(argv: list[str], cwd: str, timeout: float = 30.0) -> tuple[int, str]:
+    """A C compiler run on a reconstruction (rebuilt.py): source a model or the user wrote, already
+    held to plain C. It only makes an assembler or an object file, which maid reads and interprets and never
+    runs. Capped in memory, processor time and the size of each file, what it says among them."""
+    import math
+    import os
+    import signal
+    if not argv or argv[0] not in ("gcc", "clang") or not {"-S", "-c"} & set(argv):
+        raise ValueError(f"not a C compiler making an object file: {argv[:1]}")
+    log = os.path.join(cwd, "said.txt")
+    with open(log, "wb") as fout:
+        try:
+            p = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=fout, stderr=subprocess.STDOUT, close_fds=True,
+                                 start_new_session=True, env={"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "TMPDIR": cwd},
+                                 preexec_fn=lambda: _limits(2 << 30, math.ceil(timeout), 64 << 20))
+        except FileNotFoundError:
+            return 127, f"{argv[0]}: not installed"
+        except OSError as e:
+            return 126, f"{argv[0]}: error: cannot be started here: {e.strerror}"
+        try:
+            code = p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            code = 124
+        finally:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)  # the driver starts cc1 and as, which would live on without it
+            except OSError:
+                pass
+            p.wait()
+    if code == 124:
+        return 124, f"{argv[0]}: error: stopped after {timeout:.0f}s"
+    with open(log, "rb") as f:
+        return code, f.read(1 << 16).decode("utf-8", "replace")
+
+
 # ---------------------------------------------------------------------------------------------------
 # Confined trusted runs (trace.py, docs/TRACE.md). The only place maid runs a program it analyses, and
 # only after risk.decide() said yes: the user marked this exact file (by sha256) as trusted, the risky

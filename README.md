@@ -403,6 +403,8 @@ claude mcp add maid -- maid mcp
 - **Diff and story:** `maid diff` matches the functions of two builds or samples and reports only
   what changed, cited on both sides; `story.md` tells the run as a cited timeline from the entry
   point, tagged with what each step does.
+- **Reconstructions, checked:** `maid compare` runs a function and a C version of it on the same inputs in an interpreter and shows an
+  input on which they differ, or says "verified by execution" when every way through both was covered.
 - **Interfaces:** CLI, MCP server and Claude Code plugin; Markdown and JSON reports with every
   citation linked to the tool output behind it.
 - **Recovery:** a crashed or killed run, or a model server that goes away, picks up where it
@@ -523,6 +525,7 @@ What remains:
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | how maid works: binary, evidence, board, workers, rules, validator, verifier and judge, coverage, error recovery, report, source layout |
 | [docs/USAGE.md](docs/USAGE.md) | every command and option |
 | [docs/TOOLS.md](docs/TOOLS.md) | the evidence tools that claims cite |
+| [docs/COMPARE.md](docs/COMPARE.md) | `maid compare`: a function beside its reconstruction in C, bit for bit; what "verified by execution" rests on |
 | [docs/FORMATS.md](docs/FORMATS.md) | supported formats, inflated files, calling conventions, limits |
 | [docs/MODELS.md](docs/MODELS.md) | model servers, `maid serve` and memory, author and judge, outages |
 | [docs/MCP.md](docs/MCP.md) | the MCP server and Claude Code plugin |

@@ -321,6 +321,27 @@ another method (of mistakes planted in real tools' contracts, this finds about h
 whole, and the line must pass the validator claims pass. What fails is left out and counted in the coverage table
 as a mistake in maid's rules.
 
+## maid compare
+
+Runs a function of the program and your C version of it on the same inputs, both in maid's Python model of x86, and
+compares what they return, write and call, bit for bit. Nothing runs on the processor. Off unless you type it, and it is a
+user-only action (`emulate-code`): maid asks for a code on this terminal, once per command. Needs gcc or clang.
+
+```bash
+maid compare prog rebuilt.c sub_401a30               # the C function has the original's name
+maid compare prog rebuilt.c 0x401a30 --name parse    # the C function is called parse
+maid compare prog rebuilt.c sub_401a30 sub_401b00 --db out/maid.db   # keep the results; then `maid report`
+maid compare prog rebuilt.c sub_401a30 --seconds 120 --json          # more time a function (default 30); JSON
+```
+
+A difference comes with the input that shows it. **Verified by execution** means that every way through both was run or shown
+impossible and that the results are equal for all inputs, not only for the ones tried. When some way was not covered the
+answer is "no difference found, not verified", with the reasons. **May differ** means that there is a difference, but a compiler or a library result that
+never happens could be behind it, and says which. The exit status is 0 when every function is verified, 1 when one
+differs or may differ, 2 for a mistake in the command or a function or C that can't be used (the others are still compared), 3 when the action was refused, and
+5 otherwise. What the mark rests on, and the C that is accepted:
+[COMPARE.md](COMPARE.md). Limits: x86-64 ELF and Mach-O, not Go.
+
 ## maid story
 
 Tells a run as a timeline: from the entry point down through the verified calls, each step one
