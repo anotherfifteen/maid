@@ -65,7 +65,7 @@ def _elf(b) -> Iterator[Fact]:
     wide = elf.elfclass == 64  # an x32 program is 64-bit code in a 32-bit file
     kind = elf["e_type"]
     if kind not in ("ET_EXEC", "ET_DYN"):
-        yield from _comment(elf)
+        yield from _comment(elf, data)
         return
     heads = [s.header for s in elf.iter_segments()]
     last = {h["p_type"]: h for h in heads}  # Linux and its loader go through them in order and keep the last of a kind
@@ -123,7 +123,7 @@ def _elf(b) -> Iterator[Fact]:
                 system, *version = struct.unpack_from("<IIII", desc)
                 yield BUILD, "made for at least", " ".join((
                     {0: "Linux", 1: "GNU", 2: "Solaris", 3: "FreeBSD"}.get(system, f"system {system}"), ".".join(map(str, version)))), "GNU note"
-    yield from _comment(elf)
+    yield from _comment(elf, data)
 
 
 def _dynamic(data: bytes, head, wide: bool) -> dict[int, int]:
@@ -164,11 +164,11 @@ def _property(head, data: bytes, wide: bool) -> int | None:
     return None
 
 
-def _comment(elf) -> Iterator[Fact]:
-    """What each compiler and linker signed."""
+def _comment(elf, data: bytes) -> Iterator[Fact]:
+    """What each compiler and linker signed. No tool compresses this, and what a compressed one unpacks to could be of any size."""
     sec = elf.get_section_by_name(".comment")
-    if sec is not None and sec["sh_size"] <= 1 << 16:
-        for s in dict.fromkeys(s for s in sec.data().split(b"\0") if s):
+    if sec is not None and sec["sh_size"] <= 1 << 16 and sec["sh_type"] != "SHT_NOBITS" and not sec["sh_flags"] & 0x800:
+        for s in dict.fromkeys(s for s in data[sec["sh_offset"]:sec["sh_offset"] + sec["sh_size"]].split(b"\0") if s):
             yield TOOLCHAIN, "compiler or linker", one_line(s.decode("utf-8", "backslashreplace"), 160), ".comment"
 
 

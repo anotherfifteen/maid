@@ -7,6 +7,7 @@ import shutil
 import struct
 import subprocess
 import time
+import tracemalloc
 import zlib
 
 import pytest
@@ -170,6 +171,28 @@ def test_the_last_stack_header_counts(tmp_path):
     first = patched(b, PT_NOTE, type=PT_GNU_STACK, flags=7)  # and this one before it
     assert said(first)["stack that cannot run code"] == "yes"
     assert said(patched(b, PT_GNU_RELRO, memsz=0))["import table made read-only"] == "no"
+
+
+def test_a_compressed_comment_is_not_unpacked(tmp_path):
+    """Codex found this: 33 KB in the file, 32 MB and millions of texts in memory."""
+    raw = bytearray(open(built(tmp_path).path, "rb").read())
+    shoff, (size, count, names) = struct.unpack_from("<Q", raw, 0x28)[0], struct.unpack_from("<HHH", raw, 0x3A)
+    texts = struct.unpack_from("<Q", raw, shoff + names * size + 0x18)[0]
+    at = next(h for h in range(shoff, shoff + count * size, size) if raw[texts + struct.unpack_from("<I", raw, h)[0]:].startswith(b".comment\0"))
+    many = b"a\0" * (16 << 20)
+    packed = struct.pack("<IIQQ", 1, 0, len(many), 1) + zlib.compress(many)
+    assert len(packed) < 1 << 16
+    struct.pack_into("<Q", raw, at + 8, 0x800)
+    struct.pack_into("<QQ", raw, at + 0x18, len(raw), len(packed))
+    (tmp_path / "bomb").write_bytes(raw + packed)
+    b = open_binary(str(tmp_path / "bomb"))
+    tracemalloc.start()
+    try:
+        got = said(b)
+        assert "compiler or linker" not in str(got) and tracemalloc.get_traced_memory()[1] < 4 << 20
+    finally:
+        tracemalloc.stop()
+    assert "compiler or linker" in str(said(built(tmp_path)))
 
 
 def test_no_late_imports_no_late_writes(tmp_path):
