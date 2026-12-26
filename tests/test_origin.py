@@ -170,7 +170,18 @@ def test_the_last_stack_header_counts(tmp_path):
     assert said(twice)["stack that cannot run code"] == "no"
     first = patched(b, PT_NOTE, type=PT_GNU_STACK, flags=7)  # and this one before it
     assert said(first)["stack that cannot run code"] == "yes"
-    assert said(patched(b, PT_GNU_RELRO, memsz=0))["import table made read-only"] == "no"
+
+
+def test_only_whole_pages_are_made_read_only(tmp_path):
+    """The loader rounds the end of the range down to a page. Codex found that a range within one page counted."""
+    b, relro = built(tmp_path, "-Wl,-z,relro,-z,now"), 0x6474E552
+    what = "import table made read-only"
+    assert said(b)[what] == "yes"
+    start, size = next(struct.unpack_from("<Q16xQ", b.data, k + 16) for k in range(64, 64 + 56 * 20, 56)
+                       if struct.unpack_from("<I", b.data, k)[0] == relro)
+    assert said(patched(b, relro, memsz=size - 1))[what] == "no", "the import table is on the last page"
+    for memsz in (0, 1, 4095 - start % 4096):
+        assert said(patched(b, relro, memsz=memsz))[what] == "no"
 
 
 def test_a_compressed_comment_is_not_unpacked(tmp_path):
@@ -202,12 +213,12 @@ def test_no_late_imports_no_late_writes(tmp_path):
     assert said(built(tmp_path, "-O2", "-fno-plt", "-Wl,-z,relro,-z,lazy", source=src))["import table made read-only"] == "yes"
 
 
-def pe_with(tmp_path, chars=0, stripped=False, cert=(0, 0), relocs=(0x2000, 12), debug=(0, 0), tail=b""):
+def pe_with(tmp_path, chars=0, stripped=False, cert=(0, 0), relocs=(0x2000, 12), debug=(0, 0), config=(0, 0), low=False, tail=b""):
     pe = bytearray(build_pe())
     head = struct.unpack_from("<I", pe, 0x3C)[0] + 4
-    struct.pack_into("<H", pe, head + 18, 0x23 if stripped else 0x22)
+    struct.pack_into("<H", pe, head + 18, 0x22 + stripped - 0x20 * low)
     struct.pack_into("<H", pe, head + 20 + 70, chars)
-    for k, value in ((4, cert), (5, relocs), (6, debug)):
+    for k, value in ((4, cert), (5, relocs), (6, debug), (10, config)):
         struct.pack_into("<II", pe, head + 20 + 112 + 8 * k, *value)
     (tmp_path / "x.exe").write_bytes(pe + tail)
     return open_binary(str(tmp_path / "x.exe"))
@@ -221,6 +232,23 @@ def test_what_windows_makes_of_the_flags(tmp_path):
     assert got[random_] == "no" and wide not in got and got["data that cannot run as code"] == "not known"
     assert said(pe_with(tmp_path, 0x40, relocs=(0, 0)))[random_] == "not known"
     assert wide not in said(pe_with(tmp_path, 0x20))
+    assert said(pe_with(tmp_path, 0x60, low=True))[wide] == "no", "a file that is not made for addresses above 2 GB"
+
+
+def test_checked_call_targets_need_more_than_the_flag(tmp_path):
+    """The header's bit asks for it; the load configuration says whether the code has the checks and a list to check against."""
+    def answer(chars, flags=0, size=0x140):
+        b = pe_with(tmp_path, chars, config=(0x2100, 0x140))
+        data = bytearray(b.data)
+        data[0x500:0x500 + 148] = struct.pack("<I140xI", size, flags)  # 0x500 in the file is 0x2100 in memory
+        (tmp_path / "x.exe").write_bytes(data)
+        return said(open_binary(str(tmp_path / "x.exe")))["checked call targets (CFG)"]
+    assert answer(0x4040, 0x10500) == "yes"
+    assert answer(0x40, 0x10500) == "no"
+    assert answer(0x4040, 0x100) == "no" and answer(0x4040, 0x400) == "no", "no list to check against, and no checks"
+    assert answer(0x4040, 0x10500, size=0x70) == "no", "a structure that ends before the flags"
+    assert answer(0x4000, 0x10500) == "not known"
+    assert said(pe_with(tmp_path, 0x4040))["checked call targets (CFG)"] == "no"
 
 
 def test_a_signature_that_cannot_be_one(tmp_path):

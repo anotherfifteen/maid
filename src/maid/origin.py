@@ -73,12 +73,13 @@ def _elf(b) -> Iterator[Fact]:
     dyn = _dynamic(data, last["PT_DYNAMIC"], wide) if "PT_DYNAMIC" in last else {}
     flags1 = dyn.get(0x6FFFFFFB, 0)
 
-    def text(vaddr: int) -> str:
+    def held(vaddr: int, size: int) -> memoryview:
+        """What the file holds for an address in memory."""
         for h in heads:
             if h["p_type"] == "PT_LOAD" and h["p_vaddr"] <= vaddr < h["p_vaddr"] + h["p_filesz"]:
                 at = h["p_offset"] + vaddr - h["p_vaddr"]
-                return data[at:at + 4096].split(b"\0")[0].decode("utf-8", "backslashreplace")
-        return ""
+                return memoryview(data)[at:at + size]
+        return memoryview(b"")
 
     if kind == "ET_EXEC":
         yield PROTECTIONS, RANDOM, NO, "file type ET_EXEC"
@@ -91,14 +92,19 @@ def _elf(b) -> Iterator[Fact]:
     else:
         yield PROTECTIONS, STACK, NO if stack["p_flags"] & 1 else YES, "PT_GNU_STACK"
     if "PT_DYNAMIC" in last:
-        if not last.get("PT_GNU_RELRO", {"p_memsz": 0})["p_memsz"]:
-            yield PROTECTIONS, RELRO, NO, "no PT_GNU_RELRO header" if "PT_GNU_RELRO" not in last else "the PT_GNU_RELRO header covers nothing"
-        elif 24 in dyn or dyn.get(30, 0) & 8 or flags1 & 1:
-            yield PROTECTIONS, RELRO, YES, "PT_GNU_RELRO with BIND_NOW"
-        elif dyn.get(2) and dyn.get(23):
-            yield PROTECTIONS, RELRO, PART, "PT_GNU_RELRO without BIND_NOW: imports looked up late stay writable"
-        else:
-            yield PROTECTIONS, RELRO, YES, "PT_GNU_RELRO, and no import is looked up late"
+        # The loader protects from the page the range starts in up to, and without, the page it ends in. That can be nothing.
+        r = last.get("PT_GNU_RELRO")
+        lo, hi = (r["p_vaddr"] & ~4095, (r["p_vaddr"] + r["p_memsz"]) & ~4095) if r else (0, 0)
+        covered = {lo <= slot < hi for slot in _slots(dyn, held, elf["e_machine"] == "EM_X86_64", wide)}
+        if covered == {True}:
+            yield PROTECTIONS, RELRO, YES, "PT_GNU_RELRO covers every import slot"
+        elif covered == {True, False}:
+            yield PROTECTIONS, RELRO, PART, "PT_GNU_RELRO covers some of the import slots; the others stay writable"
+        elif covered:
+            yield PROTECTIONS, RELRO, NO, "no PT_GNU_RELRO header" if not r else (
+                "PT_GNU_RELRO covers no import slot" if lo < hi else "PT_GNU_RELRO does not reach the end of a page, so nothing is protected")
+        elif b.imports:
+            yield PROTECTIONS, RELRO, UNKNOWN, "the relocation tables list no import slot"
     yield from _imports(b, "PT_DYNAMIC" in last and bool(b.imports))
     notes = [h for h in heads if h["p_type"] == "PT_NOTE"][:8]
     marks = (_property(h, data, wide) for h in ([last["PT_GNU_PROPERTY"]] if "PT_GNU_PROPERTY" in last else notes))
@@ -108,7 +114,8 @@ def _elf(b) -> Iterator[Fact]:
             ("; the system decides whether they are checked" if cet & 3 else ""))
     for tag, name in ((29, "RUNPATH"), (15, "RPATH")):
         if tag in dyn:
-            yield PROTECTIONS, "looks for libraries in", one_line(text(dyn.get(5, 0) + dyn[tag]), 200), f"{name}, before the system's own folders"
+            path = bytes(held(dyn.get(5, 0) + dyn[tag], 4096)).split(b"\0")[0].decode("utf-8", "backslashreplace")
+            yield PROTECTIONS, "looks for libraries in", one_line(path, 200), f"{name}, before the system's own folders"
             break  # with a RUNPATH the loader does not look at RPATH
     if interp:
         yield (BUILD, "started by", one_line(data[interp["p_offset"]:interp["p_offset"] + min(interp["p_filesz"], 4096)].split(b"\0")[0]
@@ -135,6 +142,16 @@ def _dynamic(data: bytes, head, wide: bool) -> dict[int, int]:
             break
         out[tag] = value
     return out
+
+
+def _slots(dyn: dict[int, int], held, rela: bool, wide: bool) -> Iterator[int]:
+    """Where the loader writes the addresses of imports: what the GLOB_DAT and JUMP_SLOT relocations point at."""
+    row = struct.Struct(("<QQ8x" if wide else "<II4x") if rela else "<II")
+    for table, size in ((7, 8) if rela else (17, 18), (23, 2)):
+        raw = held(dyn[table], dyn.get(size, 0)) if table in dyn else b""
+        for slot, info in row.iter_unpack(raw[:len(raw) - len(raw) % row.size]):
+            if info & (0xFFFFFFFF if wide else 0xFF) in (6, 7):
+                yield slot
 
 
 def _notes(raw: bytes, align: int) -> Iterator[tuple[int, bytes]]:
@@ -211,12 +228,24 @@ def _pe(b) -> Iterator[Fact]:
     else:
         yield PROTECTIONS, RANDOM, YES, "DllCharacteristics"
         if b.bitness == 64:
-            yield PROTECTIONS, "random address drawn from all 64 bits", YES if bits & 0x20 else NO, "DllCharacteristics"
+            large = pe.FILE_HEADER.Characteristics & 0x20
+            yield PROTECTIONS, "random address drawn from all 64 bits", YES if bits & 0x20 and large else NO, (
+                "asked for in DllCharacteristics, but the file is not marked for addresses above 2 GB" if bits & 0x20 and not large else "DllCharacteristics")
     if b.bitness == 64 and not bits & 0x100:
         yield PROTECTIONS, "data that cannot run as code", UNKNOWN, "not asked for in DllCharacteristics; for a 64-bit program the system decides"
     else:
         yield PROTECTIONS, "data that cannot run as code", YES if bits & 0x100 else NO, "DllCharacteristics"
-    yield PROTECTIONS, "checked call targets (CFG)", YES if bits & 0x4000 else NO, "DllCharacteristics"
+    checks = "checked call targets (CFG)"
+    if not bits & 0x4000:
+        yield PROTECTIONS, checks, NO, "DllCharacteristics"
+    elif not (guard := _guard(pe, data, b.bitness == 64)) & 0x100:
+        yield PROTECTIONS, checks, NO, "asked for in DllCharacteristics, but the load configuration does not say that the code has the checks"
+    elif not guard & 0x400:
+        yield PROTECTIONS, checks, NO, "asked for in DllCharacteristics, but the load configuration has no list of call targets"
+    elif not bits & 0x40:
+        yield PROTECTIONS, checks, UNKNOWN, "the code has them, but Windows may heed them only in a file it can load at a random address"
+    else:
+        yield PROTECTIONS, checks, YES, "DllCharacteristics and the load configuration"
     if bits & 0x80:
         yield PROTECTIONS, "loads only with a valid signature", YES, "DllCharacteristics"
     yield TOOLCHAIN, "linker version", f"{opt.MajorLinkerVersion}.{opt.MinorLinkerVersion}", "optional header"
@@ -232,6 +261,17 @@ def _pe(b) -> Iterator[Fact]:
         yield BUILD, "signature", "there is one, not checked", "certificate table"
     else:
         yield BUILD, "signature", UNKNOWN, "the certificate table points at nothing that could be one"
+
+
+def _guard(pe, data: bytes, wide: bool) -> int:
+    """GuardFlags of the load configuration: 0x100 the code checks its calls, 0x400 there is a list of what may be called."""
+    d = pe.OPTIONAL_HEADER.DATA_DIRECTORY[10:11]
+    if not d or not d[0].Size:
+        return 0
+    at, field = pe.get_offset_from_rva(d[0].VirtualAddress), 144 if wide else 88
+    row = data[at:at + field + 4]
+    # The structure grew with time, and its first field says how much of it this file has.
+    return struct.unpack_from("<I", row, field)[0] if len(row) == field + 4 and struct.unpack_from("<I", row)[0] >= field + 4 else 0
 
 
 def _debug(data: bytes, pe, rva: int, size: int) -> Iterator[Fact]:
