@@ -2341,3 +2341,15 @@ Heather asked for a way to run the original and a proposed reconstruction "bit f
 - **The opt-in is the one for payload decryption** (`emulate-code`): the same interpreter reads the same untrusted code, with the same worst case.
 - **No claim is struck by a difference.** It shows that the C is wrong, and the C may be wrong where the claim is right. The result is stored
   as evidence and shown beside the function; tying a difference to a claim needs a step that reads both.
+
+## How a file was built (2026-12-25)
+
+Heather asked for REA's ideas that maid lacks. Of its features maid already had the ones that fit (cited evidence, a budget for each step, checks by a second reader), or can't take them (running the
+target, a browser). One was missing: facts about the build.
+
+- **Computed after the run, shown to no model.** `spec.py` works the same way. The claims of a run stay what they were, so no accuracy number has to be measured again.
+- **"Not known" is an answer.** A static program without symbols has no list of imports, so whether its code checks for stack overwrites isn't known, and "no" would be a guess.
+- **A library is named only by its own words**: a path of the crate, Go's module list, the text zlib puts in every copy. A knowledge-base match says what code looks like (`kb.match`), and stays where it is.
+- **The headers are read the way the system reads them.** Linux goes by the last of two stack headers, and Windows moves no program whose relocations are stripped, whatever its
+  flags ask for. Everything is read up to a limit.
+- **A signature is reported, not checked.** Checking needs a list of trusted certificates, which maid doesn't have.
