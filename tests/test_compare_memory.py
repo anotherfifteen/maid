@@ -183,7 +183,7 @@ IN_VAIN = {
 def test_what_a_call_in_vain_gives_back(tmp_path, name):
     """Codex found the first: maid took it that `read(-1, p, 1)` may give back 1, and said that a C differs which takes it to fail."""
     kind, call, gives = IN_VAIN[name]
-    more = f"{EXTRA} extern void *stdin; void *fopen(const char *, const char *); char *fgets(char *, int, void *);"
+    more = f"{EXTRA} extern void *stdin; int unlink(const char *); void *fopen(const char *, const char *); char *fgets(char *, int, void *);"
     head = f"{kind} vain(int k, char *p, char *q)"
     (tmp_path / "p.c").write_text(f"{HEAD}{MORE}{more} {head} {{ return {call}; }} int main(void) {{ return 0; }}")
     subprocess.run([CC, "-march=x86-64", "-O1", "-w", "-o", str(tmp_path / "p"), str(tmp_path / "p.c")], check=True)
