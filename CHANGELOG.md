@@ -109,9 +109,11 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 - `--claims picked` (experimental, off): `--claims plain`, and for the kinds of claim code can compute the writer no
   longer writes the sentence. Each function, and each part of a long one, gets a `facts.view` record (`facts.py`): one
   line per call with the values it receives and the branch outcome every path to it takes, and one per constant
-  returned on a branch outcome. The writer names lines by address and code writes those claims from the lines. Half
-  the false claims on unread tools were conditions, call arguments and return values the 9B misread although the
-  computed values were in its prompt. Not measured on a model yet.
+  returned on a branch outcome. Before it writes, the writer is asked once which lines to state, by address, and code
+  writes those claims from the lines. Half the false claims on unread tools were conditions, call arguments and return
+  values the 9B misread although the computed values were in its prompt. In its first form, where a batch could mix
+  picks with claims, the 9B wrote 260 claims on a practice tool and picked no line, so the blind test did not start; it
+  is not measured yet.
 - Every fact in the knowledge base records its file, command, maid version and commit, run and evidence; every change is a numbered
   revision. `maid kb log`, `verify`, `conflicts`, `undo`, `forget` and `holdout`; `--kb FILE|off` on `run` and `worker`. The report says
   which revision a run read and what it took from it.
