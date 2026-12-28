@@ -1470,8 +1470,10 @@ saved before the key was opened, a borderline claim counted false
 - **The facts rule on its second set, by the rule as it ships** (not unsure, at most 25 words, the judge's score 0.86
   or more, the judge reading disassembly): 25/26 (96%) [90, 100] with the usual prompt, which passes, and 36/41
   (88%) [70, 98] with plain claims, which does not; 61/67 (91%) together, holding a third of the true claims. Four
-  of the five false plain "facts" are borderline. No cut on this sheet gives plain claims 92%, so if plain wording
-  becomes the default the rule has to be set again for it and tested on a fresh sheet. The replay with the judge
+  of the five false plain "facts" are borderline. For plain claims the share true does not rise with the score
+  until the very top: 45/50 at 0.80, 36/41 at 0.86, 17/19 at 0.94, and only at 0.96 are all 12 true, on six of
+  the ten tools and an eighth of the arm's true claims. So if plain wording becomes the default the rule has to be
+  set again for it and tested on a fresh sheet. The replay with the judge
   reading C, which the facts plan named for this sheet, was not run: that judge did not pass and is not merged.
 - 459 minutes against 461. pv and zopfli met the 90-minute limit in both arms.
 - **Against the target**: 84.2% on its own, tools interval 76 to 92%. The usual-prompt arm is the pseudo-C arm of the
