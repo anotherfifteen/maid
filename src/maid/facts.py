@@ -9,8 +9,9 @@ per call or returned value:
 
     0x5cc4: call sub_4328  ; {1st rdi = "newStringList"}  ; only when (rax == 0) at 0x5cb8, where rax is what malloc@plt returned at 0x5cb0
 
-and the model's step may name lines by their address. Code then writes the claim from the line's own
-parts, so a picked claim says what was computed and nothing else. What the model adds is the choice.
+and the model is asked once, before it writes, which lines to state, by their address (agent.PICK_ASK).
+Code then writes the claim from the line's own parts, so a picked claim says what was computed and nothing
+else. What the model adds is the choice.
 
 Every part is something code derived:
 

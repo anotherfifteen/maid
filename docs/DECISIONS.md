@@ -2011,6 +2011,18 @@ loop and a call target. The computed values were already in the prompt for most 
 - **They count toward the target, and the model's own share is shown beside it.** The owner decided this on
   2026-12-25, before any model had run the switch. A picked claim is written by code and chosen by the model, so
   counting it alone could hide a writer that reads no better; a measurement gives both numbers.
+- **Picking is a question of its own (2026-12-28).** In the first form a batch could mix picks with claims:
+  an item was `{"pick": "0x..."}` or a claim, and the prompt asked for picks where a line said it. The 9B never
+  used it. The practice run that comes before the blind test (twenty minutes on fatsort, a tool already used,
+  run three times) gave 260 claims written and no line picked, with lines in the prompt of most function tasks,
+  so the test stopped there with its ten unread tools untouched. Two things in the prompt pull the other way:
+  the step asks for claims, and with thinking first the last instruction is "write the claims your notes
+  support". Now the writer is asked one closed question before it writes: which lines to state, at most as many
+  as the step's claims, in a reply that can hold only addresses of lines in the prompt (`agent.PICK_ASK`). No
+  notes are asked for it. The writer's own step then reads what was picked as already stated and may not pick.
+  A reply that cannot be used costs the picks, not the task. Rejected: asking for picks in the notes and in the
+  instruction that turns notes into JSON, which still leaves the choice of form to the 9B; and stating every
+  computed line, which is a list of the function's calls and not a choice of what matters.
 - **Not done:** switch cases, loops, argument counts of the program's own functions, 32-bit code, unlinked
   object files, PE and Mach-O exception tables.
 
