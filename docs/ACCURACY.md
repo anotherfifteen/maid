@@ -1537,7 +1537,8 @@ What the 63 false claims of the last 220 are (sorted by hand, 2026-12-25): 31 ar
 14 conditions, 13 call arguments, 2 return values, a loop and a call target. Getting every one of those right
 would give about 83%. `--claims picked` (off) is built for them: the writer picks lines code computed and code
 writes those claims. In its first run the 9B wrote 260 claims on a practice tool and picked no line, so its blind
-test stopped before the unread tools; it has no measurement yet. Dropping the claims that name a purpose would have given
+test stopped before the unread tools. The picks are now asked for in a question of their own (PR 97); it has no
+measurement yet. Dropping the claims that name a purpose would have given
 121/163 (74%) at the cost of 36 of the 157 true claims.
 
 The README charts this number for each version of the defaults. After a graded run, add a row to
