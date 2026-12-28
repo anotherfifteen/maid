@@ -124,7 +124,9 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   finished, with the key in a second file; `maid accuracy score --key` reads both and checks the accuracy target.
 - `--claims plain` (experimental, off): the writer is asked for single checked facts about functions and their
   parts, not purposes. Graded real-tool claims were true less often the longer they were and when they named a
-  purpose; this is the switch for measuring whether asking differently helps.
+  purpose; this is the switch for measuring whether asking differently helps. Measured blind once, with
+  pseudo-C in both arms: 101 of 120 claims true against 90 of 120, an interval that touches 0, and more true claims in
+  the reports. It stays a switch until a test on unread tools confirms it (docs/ACCURACY.md, plain claims).
 - `--decompiled`: a part of a long function now gets the lines of the pseudo-C whose code lies in it, under the
   conditions they run on, and the long function's own task gets the whole C beside its parts' notes. Before, only
   functions short enough for one prompt saw any C. The Ghidra export script writes each line's address for

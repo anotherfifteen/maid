@@ -7,3 +7,5 @@ graded,version,commit,model,test,arm,default,tools,claims,true,as_graded,graders
 2026-12-25,2026-12-24,e6eac12,Qwen3.5-9B,think-repeat,think,no,10,120,74,80,"one, Claude (built the change)",e6eac12 --values off,think-repeat-graded.jsonl
 2026-12-25,2026-12-24,e6eac12,Qwen3.5-9B,pseudo-c,main,yes,10,120,97,97,"one, Claude (built the change)",cb946d9 (feat/part-c),pseudo-c-graded.jsonl
 2026-12-25,2026-12-24,e6eac12,Qwen3.5-9B,pseudo-c,c,no,10,120,87,87,"one, Claude (built the change)",cb946d9 (feat/part-c) --decompiled,pseudo-c-graded.jsonl
+2026-12-28,2026-12-24,e6eac12,Qwen3.5-9B,plain-claims,c,no,10,120,90,90,"one, Claude (built the change)",cb946d9 (feat/part-c) --decompiled,plain-claims-graded.jsonl
+2026-12-28,2026-12-24,e6eac12,Qwen3.5-9B,plain-claims,cplain,no,10,120,101,101,"one, Claude (built the change)",722483b (feat/plain-claims) --decompiled --claims plain,plain-claims-graded.jsonl

@@ -1438,6 +1438,54 @@ tools is xxhsum. 88 of the 115 are astyle's, which reads its options in a style 
 tools are development tools for option lines from here on. The description now ends its options with those the program's help
 names and no line explains, so a reader sees the gap.
 
+## Plain claims (`--claims plain`, 2026-12-28): truer, and a hair short of its bar
+
+`--claims plain` asks the writer for one checked fact a claim, in at most 20 words, with no purposes and no guess
+words. Among 651 claims graded earlier, those under 12 words were true 87% of the time and those over 25 about half,
+and the system prompt itself asked for a "likely purpose". The plan
+([plain-claims-plan.md](paper/data/plain-claims-plan.md), written on 24 Dec before the run) asked for 8 points with
+the tools interval above 0, and for reports that keep at least four fifths of their true claims. The ten tools of the
+pseudo-C test, the same 9B and seed; both arms have pseudo-C in the prompt, because the plan was fixed before
+pseudo-C failed its own test. 12 model claims a tool and arm, drawn at random whatever their mark, none of them on
+the earlier sheet; 240 in all, graded against source and disassembly with the arm and the marks hidden, verdicts
+saved before the key was opened, a borderline claim counted false
+([plain-claims-graded.jsonl](paper/data/plain-claims-graded.jsonl)).
+
+| arm (both with pseudo-C) | true as written | borderline counted true | stated claims true | sure claims true | true claims in the reports, estimated |
+|---|---|---|---|---|---|
+| the usual prompt | 90/120 (75.0%) | 104/120 (87%) | 60/66 (91%) | 30/31 | 1,179 |
+| plain claims | **101/120 (84.2%)** | 110/120 (92%) | 66/75 (88%) | 40/45 | 1,450 |
+
+- **+9.2 points, 95% interval [0.0, +17.5] with tools resampled** ([-7.5, +25.0] with the claims resampled too). The
+  difference clears the 8-point bar; the interval touches 0 and the plan asked for it above 0. By the plan that is
+  neither a pass nor a fail, so `--claims plain` stays an experimental switch until it is confirmed on unread tools.
+- **Not bought by saying less.** The second bar passes: plain reports hold 1.23 times the estimated true claims
+  [1.06, 1.39]. They have more claims (1,725 against 1,555) and shorter ones (12 words against 15, median).
+- **Parts of long functions gained most**: 43/54 (80%) against 29/46 (63%). Whole functions 47/50 against 48/55.
+- **Conditions are still the weak kind, less so**: claims with a condition word (if, when, unless, otherwise) 17/23
+  (74%) against 11/25 (44%); the rest 84/97 against 79/95. Eight tools gained or held; mktorrent (10 to 8) and zopfli
+  (11 to 10) lost.
+- **The marks got less sharp.** With plain claims the ones marked unsure are true 35/45 (78%) against 30/54 (56%),
+  and the sure ones 40/45 (89%) against 30/31. The judge's score was tuned on the usual wording.
+- **The facts rule on its second set, by the rule as it ships** (not unsure, at most 25 words, the judge's score 0.86
+  or more, the judge reading disassembly): 25/26 (96%) [90, 100] with the usual prompt, which passes, and 36/41
+  (88%) [70, 98] with plain claims, which does not; 61/67 (91%) together, holding a third of the true claims. Four
+  of the five false plain "facts" are borderline. No cut on this sheet gives plain claims 92%, so if plain wording
+  becomes the default the rule has to be set again for it and tested on a fresh sheet. The replay with the judge
+  reading C, which the facts plan named for this sheet, was not run: that judge did not pass and is not merged.
+- 459 minutes against 461. pv and zopfli met the 90-minute limit in both arms.
+- **Against the target**: 84.2% on its own, tools interval 76 to 92%. The usual-prompt arm is the pseudo-C arm of the
+  earlier test, drawn again: 87/120 then, 90/120 now.
+
+Limits. Both arms read pseudo-C, which is off by default, so plain wording has not been measured as it would ship;
+on these tools the default without pseudo-C scored 97/120 on another sample. The tools had been read once by the
+grader, though none of these claims had. One grader, who built the change; plain claims are shorter, so the arm can
+be guessed. Four more rows on the sheet came from a first try of one tool that the test machine had set aside; a
+note written before grading left them out.
+
+Next: `plain` runs beside the default and `--claims picked` on ten unread tools, without pseudo-C, with this test's
+pass rule fixed before the run.
+
 ## The target (set 2026-12-24): nine in ten claims true on tools maid has never seen
 
 The project's owner set the goal: accuracy of at least 90%. This is what that means here, fixed before the
@@ -1488,7 +1536,8 @@ maid already marks as doubtful or leaves unmarked.
 What the 63 false claims of the last 220 are (sorted by hand, 2026-12-25): 31 are of kinds code can decide, namely
 14 conditions, 13 call arguments, 2 return values, a loop and a call target. Getting every one of those right
 would give about 83%. `--claims picked` (off) is built for them: the writer picks lines code computed and code
-writes those claims. It has not been run on a model. Dropping the claims that name a purpose would have given
+writes those claims. In its first run the 9B wrote 260 claims on a practice tool and picked no line, so its blind
+test stopped before the unread tools; it has no measurement yet. Dropping the claims that name a purpose would have given
 121/163 (74%) at the cost of 36 of the 157 true claims.
 
 The README charts this number for each version of the defaults. After a graded run, add a row to

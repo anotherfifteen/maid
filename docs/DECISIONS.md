@@ -2177,7 +2177,7 @@ combine with every new default, so the ones below are gone. Their results stay i
 | `--author-votes N`, vote.py | measured (ACCURACY.md, iteration 5): about 40% fewer claims for three times the time, and no larger share true |
 | `--judge-votes N` | a way to ask the first judge, which the whole-code judge replaced. On the 4B, two votes kept more true claims and more false ones |
 | `--judge-abstain on` | also a way to ask the first judge, never measured on the default model. "Unsure" now does its job: a doubted claim is marked, not struck |
-| `MAID_MAX_CLAIM_WORDS` | no change when replayed as a strike, never run live. `--claims plain` asks for short claims in the prompt and is being measured |
+| `MAID_MAX_CLAIM_WORDS` | no change when replayed as a strike, never run live. `--claims plain` asks for short claims in the prompt: +9 points in its first blind test, short of the bar by its interval (docs/ACCURACY.md, plain claims) |
 
 - **Kept: `--agents multi`.** The ablation found it 38% faster with as many claims true (224 of 244 kept, against 219 of 242).
 - **Kept: `--decompiled`.** It lost on unstripped builds; the accuracy work is testing it on parts of long functions.
