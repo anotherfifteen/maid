@@ -297,3 +297,26 @@ def test_the_entry_hermes_gets_starts_a_working_server(tmp_path):
     assert [o["id"] for o in out] == [1, 2, 3], r.stderr
     assert any(t["name"] == "maid_open" for t in out[1]["result"]["tools"])
     assert out[2]["result"]["isError"] and "outside the folders" in out[2]["result"]["content"][0]["text"]
+
+
+def test_a_remote_servers_relay_keeps_the_name_the_run_started_with(magnitude, monkeypatch):
+    # confined, a server on another machine is reached through a relay that passes only the names
+    # the run was started with (confine._relays): a name found inside would be refused on every request
+    s = magnitude()
+    m = s.model("qwen3.5-9b")
+    port = int(s.url.split(":")[2].split("/")[0])
+    monkeypatch.setenv("MAID_CONFINED", json.dumps({"named": [port]}))
+    assert connect.settle_model(m, given=False) is None and m.model == "qwen3.5-9b"
+    monkeypatch.setenv("MAID_CONFINED", json.dumps({"named": []}))
+    assert connect.settle_model(m, given=False) is None and m.model == "qwen4-35b-a3b"
+
+
+def test_merge_replaces_an_entry_with_comments_at_any_indent():
+    import yaml
+    old = ("mcp_servers:\n  maid:\n    command: old\n  # a note at the server level\n    env:\n"
+           "      MAID_MCP_ROOTS: /old\n# at the margin\n    timeout: 5\n\n  # about other\n  other:\n    command: x\n")
+    entry = connect.hermes_entry("/usr/bin/python3", ["/new"], None, None, None)
+    out = connect.merge_yaml(old, entry)
+    got = yaml.safe_load(out)["mcp_servers"]
+    assert got["maid"]["env"]["MAID_MCP_ROOTS"] == "/new" and got["maid"]["timeout"] == 600
+    assert got["other"] == {"command": "x"} and "# about other\n  other:" in out and "/old" not in out

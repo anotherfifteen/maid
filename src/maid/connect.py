@@ -79,6 +79,9 @@ def settle_model(model, given: bool) -> str | None:
     maidmlx (they have /props): the name maid's runs were recorded under stays the same there."""
     if given or not hasattr(model, "served") or model.props() is not None:
         return None
+    from . import confine
+    if confine.names_fixed(model.base_url):  # a server on another machine: its relay passes the given names only
+        return None
     ids = model.served()
     if not ids or model.model in ids:
         return None
@@ -250,10 +253,15 @@ def merge_yaml(text: str, entry: list[str]) -> str:
     start = next((i for i, ln in enumerate(block) if mine.match(ln)), None)
     if start is not None:  # drop the earlier entry: its line and everything indented deeper
         stop = start + 1
-        while stop < len(block) and (not block[stop].strip() or len(block[stop]) - len(block[stop].lstrip()) > pad):
+        def depth(ln):
+            return len(ln) - len(ln.lstrip())
+        # a comment may sit at any indent inside the entry, so only the next server's key ends it
+        while stop < len(block) and (not block[stop].strip() or block[stop].lstrip()[0] == "#"
+                                     or depth(block[stop]) > pad):
             stop += 1
-        while stop > start + 1 and not block[stop - 1].strip():
-            stop -= 1
+        while stop > start + 1 and (not block[stop - 1].strip() or (
+                block[stop - 1].lstrip()[0] == "#" and depth(block[stop - 1]) <= pad)):
+            stop -= 1  # blank lines and comments before the next server stay with it
         del block[start:stop]
     else:
         start = len(block)
