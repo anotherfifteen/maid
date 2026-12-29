@@ -204,6 +204,15 @@ def test_naming_an_endpoint_asks_for_its_model(magnitude, tmp_path, capsys):
     assert args().model == "heuristic"
     assert args(endpoint=s.url, judge_model_name="j").model == "heuristic"  # judgebench: the server is the judge's
     assert args(endpoint=s.url, model="heuristic").model == "heuristic"
+    # a hosted judge has its own server, so the endpoint is the writer's
+    assert args(endpoint=s.url, judge_provider="anthropic", judge_model_name="j").model == "openai"
+    # the writer's name is settled before it is compared with the judge's (--judge-self refuse)
+    from maid.cli import _same_judge, _settle_author
+    b = args(endpoint=s.url, judge_model_name="qwen4-35b-a3b", strict=False, judge="all")
+    b.model = "openai"
+    assert not _same_judge(b)
+    _settle_author(b)
+    assert b.model_name == "qwen4-35b-a3b" and _same_judge(b)
 
 
 # ------------------------------------------------------------------ Hermes

@@ -60,8 +60,9 @@ def resolve_providers(args) -> None:
     hosted = args.provider in HOSTED
     if args.model is None:
         # naming a model server on the command line asks for its model; with only --judge-model-name
-        # beside it the server is the judge's and the rules write (judgebench)
-        named = bool(args.endpoint) and not (args.judge_model_name and not args.judge_endpoint)
+        # beside it (and no hosted judge) the server is the judge's and the rules write (judgebench)
+        named = bool(args.endpoint) and not (args.judge_model_name and not args.judge_endpoint
+                                             and args.judge_provider not in HOSTED)
         args.model = "openai" if hosted or named else "heuristic"
     if hosted:
         args.endpoint = args.endpoint or default_endpoint(args.provider)  # model_name None: the provider's default
@@ -158,6 +159,17 @@ def _served_name(endpoint: str, name: str, given: bool, key: str | None = None) 
     return m.model
 
 
+def _settle_author(args) -> None:
+    """Fix the writer's model name (see _served_name), once: before the model is made, and before
+    anything compares it with the judge's name (--judge-self)."""
+    if args.model == "heuristic" or getattr(args, "replay_dir", None) or getattr(args, "name_given", True) \
+            or getattr(args, "provider", "local") != "local":
+        return
+    _allow_remote("endpoint", args.endpoint)  # asked before the server is, as for every request
+    args.model_name = _served_name(args.endpoint, args.model_name, False, os.environ.get("MAID_API_KEY"))
+    args.name_given = True  # worker processes and the judge take the name from here
+
+
 def _author_model(args):
     _check_endpoints(args)
     if getattr(args, "replay_dir", None):  # answers from a recording (replaymodel.py): no server, no egress
@@ -172,9 +184,7 @@ def _author_model(args):
     reason = _reason_first(args)
     provider = getattr(args, "provider", "local")
     seed = getattr(args, "model_seed", None) or 1
-    if provider == "local" and not getattr(args, "name_given", True):
-        args.model_name = _served_name(args.endpoint, args.model_name, False, os.environ.get("MAID_API_KEY"))
-        args.name_given = True  # worker processes and the judge take the name from here
+    _settle_author(args)
     primary = make_model(provider, args.model_name, args.endpoint, api_key=os.environ.get("MAID_API_KEY"),
                          reason_first=reason, effort=getattr(args, "effort", None) or "medium")
     if isinstance(getattr(primary, "seed", None), int):  # a hosted provider without seeds has none to set
@@ -461,6 +471,7 @@ def cmd_run(args) -> int:
         print(f"maid: this run was planned with parts of {stored.part_insns} instructions; --part-insns "
               "cannot change on --resume (start a new run with --force or another --out)", file=sys.stderr)
         return 2
+    _settle_author(args)  # the name the writer will really use, before it is compared with the judge's
     same_judge = _same_judge(args)
     if same_judge and getattr(args, "judge_self", "allow") == "refuse":
         print("maid: --judge-self refuse: the model that writes the claims would also judge them. Name a "
