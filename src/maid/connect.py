@@ -218,7 +218,8 @@ class CannotMerge(Exception):
     pass
 
 
-_KEY = re.compile(r"^mcp_servers\s*:\s*(.*?)\s*(#.*)?$")
+_KEY = re.compile(r"^(?:mcp_servers|'mcp_servers'|\"mcp_servers\")\s*:\s*(.*?)\s*(#.*)?$")
+_KEY_ELSEWHERE = re.compile(r"^[^\s#].*mcp_servers['\"]?\s*:|^\?\s")  # in a flow mapping, or a `? key` form
 
 
 def merge_yaml(text: str, entry: list[str]) -> str:
@@ -228,6 +229,8 @@ def merge_yaml(text: str, entry: list[str]) -> str:
     lines = text.split("\n")
     at = next((i for i, ln in enumerate(lines) if _KEY.match(ln)), None)
     if at is None:
+        if any(_KEY_ELSEWHERE.match(ln) for ln in lines):  # appending would make a second mcp_servers
+            raise CannotMerge("mcp_servers is written in a way maid does not edit")
         body = text if not text or text.endswith("\n") else text + "\n"
         return body + ("\n" if body.strip() else "") + "mcp_servers:\n" + "".join(f"  {ln}\n" for ln in entry)
     rest = _KEY.match(lines[at]).group(1)

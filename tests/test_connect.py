@@ -320,3 +320,13 @@ def test_merge_replaces_an_entry_with_comments_at_any_indent():
     got = yaml.safe_load(out)["mcp_servers"]
     assert got["maid"]["env"]["MAID_MCP_ROOTS"] == "/new" and got["maid"]["timeout"] == 600
     assert got["other"] == {"command": "x"} and "# about other\n  other:" in out and "/old" not in out
+
+
+@pytest.mark.parametrize("key", ['"mcp_servers"', "'mcp_servers'"])
+def test_merge_extends_a_quoted_key_and_never_adds_a_second_one(key):
+    import yaml
+    entry = connect.hermes_entry("/usr/bin/python3", ["/new"], None, None, None)
+    out = connect.merge_yaml(f"{key}:\n  other:\n    command: x\n", entry)
+    assert out.count("mcp_servers") == 1 and set(yaml.safe_load(out)["mcp_servers"]) == {"other", "maid"}
+    with pytest.raises(connect.CannotMerge):
+        connect.merge_yaml("{model: a, mcp_servers: {other: {command: x}}}\n", entry)
