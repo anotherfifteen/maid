@@ -634,6 +634,7 @@ This lowers the risk of reading a hostile file; it does not remove it:
 | schemacheck.py | checks each model reply against the JSON schema it was asked for |
 | gguf.py | reads a GGUF header: attention layout and tensor sizes, to size a model for `maid serve` |
 | mcp_server.py | MCP server |
+| connect.py | `maid connect`: the Hermes Agent config entry for the MCP server; Magnitude's local API as the model server (`--endpoint magnitude`, the served model's id, `--probe`) |
 | paging.py | the report and story in sections and pages for MCP clients, never cut silently |
 | cli.py | command line |
 

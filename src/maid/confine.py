@@ -47,7 +47,8 @@ ENV_INSIDE = "MAID_CONFINED"  # set in the confined process: {"relays": [...], "
 ENV_OFF = "MAID_NO_CONFINE"
 
 # commands that never read sample bytes, or have their own confinement (sandbox ingest, serve's caps)
-UNCONFINED = frozenset({"serve", "trust", "grant", "audit", "doctor", "sandbox", "login", "logout", "frontier"})
+UNCONFINED = frozenset({"serve", "trust", "grant", "audit", "doctor", "sandbox", "login", "logout", "frontier",
+                        "connect"})
 # the `maid trust` actions that parse the file; add, list and remove hash it or read the list
 TRUST_READS = frozenset({"check", "signals"})
 # argparse destinations the confined process may write (a folder, or the folder of a file)

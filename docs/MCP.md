@@ -26,6 +26,40 @@ inside them. A confined server (the default) without it reads only the folder it
 does not start in `/` or your home folder ([CONFINE.md](CONFINE.md)). Large JSON
 results are cut inside their lists, so they always parse.
 
+## Hermes Agent
+
+```bash
+maid connect hermes --roots ~/samples --write     # without --write it prints the entry
+hermes mcp test maid
+```
+
+writes this to `~/.hermes/config.yaml`, and Hermes loads it in a new session or with `/reload mcp`:
+
+```yaml
+mcp_servers:
+  maid:
+    command: "/path/to/maid's/python"
+    args: ["-m", "maid", "mcp"]
+    cwd: "/home/you/samples"
+    env:
+      MAID_MCP_ROOTS: "/home/you/samples"
+    timeout: 600
+```
+
+The command is the Python that maid is installed in, written in full, because Hermes does not start
+servers inside maid's virtual environment. The server is confined like any analysis and opens programs
+only under the roots. `timeout` is how long Hermes waits for one tool call: `maid_dissect` returns at
+once unless `wait` is set, and ten minutes leave room for a waited run on a small program.
+
+To let `maid_dissect` use a model, name a server on this machine: `maid connect hermes --endpoint
+magnitude --model-name MODEL --write` adds `MAID_ENDPOINT` and `MAID_MODEL` to the entry, and the client
+then passes `"model": "openai"`. A confined server reaches that address and no other. Hermes' own model
+is a separate setting (`model:` in the same file) and can be the same Magnitude server.
+
+Tested against Hermes Agent 2026.9.24 (commit 08d6462): `hermes mcp test maid` lists the 13 tools, and
+opening a program, a waited rules-only dissection, the board and the report all work through Hermes'
+own tool calls. That version shows the tools as `mcp__maid__maid_open` and so on.
+
 ## Tools
 
 Every tool except `maid_open` takes an optional `binary`: a sha256 prefix of a binary opened

@@ -41,7 +41,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "pyyaml>=6"]  # pyyaml: the tests read back what maid connect writes
 # Hosted providers, opt-in (src/maid/hosted.py): --provider anthropic / --provider openai. Imported only
 # when chosen; the core install talks to local servers over requests and needs neither.
 claude = ["anthropic>=2.0"]

@@ -10,8 +10,11 @@ Any OpenAI-compatible chat endpoint with JSON-schema constrained output: llama.c
 `llama-server`, maid's own MLX server on Apple Silicon (below), vLLM or SGLang. maid checks
 every reply against the schema itself too (schemacheck.py) and treats one that breaks it as a
 bad reply, because some servers accept `response_format` and ignore it: `mlx_lm.server`
-(ml-explore/mlx-lm issue 1007) and Ollama's MLX engine (ollama issue 17933). With those, many
-replies would fail and none would be trusted, so use `maid serve --engine mlx` instead. maid turns thinking off for its short structured steps, keeps
+(ml-explore/mlx-lm issue 1007) and Ollama's MLX engine (ollama issue 17933). When a server refuses
+the schema, or answers with something that is not a JSON object at all, maid asks that server in
+words from then on: the schema goes at the end of the prompt, and the reply is checked as before. A
+small model breaks a schema it is only told about more often than one it is held to, so
+`maid serve --engine mlx` or llama-server stays the better choice where it is possible. maid turns thinking off for its short structured steps, keeps
 each prompt near 4K tokens of evidence, and asks for at most 2,048 tokens per reply (twice that
 once if a reply is cut off).
 
@@ -22,6 +25,26 @@ The 4B reaches the same coverage and call graph and stays a documented option wh
 memory matters (`--model-name qwen3.5-4b`, or `MAID_MODEL=qwen3.5-4b`): a 16 GB MacBook, a CPU
 judge or fallback beside the 9B, or a quick first pass. Either fits the 8 GB RX 7600 at maid's
 default 16K context (below).
+
+## Magnitude
+
+[Magnitude](https://docs.magnitude.dev) runs models on this machine and serves an OpenAI-compatible
+API at `http://127.0.0.1:10100/inference/v1`, without a key for requests from this machine.
+
+```bash
+maid connect magnitude                      # is it running, and which models does it serve
+maid connect magnitude --probe              # one small question: what does the server support
+maid run PROGRAM --endpoint magnitude --model-name MODEL --out OUT
+```
+
+Magnitude takes only the exact model id it lists, so maid asks for the id the server serves when you
+name none and there is one, and stops with the list when there are several. The first request waits
+while Magnitude loads the model. Its documentation (read 2026-12-29) does not say whether it holds
+replies to a JSON schema, gives token probabilities, or takes `chat_template_kwargs` and
+`cache_prompt`; maid drops a field the server refuses and asks in words when the schema is not held
+(above), and `--probe` shows which of these happened. Without token probabilities the whole-code judge
+is skipped and claims carry no sure mark. maid's measured numbers are for Qwen3.5-9B on llama-server;
+nothing has been measured on Magnitude yet.
 
 ## Starting a server: maid serve
 
