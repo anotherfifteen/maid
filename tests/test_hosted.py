@@ -6,7 +6,6 @@ in-memory transport (skipped when the SDK is not installed)."""
 from __future__ import annotations
 
 import json
-import os
 from types import SimpleNamespace as NS
 
 import pytest

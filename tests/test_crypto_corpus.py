@@ -2,7 +2,6 @@
 generated tables. Scores whether maid names the algorithm (exactly, or only as a family) and finds
 the key. Run with -s to see the table."""
 
-import os
 import shutil
 import subprocess
 

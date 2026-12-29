@@ -76,7 +76,7 @@ def test_the_tool_resolves_its_callers_constant_and_is_gated(resolver, tmp_path)
 
 def test_rules_claim_from_the_check_passes_the_validator(resolver, tmp_path):
     from maid.heuristic import HeuristicModel
-    from maid.roles import KINDS, make_context
+    from maid.roles import make_context
     from maid.validator import Validator
     b, sym = resolver
     t = _tools(tmp_path / "rules.db", b, True)

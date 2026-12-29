@@ -4,7 +4,6 @@ and fed back into the report, the knowledge base and the accuracy bank."""
 import json
 import os
 import re
-import sqlite3
 
 import pytest
 

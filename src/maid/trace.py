@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 
 from . import procs
 from .binary import Binary
-from .inventory import function_at, inventory
+from .inventory import inventory
 
 VERSION = "trace-1"
 TIMEOUT = 20.0  # seconds per run
@@ -172,7 +172,7 @@ class Trace:
 
 def _effect(ev: dict) -> tuple[str, str] | None:
     """An effect tag and detail for a system call or import event, or None."""
-    n, r = ev.get("n"), ev.get("r")
+    n = ev.get("n")
     if ev["e"] == "sys":
         a = ev.get("a") or [0] * 6
         if n in ("open", "openat", "creat"):
@@ -353,11 +353,6 @@ def run(binary: Binary, runs: list[Run], decision, timeout: float = TIMEOUT, mem
         finally:
             shutil.rmtree(wd, ignore_errors=True)
     return trace
-
-
-def site_function(binary: Binary, ret_addr: int):
-    """The function holding the call that returns to ret_addr."""
-    return function_at(binary, ret_addr - 1) if ret_addr else None
 
 
 def store(con, binary: Binary, status: dict, t: "Trace | None", evidence: str = "off") -> None:

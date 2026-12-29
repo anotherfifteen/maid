@@ -1,6 +1,5 @@
 """A Blocked function must not hold its module in the Backlog forever (docs/REVIEW.md R1)."""
 
-import os
 import shutil
 import subprocess
 import time

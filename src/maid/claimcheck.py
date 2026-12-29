@@ -1260,7 +1260,3 @@ def _covered(text: str, spans: list[tuple[int, int]]) -> bool:
     words = [w for w in re.findall(r"[A-Za-z][A-Za-z'-]+", rest) if w.lower() not in STOP and not fam(w)]
     return len(words) + len(nums) <= 1
 
-
-def check_claims(binary, task: dict, claims: list[dict], checker: Checker | None = None) -> list[Check]:
-    ck = checker or Checker(binary)
-    return [ck.check(c, task) for c in claims]

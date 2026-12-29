@@ -6,7 +6,7 @@ Each build is compiled with -g; maid runs on it and every "treats rdi as a point
 or array" claim is checked against the parameter's structure layout (src/maid/fieldcheck.py).
 """
 
-import sys, subprocess, os, shutil
+import sys, subprocess, os
 from maid.cli import main as cli
 from maid.db import connect
 from maid.report import collect

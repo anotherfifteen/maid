@@ -2,7 +2,6 @@
 run, flagged samples kept safe, and each optional C/C++ backend wired where it adds value. Backends
 that are not installed are skipped: none of them is a dependency."""
 
-import os
 import re
 import subprocess
 

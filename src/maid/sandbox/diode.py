@@ -23,7 +23,7 @@ import os
 import socket
 import struct
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import BinaryIO, Iterable, Iterator
 
 MAGIC = b"MDD1"
@@ -281,10 +281,6 @@ def read_stream(inp: BinaryIO, rx: Receiver, max_bytes: int) -> list[tuple[str, 
         if got:
             out.append(got)
     return out
-
-
-def ether_frame(dst: bytes, src: bytes, payload: bytes) -> bytes:
-    return dst + src + struct.pack("!H", ETHERTYPE) + payload
 
 
 def recv_ether(ifname: str, rx: Receiver, until: int = 1, idle: float = 5.0) -> list[tuple[str, str]]:

@@ -7,7 +7,6 @@ import subprocess
 import sys
 
 import pytest
-from asmcode import Asm
 from conftest import CC, HERE
 
 sys.path.insert(0, os.path.join(HERE, "..", "bench", "checks"))

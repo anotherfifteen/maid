@@ -591,7 +591,6 @@ def decrypt_loops(recs: list[dict]) -> list[tuple[str, list, str]]:
         if step is None or nxt is None:
             continue
         after = nxt[2][1]
-        op = hit[2][2].split(" ", 1)[0]
         out.append((f"has a loop from {jm[2]} to {m[1]} that XORs a buffer in place while stepping its index "
                     f"at {step[2][1]}; it may decode a string or payload. A breakpoint at {after}, right after "
                     "the loop, would show the decoded bytes in a debugger",
