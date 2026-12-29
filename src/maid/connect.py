@@ -75,9 +75,12 @@ def settle_model(model, given: bool) -> str | None:
     and Ollama take only the exact id they list. When the user named no model (`given` false) and the
     server lists ids without the one maid would ask for: a single id is used, and with several the run
     stops here with the list instead of failing on every task. A name the user gave is theirs to get
-    right, and a server that lists nothing (or does not answer) is left as it was."""
-    ids = model.served() if hasattr(model, "served") else []
-    if given or not ids or model.model in ids:
+    right, and a server that lists nothing (or does not answer) is left as it was. So is llama-server and
+    maidmlx (they have /props): the name maid's runs were recorded under stays the same there."""
+    if given or not hasattr(model, "served") or model.props() is not None:
+        return None
+    ids = model.served()
+    if not ids or model.model in ids:
         return None
     if len(ids) == 1:
         model.rename(ids[0])

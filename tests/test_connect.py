@@ -150,6 +150,12 @@ def test_several_models_and_none_named_is_an_error_with_the_list(magnitude):
     assert "--model-name" in why and "a, b" in why and m.model == "qwen3.5-9b"
 
 
+def test_llama_server_keeps_the_name_it_was_asked_under(magnitude, monkeypatch):
+    m = magnitude().model("qwen3.5-9b")
+    monkeypatch.setattr(m, "props", lambda: {"model_path": "/m/Qwen3.5-9B-Q4_K_M.gguf"})
+    assert connect.settle_model(m, given=False) is None and m.model == "qwen3.5-9b"
+
+
 def test_a_server_that_lists_nothing_is_left_alone():
     m = OpenAICompatModel("http://127.0.0.1:9/v1", "qwen3.5-9b")
     assert connect.settle_model(m, given=False) is None and m.model == "qwen3.5-9b"
