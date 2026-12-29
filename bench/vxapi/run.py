@@ -7,7 +7,7 @@ import re
 import sys
 from pathlib import Path
 
-from maid import anti, apihash
+from maid import anti
 from maid.binary import open_binary
 from maid.capabilities import proxy_export
 from maid.db import connect

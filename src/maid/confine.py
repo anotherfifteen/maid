@@ -47,7 +47,8 @@ ENV_INSIDE = "MAID_CONFINED"  # set in the confined process: {"relays": [...], "
 ENV_OFF = "MAID_NO_CONFINE"
 
 # commands that never read sample bytes, or have their own confinement (sandbox ingest, serve's caps)
-UNCONFINED = frozenset({"serve", "trust", "grant", "audit", "doctor", "sandbox", "login", "logout", "frontier"})
+UNCONFINED = frozenset({"serve", "trust", "grant", "audit", "doctor", "sandbox", "login", "logout", "frontier",
+                        "connect"})
 # the `maid trust` actions that parse the file; add, list and remove hash it or read the list
 TRUST_READS = frozenset({"check", "signals"})
 # argparse destinations the confined process may write (a folder, or the folder of a file)
@@ -616,6 +617,17 @@ def inside() -> bool:
     return bool(os.environ.get(ENV_INSIDE))
 
 
+def names_fixed(url: str) -> bool:
+    """In the confined process: `url` is a relay that passes only the model names its run was started
+    with (a server on another machine), so asking under a name found later would be refused."""
+    if not inside():
+        return False
+    try:
+        return urlsplit(url).port in json.loads(os.environ[ENV_INSIDE]).get("named", [])
+    except ValueError:
+        return False
+
+
 def _pipe(a: socket.socket, b: socket.socket) -> None:
     try:
         while data := a.recv(65536):
@@ -918,6 +930,8 @@ def launch(args, argv: list[str]) -> int:
                 sock = os.path.join(run_dir, f"m{i}.sock")
                 servers.append(_serve_unix(sock, h))
                 cfg["relays"].append({"host": r["host"], "port": r["port"], "sock": f"/run/maid/io/m{i}.sock"})
+        # relays that pass only the model names the run was started with: the name is not settled inside
+        cfg["named"] = [r["port"] for r in relays if r["policy"].models is not None]
         # maid mcp: the client's model may have read the sample, so only grants count, never a prompt
         bh = _broker_handler(approved, lock, terminal=args.cmd != "mcp", synth_ok=synth_ok, token=cfg["token"])
         if mac:

@@ -384,6 +384,15 @@ From Claude Code or any MCP client:
 claude mcp add maid -- maid mcp
 ```
 
+From [Hermes Agent](https://hermes-agent.nousresearch.com), and with a model served by
+[Magnitude](https://docs.magnitude.dev):
+
+```bash
+maid connect hermes --roots ~/samples --write     # maid's tools in Hermes
+maid connect magnitude                            # the models Magnitude serves
+maid run ./some-binary --endpoint magnitude --model-name MODEL --out out
+```
+
 ## What is inside
 
 - **Formats:** PE, ELF, Mach-O (thin and fat) and COFF objects, including stripped Go

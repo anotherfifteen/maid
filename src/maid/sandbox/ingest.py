@@ -306,27 +306,6 @@ def store(ev, parsed: dict, image_base: int, sample_sha256: str) -> dict[str, li
     return ids
 
 
-def extract_dump(bundle: str, dump: dict, dest: str) -> str:
-    """Copy one dump out of the bundle by the offset the child reported, re-checking its hash here.
-    The dump is live malware memory: maid only ever opens it as a binary to read."""
-    import hashlib
-    h = hashlib.sha256()
-    with open(bundle, "rb") as f, os.fdopen(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400), "wb") as o:
-        f.seek(dump["offset"])
-        left = dump["size"]
-        while left:
-            b = f.read(min(left, 1 << 20))
-            if not b:
-                break
-            h.update(b)
-            o.write(b)
-            left -= len(b)
-    if h.hexdigest() != dump["sha256"]:
-        os.unlink(dest)
-        raise IngestError("dump does not match its sha256")
-    return dest
-
-
 def ingest(ev, bundle: str, image_base: int, sample_sha256: str) -> dict[str, list[str]]:
     started = time.time()
     parsed = run_child(bundle)

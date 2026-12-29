@@ -1790,10 +1790,6 @@ class Executor:
 
 
 # ---------------------------------------------------------------------------------- questions
-def entry_reg(fam: str) -> X:
-    return S(fam + "0")
-
-
 def same(a: X, b: X, cond: list[X] | None = None, n: int = 96) -> tuple[bool | None, Env | None, int]:
     """Do a and b agree on every sampled input satisfying cond? (True, None, n) when they agreed
     on n samples, (False, witness, k) on the first disagreement, (None, None, 0) when no input

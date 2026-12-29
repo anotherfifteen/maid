@@ -1,7 +1,6 @@
 """Rule bugs the self-play grader found (PR 37): the interpreter's opcode bias, and an XOR-loop
 false positive on index arithmetic."""
 
-import os
 import shutil
 import subprocess
 

@@ -2365,3 +2365,29 @@ target, a browser). One was missing: facts about the build.
 - **The headers are read the way the system reads them.** Linux goes by the last of two stack headers, and Windows moves no program whose relocations are stripped, whatever its
   flags ask for. Everything is read up to a limit.
 - **A signature is reported, not checked.** Checking needs a list of trusted certificates, which maid doesn't have.
+
+
+## Hermes Agent and Magnitude (2026-12-29)
+
+Heather asked that people can connect maid to Hermes or Magnitude. They sit on opposite sides: Hermes is an agent that
+uses tools, Magnitude is a server that runs models.
+
+- **Hermes uses maid through the MCP server that was already there.** Nothing in the protocol changed. What was missing
+  was the setup: Hermes starts servers outside maid's virtual environment and outside any folder, and a confined
+  `maid mcp` refuses to start in the home folder. `maid connect hermes` writes the entry with the interpreter's full
+  path, the folders and a working directory.
+- **The config is edited as text.** A YAML library would be a new dependency for one block. The edit adds or replaces
+  the `maid:` entry under `mcp_servers` and touches no other line; a file it cannot edit safely (a one-line mapping, an
+  alias, tabs) is left alone and the entry printed. Printing is the default, and `--write` keeps a backup.
+- **Magnitude is one more OpenAI-compatible server.** No new provider: `magnitude` is a name for an address, expanded
+  on the command line before anything reads it, so the confined run, the relay and worker processes see a URL.
+- **The model's name is the server's to say.** llama-server answers under any name, so `qwen3.5-9b` was never checked.
+  Magnitude takes only its own ids. maid asks which models are served only when the user named none, so a name that
+  was given is never replaced.
+- **In words only when the schema is not held.** The switch happens on a refusal that names the schema, or on a reply
+  that is no JSON object from a server without `/props` (llama-server and maidmlx have it and hold the schema, so
+  there the reply is a bad reply as before). The schema is put at the end of the prompt, which keeps the prompt's
+  start the same for the server's cache. The check of the reply is the same either way.
+- **Not measured.** Hermes was run here against the server (version in MCP.md). Magnitude was not: no copy of it was
+  at hand, so its side is tested against a server that behaves as its documentation says, in the three ways a schema
+  can be treated. `maid connect magnitude --probe` is how to see what a real one does.

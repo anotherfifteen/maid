@@ -184,17 +184,6 @@ def _words(key: bytes, order: str) -> tuple[int, ...]:
     return struct.unpack(f"{order}4I", key)
 
 
-def tea_encrypt_block(key: bytes, block: bytes, order: str = "<") -> bytes:
-    k = _words(key, order)
-    v0, v1 = struct.unpack(f"{order}2I", block)
-    s = 0
-    for _ in range(32):
-        s = (s + 0x9E3779B9) & 0xFFFFFFFF
-        v0 = (v0 + ((((v1 << 4) + k[0]) ^ (v1 + s) ^ ((v1 >> 5) + k[1])) & 0xFFFFFFFF)) & 0xFFFFFFFF
-        v1 = (v1 + ((((v0 << 4) + k[2]) ^ (v0 + s) ^ ((v0 >> 5) + k[3])) & 0xFFFFFFFF)) & 0xFFFFFFFF
-    return struct.pack(f"{order}2I", v0, v1)
-
-
 def tea(key: bytes, data: bytes, iv: bytes = b"", order: str = "<") -> bytes:
     k = _words(key, order)
     out = []

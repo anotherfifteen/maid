@@ -59,11 +59,16 @@ def resolve_providers(args) -> None:
         return
     hosted = args.provider in HOSTED
     if args.model is None:
-        args.model = "openai" if hosted else "heuristic"
+        # naming a model server on the command line asks for its model; with only --judge-model-name
+        # beside it (and no hosted judge) the server is the judge's and the rules write (judgebench)
+        named = bool(args.endpoint) and not (args.judge_model_name and not args.judge_endpoint
+                                             and args.judge_provider not in HOSTED)
+        args.model = "openai" if hosted or named else "heuristic"
     if hosted:
         args.endpoint = args.endpoint or default_endpoint(args.provider)  # model_name None: the provider's default
     else:
         args.endpoint = args.endpoint or os.environ.get("MAID_ENDPOINT", "http://127.0.0.1:8080/v1")
+        args.name_given = bool(args.model_name or os.environ.get("MAID_MODEL"))  # else: _served_name
         args.model_name = args.model_name or os.environ.get("MAID_MODEL", DEFAULT_MODEL)
     if args.judge_provider is None and (args.judge_model_name or args.judge_endpoint):
         args.judge_provider = "local" if args.judge_endpoint else args.provider
@@ -139,6 +144,32 @@ def _values(args, model) -> str:
     return "on" if args.model != "heuristic" and getattr(args, "provider", "local") == "local" else "off"
 
 
+def _served_name(endpoint: str, name: str, given: bool, key: str | None = None) -> str:
+    """The model name to ask a local server for: `name`, or, when the user named none and the server
+    lists its models without it, the one it serves (connect.settle_model). Stops the command with the
+    list when the server serves several and none was named."""
+    if given:
+        return name
+    from .connect import settle_model
+    m = OpenAICompatModel(endpoint, name, key)
+    why = settle_model(m, False)
+    if why:
+        print(f"maid: the model server {why}", file=sys.stderr)
+        raise SystemExit(2)
+    return m.model
+
+
+def _settle_author(args) -> None:
+    """Fix the writer's model name (see _served_name), once: before the model is made, and before
+    anything compares it with the judge's name (--judge-self)."""
+    if args.model == "heuristic" or getattr(args, "replay_dir", None) or getattr(args, "name_given", True) \
+            or getattr(args, "provider", "local") != "local":
+        return
+    _allow_remote("endpoint", args.endpoint)  # asked before the server is, as for every request
+    args.model_name = _served_name(args.endpoint, args.model_name, False, os.environ.get("MAID_API_KEY"))
+    args.name_given = True  # worker processes and the judge take the name from here
+
+
 def _author_model(args):
     _check_endpoints(args)
     if getattr(args, "replay_dir", None):  # answers from a recording (replaymodel.py): no server, no egress
@@ -153,6 +184,7 @@ def _author_model(args):
     reason = _reason_first(args)
     provider = getattr(args, "provider", "local")
     seed = getattr(args, "model_seed", None) or 1
+    _settle_author(args)
     primary = make_model(provider, args.model_name, args.endpoint, api_key=os.environ.get("MAID_API_KEY"),
                          reason_first=reason, effort=getattr(args, "effort", None) or "medium")
     if isinstance(getattr(primary, "seed", None), int):  # a hosted provider without seeds has none to set
@@ -186,6 +218,10 @@ def _judge_model(args):
     _allow_remote("judge-endpoint" if args.judge_endpoint else "endpoint", args.judge_endpoint or args.endpoint)
     same = jp == getattr(args, "provider", "local")
     name = args.judge_model_name or (args.model_name if same else None)
+    if jp == "local" and not args.judge_model_name and name:  # the judge's own server may serve another model
+        name = _served_name(args.judge_endpoint or args.endpoint, name, getattr(args, "name_given", True)
+                            and not args.judge_endpoint,
+                            os.environ.get("MAID_JUDGE_API_KEY") or os.environ.get("MAID_API_KEY"))
     return _settings(make_model(jp, name, args.judge_endpoint or args.endpoint,
                              api_key=os.environ.get("MAID_JUDGE_API_KEY") or os.environ.get("MAID_API_KEY"),
                              effort=getattr(args, "effort", None) or "medium"), args)
@@ -435,6 +471,7 @@ def cmd_run(args) -> int:
         print(f"maid: this run was planned with parts of {stored.part_insns} instructions; --part-insns "
               "cannot change on --resume (start a new run with --force or another --out)", file=sys.stderr)
         return 2
+    _settle_author(args)  # the name the writer will really use, before it is compared with the judge's
     same_judge = _same_judge(args)
     if same_judge and getattr(args, "judge_self", "allow") == "refuse":
         print("maid: --judge-self refuse: the model that writes the claims would also judge them. Name a "
@@ -2334,9 +2371,14 @@ def main(argv: list[str] | None = None) -> int:
     lo.set_defaults(fn=cmd_logout)
     from .frontier import add_parser as add_frontier
     add_frontier(sub)
+    from .connect import add_parser as add_connect
+    add_connect(sub)
     m = sub.add_parser("mcp", help="serve maid's tools over MCP (stdio)")
     m.set_defaults(fn=lambda a: (__import__("maid.mcp_server").mcp_server.serve(), 0)[1])
 
+    from . import connect
+    connect.expand_env()  # `magnitude` for an endpoint, here and in $MAID_ENDPOINT: the URL from now on
+    argv = connect.expand_argv(list(sys.argv[1:] if argv is None else argv))
     args = p.parse_args(argv)
     resolve_providers(args)
     # a command with model options: the size limits must fit together (a resumed run checks them
@@ -2382,7 +2424,7 @@ def main(argv: list[str] | None = None) -> int:
             except Refused as e:
                 print(f"maid: {e}", file=sys.stderr)
                 return 3
-        return confine.launch(args, list(sys.argv[1:] if argv is None else argv))
+        return confine.launch(args, argv)
     elif args.memory_safe != "on":
         rc = _memory_safe_off(args)
         if rc:

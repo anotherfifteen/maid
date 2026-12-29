@@ -309,6 +309,11 @@ class Server:
                                                                                  "http://127.0.0.1:8080/v1"),
                                           args.get("model_name") or os.environ.get("MAID_MODEL", DEFAULT_MODEL),
                                           os.environ.get("MAID_API_KEY"))
+                from .connect import settle_model  # a server that takes only the ids it lists (Magnitude)
+                why = settle_model(model, bool(args.get("model_name") or os.environ.get("MAID_MODEL")))
+                if why:
+                    raise ToolError(f"the model server {why}".replace("--model-name", "model_name"))
+                args = {**args, "model_name": model.model}  # the fallback and the judge ask for it too
             if args.get("fallback_endpoint"):
                 model = FallbackModel([model, OpenAICompatModel(
                     args["fallback_endpoint"], args.get("fallback_model_name")
@@ -532,8 +537,8 @@ def _paged(md: str, what: str, args: dict) -> str:
 
 def _fit(obj, limit: int) -> str:
     """JSON that parses and fits: the longest lists are cut (with a note) until it does, never the text."""
-    text = json.dumps(obj, indent=1, default=str)
-    obj = json.loads(json.dumps(obj, default=str))
+    text = json.dumps(obj, default=str)  # on one line: the reader is a model, and indentation cost a third more
+    obj = json.loads(text)
     while len(text) > limit:
         lists = []
 
@@ -556,7 +561,7 @@ def _fit(obj, limit: int) -> str:
         cut = len(big) - keep + (before or 0)
         del big[keep:]
         big.append({"truncated": cut})
-        text = json.dumps(obj, indent=1, default=str)
+        text = json.dumps(obj, default=str)
     return text
 
 

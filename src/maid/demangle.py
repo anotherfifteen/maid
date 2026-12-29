@@ -368,7 +368,6 @@ class _P:
                 self.subs.append(t)
             return t
         if c == "S" and self.peek(2) != "St":
-            two = self.peek(2)
             t = self.substitution()
             if self.peek() == "I":
                 args = self.template_args()

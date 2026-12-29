@@ -107,9 +107,9 @@ These apply to `run`, `eval` and `worker`.
 | Option | Meaning |
 |---|---|
 | `--model heuristic` | the default: rules only, no model needed |
-| `--model openai` | use an OpenAI-compatible server (llama-server, vLLM, SGLang) |
-| `--endpoint URL` | the server (default `$MAID_ENDPOINT` or `http://127.0.0.1:8080/v1`) |
-| `--model-name NAME` | model name sent to the server (default `$MAID_MODEL` or `qwen3.5-9b`; `qwen3.5-4b` is faster and needs less memory) |
+| `--model openai` | use an OpenAI-compatible server (llama-server, Magnitude, vLLM, SGLang) |
+| `--endpoint URL` | the server (default `$MAID_ENDPOINT` or `http://127.0.0.1:8080/v1`). `magnitude` is short for Magnitude's local API, `http://127.0.0.1:10100/inference/v1`. Naming a server here asks for its model, so `--model openai` need not be added |
+| `--model-name NAME` | model name sent to the server (default `$MAID_MODEL` or `qwen3.5-9b`; `qwen3.5-4b` is faster and needs less memory). When you name none and a server that takes only its own ids (Magnitude, LM Studio, Ollama; not llama-server, which answers under any name) lists its models without that one, maid uses the model it serves, or stops with the list if there are several |
 | `--judge off\|interpretive\|all` | the entailment check in review. Default: `interpretive` (the model's own interpretive claims) with a real model, `off` without |
 | `--strict` | same as `--judge all` |
 | `--judge-endpoint URL`, `--judge-model-name NAME` | a second model that judges, so the author never grades itself |
@@ -741,6 +741,30 @@ you, and whether the audit chain is intact. It starts and sends nothing. It exit
 something must be fixed (a missing dependency, a state folder others can open, a broken audit
 log); a missing helper program is only a warning. It also lists the optional C/C++ backends
 (installed or not; never imported) used only with `--memory-safe off`.
+
+## maid connect
+
+```
+maid connect hermes [--roots DIR ...] [--endpoint URL] [--model-name NAME] [--config FILE] [--write]
+maid connect magnitude [--endpoint URL] [--model-name NAME] [--probe]
+```
+
+`maid connect hermes` makes maid a set of tools in [Hermes Agent](https://hermes-agent.nousresearch.com).
+It prints the `mcp_servers` entry for Hermes' config, and with `--write` puts it into
+`~/.hermes/config.yaml` (`$HERMES_HOME` and `--config` name another), replacing an earlier `maid`
+entry and leaving every other line as it was. The file as it was is kept beside it as
+`config.yaml.maid-backup`. `--write` also copies maid's skill, the steps an agent should follow, into
+Hermes' skills folder. `--roots` are the folders the server may open programs from (default
+`~/maid-samples`, created by `--write`); your home folder is refused. `--endpoint` names a model server
+on this machine for `maid_dissect`, with `--model-name` for the model. Without it `maid_dissect` runs
+the rules alone. More in [MCP.md](MCP.md#hermes-agent).
+
+`maid connect magnitude` looks for [Magnitude](https://docs.magnitude.dev)'s local API, lists the
+models it serves and prints the command line for a run on one. `--probe` asks the model one small
+question (which loads it) and reports whether replies are held to a JSON schema by the server or asked
+for in words and checked by maid, whether the server gives token probabilities (the whole-code judge and
+the sure marks need them), whether it counts tokens, and its context size. More in
+[MODELS.md](MODELS.md#magnitude).
 
 ## maid mcp
 

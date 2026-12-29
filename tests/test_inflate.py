@@ -9,7 +9,7 @@ import pytest
 
 from maid import binary as binmod
 from maid.binary import Binary, UnsupportedBinary
-from maid.inflate import BLOCK, Run, plan, scan
+from maid.inflate import Run, plan, scan
 
 MiB = 1 << 20
 

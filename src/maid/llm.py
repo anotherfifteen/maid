@@ -181,6 +181,38 @@ DEFAULT_MODEL = "qwen3.5-9b"  # 2026-12-09: the 9B's raw claims are true about 1
 
 OPTIONAL_FIELDS = ("cache_prompt", "chat_template_kwargs")  # what a stricter server may refuse
 
+# A server that does not constrain replies to a schema (Magnitude with some models, LM Studio, Ollama's
+# MLX engine) is asked in words instead, and the reply is checked here as always (schemacheck).
+PLAIN_HINT = ("Reply with one JSON object only, no prose and no code fence. It must validate against this "
+              "JSON schema: ")
+SCHEMA_FIELDS = ("response_format", "json_schema")  # what a 400 names when the server does not take a schema
+
+
+def json_object(text: str) -> str:
+    """The JSON object in a reply asked for in words: the model's thinking, a code fence or a line
+    around the object is dropped."""
+    t = (text or "").strip()
+    if "</think>" in t:
+        t = t.rsplit("</think>", 1)[1].strip()
+    if t.startswith("```"):
+        t = t.split("\n", 1)[1] if "\n" in t else ""
+        t = t.rsplit("```", 1)[0]
+    i, j = t.find("{"), t.rfind("}")
+    return t[i:j + 1] if 0 <= i < j else t
+
+
+def _in_words(messages: list[dict], schema: dict) -> list[dict]:
+    """The messages with the schema said in the last one, for a server that takes none."""
+    last = messages[-1]
+    return [*messages[:-1], {**last, "content": f"{last['content']}\n\n{PLAIN_HINT}{json.dumps(schema)}"}]
+
+
+def _names(e: requests.HTTPError, fields: tuple[str, ...]) -> bool:
+    """Does a 400 or 422 name one of these request fields as what it will not take?"""
+    r = e.response
+    text = (r.text or "")[:2000] if r is not None and r.status_code in (400, 422) else ""
+    return any(f in text for f in fields)
+
 
 class OpenAICompatModel:
     def __init__(
@@ -204,6 +236,7 @@ class OpenAICompatModel:
         self.reason_first = reason_first
         self.retry_delays = RETRY_DELAYS
         self.usage = Usage()
+        self.plain = False  # the server ignores or refuses a JSON schema: ask in words (_chat)
         self._weights: str | None = None  # weights()
         self.session = requests.Session()
         from .authority import is_local
@@ -233,6 +266,21 @@ class OpenAICompatModel:
             return f"{self.base_url} did not answer: {type(e).__name__}"
         return None
 
+    def served(self) -> list[str]:
+        """The model ids the server lists (/models), [] when it lists none or does not answer."""
+        try:
+            r = self.session.get(self.base_url + "/models", timeout=5, allow_redirects=False)
+            data = r.json().get("data") if r.ok else None
+        except (requests.RequestException, ValueError, AttributeError):
+            return []
+        return [m["id"] for m in data if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]] \
+            if isinstance(data, list) else []
+
+    def rename(self, model: str) -> None:
+        """Ask for another model from now on (connect.settle_model: the id the server really serves)."""
+        self.model = model
+        self.name = f"openai-compat:{model}"
+
     def slots(self) -> int | None:
         """Parallel request slots the server offers (/props), or None if unknown."""
         n = (self.props() or {}).get("total_slots")
@@ -240,9 +288,10 @@ class OpenAICompatModel:
 
     def _chat(self, messages: list[dict], schema: dict, max_tokens: int | None = None, retry: bool = True,
               kind: str = "act", meta: dict | None = None, purpose: str = "author") -> dict:
+        plain = self.plain
         body = {
             "model": self.model,
-            "messages": messages,
+            "messages": _in_words(messages, schema) if plain else messages,
             "temperature": self.temperature,
             "max_tokens": max_tokens or self.max_tokens,
             "response_format": {"type": "json_schema", "json_schema": {"name": "step", "strict": True,
@@ -251,11 +300,19 @@ class OpenAICompatModel:
             "seed": self.seed,
             "cache_prompt": True,  # llama-server reuses the KV cache for the prompt's unchanged prefix (M2.3)
         }
+        if plain:
+            del body["response_format"]
         for k in getattr(self, "_refused", ()):  # fields this server turned down once (see _post_tolerant)
             body.pop(k, None)
         try:
             t0 = time.monotonic()
-            r = self._post_tolerant(body)
+            try:
+                r = self._post_tolerant(body)
+            except requests.HTTPError as e:
+                if plain or not _names(e, SCHEMA_FIELDS):
+                    raise
+                self.plain = True  # the server takes no schema: in words, for this model object from now on
+                return self._chat(messages, schema, max_tokens, retry, kind, meta, purpose)
             reply = r.json()
             self._count(purpose, reply, time.monotonic() - t0)
             choice = reply["choices"][0]
@@ -265,7 +322,16 @@ class OpenAICompatModel:
                     return self._chat(messages, schema, max_tokens=2 * budget, retry=False, kind=kind, meta=meta,
                                       purpose=purpose)
                 raise ModelError(f"model reply cut off at {budget} tokens")
-            out = json.loads(choice["message"]["content"])
+            text = choice["message"]["content"]
+            try:
+                out = json.loads(json_object(text) if plain else text)
+            except (TypeError, ValueError):
+                out = None
+            if not isinstance(out, dict) and not plain and self.props() is None:
+                # a schema-constrained reply is always a JSON object, so this server ignored the schema
+                # (llama-server and maidmlx, which have /props, enforce it: there this is a bad reply)
+                self.plain = True
+                return self._chat(messages, schema, max_tokens, retry, kind, meta, purpose)
         except (requests.RequestException, KeyError, IndexError, ValueError) as e:
             raise ModelError(f"model call failed: {e}") from e
         if not isinstance(out, dict):
@@ -296,9 +362,7 @@ class OpenAICompatModel:
             try:
                 return self._post(body)
             except requests.HTTPError as e:
-                r = e.response
-                text = (r.text or "")[:2000] if r is not None and r.status_code in (400, 422) else ""
-                named = [k for k in OPTIONAL_FIELDS if k in body and k in text]
+                named = [k for k in OPTIONAL_FIELDS if k in body and _names(e, (k,))]
                 if not named:
                     raise
                 self._refused = tuple(dict.fromkeys((*getattr(self, "_refused", ()), *named)))

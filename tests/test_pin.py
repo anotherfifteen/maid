@@ -1,5 +1,4 @@
 import hashlib
-import json
 
 from maid import pin
 from maid.binary import Binary

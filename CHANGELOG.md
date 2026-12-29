@@ -34,10 +34,16 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ### Removed
 
+- Seven functions nothing called (`tea_encrypt_block`, `claimcheck.check_claims`, `fieldcheck.score_passes` with its
+  helpers, `diode.ether_frame`, `ingest.extract_dump`, `symex.entry_reg`, `trace.site_function`) and 15 unused imports.
+
 - `--author-votes`, `--judge-votes`, `--judge-abstain` and `MAID_MAX_CLAIM_WORDS`, with the environment variables that
   set them. All four were experiments, off by default, that lost their test or never had one.
 
 ### Changed
+
+- `--endpoint URL` on the command line asks for that server's model; `--model openai` is no longer needed beside it.
+- MCP tool results that are JSON come on one line, about a third shorter for the client model to read.
 
 - **sure** is given only when the server says it runs the model file the 0.85 cut was measured on (Qwen3.5-9B Q4_K_M).
   A report by another model counts its high scores in one line.
@@ -56,6 +62,12 @@ measurement behind it is in [docs/DECISIONS.md](docs/DECISIONS.md).
   the file or that disagree with a stored fact, and says how many.
 
 ### Added
+
+- `maid connect hermes` writes the Hermes Agent config entry that starts maid's MCP server, with the folders it may
+  read, and copies maid's skill beside it. `maid connect magnitude` finds Magnitude's local API, lists its models
+  and, with `--probe`, shows what the server supports. `--endpoint magnitude` is short for its address.
+- A model server that refuses a JSON schema, or ignores it, is asked in words; the reply is checked as before.
+- When no model is named and the server lists its models, maid asks for the one it serves instead of `qwen3.5-9b`.
 
 - `maid compare FILE rebuilt.c FUNCTION...` runs a function of the program and a reconstruction of it in C on the same inputs and
   compares results, memory writes and library calls bit for bit. It shows an input on which they differ, or says "verified by execution" when

@@ -48,7 +48,7 @@ import time
 from typing import Any
 
 from . import schemacheck
-from .llm import DEFAULT_MODEL, ModelError, ModelUnavailable, OpenAICompatModel, record
+from .llm import DEFAULT_MODEL, PLAIN_HINT, ModelError, ModelUnavailable, OpenAICompatModel, json_object, record
 
 PROVIDERS = ("local", "anthropic", "openai")
 HOSTED = ("anthropic", "openai")
@@ -426,24 +426,10 @@ class AnthropicModel(HostedModel):
         return text, "length" if stop == "max_tokens" else "stop", info
 
 
-PLAIN_HINT = ("Reply with one JSON object only, no prose and no code fence. It must validate against this "
-              "JSON schema: ")
-
-
 def _schema_refused(e: Exception) -> bool:
     """A 400 that names the structured-output parameter (the ChatGPT flow may not take it)."""
     msg = str(getattr(e, "message", "") or e).lower()
     return any(w in msg for w in ("text.format", "json_schema", "response_format", "structured"))
-
-
-def _json_object(text: str) -> str:
-    """The JSON object in a reply asked for in words: a code fence or a line around it is dropped."""
-    t = (text or "").strip()
-    if t.startswith("```"):
-        t = t.split("\n", 1)[1] if "\n" in t else ""
-        t = t.rsplit("```", 1)[0]
-    i, j = t.find("{"), t.rfind("}")
-    return t[i:j + 1] if 0 <= i < j else t
 
 
 class OpenAIModel(HostedModel):
@@ -551,7 +537,7 @@ class OpenAIModel(HostedModel):
                 elif t == "refusal":
                     refusal = getattr(part, "refusal", None) or "refusal"
         if self.plain:
-            text = _json_object(text)
+            text = json_object(text)
         if self.chatgpt:
             info["plan"] = True
         if refusal is not None and not text:
